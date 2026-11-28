@@ -2,7 +2,7 @@
 
 用一条 TCP RPC 控制连接向 Registry 登记服务实例、列出服务地址或选择一个地址。应用可以从返回的地址直接连接业务 RPC。Registry 断开后，客户端重连并恢复服务端已确认的登记。
 
-在工作区消费包中将 `@ainess/registry-client` 声明为 `workspace:*` 依赖。客户端使用 [@ainess/rpc](../rpc/README.md) 和 [Registry 协议](../registry-shared/README.md)，运行时连接 [@ainess/registry-server](../registry-server/README.md)。Cordis 插件使用宿主的 `@deepseek-ai/cordis`。
+在应用中运行 `pnpm add @ainess/registry-client @deepseek-ai/cordis@4.1.0`。在本仓库内开发时，Ainess 包使用 `workspace:*` 声明依赖。客户端复用 RPC 和 Registry 协议，运行时连接 Registry 服务端。 [RPC](../rpc/README.md) · [Registry 协议](../registry-shared/README.md) · [Registry 服务端](../registry-server/README.md)
 
 ## 快速开始
 

@@ -2,7 +2,7 @@
 
 用 TCP 长连接执行字节级 RPC。同一条连接的两个端点都可以发起和处理调用。每个调用可以发送单请求或输入流，接收单响应或输出流。运行时仅使用 Node.js 原生 API。应用负责提供服务地址、定义方法名和编解码业务数据。
 
-在工作区消费包中将 `@ainess/rpc` 声明为 `workspace:*` 依赖。从 `@ainess/rpc` 导入 `RpcPeer`、`RpcServer`、模式枚举和类型。`RpcClient` 是 `RpcPeer` 的别名。
+在应用中运行 `pnpm add @ainess/rpc`。在本仓库内开发时，Ainess 包使用 `workspace:*` 声明依赖。从 `@ainess/rpc` 导入 `RpcPeer`、`RpcServer`、模式枚举和类型。`RpcClient` 是 `RpcPeer` 的别名。
 
 ## 快速开始
 

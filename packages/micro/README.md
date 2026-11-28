@@ -4,7 +4,7 @@
 
 ## 快速开始
 
-在工作区消费包中将 `@ainess/micro` 声明为 `workspace:*` 依赖。安装 Cordis 插件时由应用提供 `@deepseek-ai/cordis`。下例通过固定的发现地址发起两个业务调用，可保存为 `micro.mjs`，在依赖 `@ainess/micro` 和 `@ainess/rpc` 的 ESM 应用中运行。
+在应用中运行 `pnpm add @ainess/micro @ainess/rpc @deepseek-ai/cordis@4.1.0`。在本仓库内开发时，Ainess 包使用 `workspace:*` 声明依赖。下例通过固定的发现地址发起两个业务调用，可保存为 `micro.mjs` 后运行。
 
 ```js
 import { createMicroClient } from '@ainess/micro'
