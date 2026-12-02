@@ -12,6 +12,7 @@ import { promisify } from 'node:util'
 import { ioredis } from '@ainess/ioredis'
 import { Context } from '@deepseek-ai/cordis'
 import { Cluster, Redis } from 'ioredis'
+import { testRedisCaches } from './cache-primitives.js'
 import { testRedisPrimitives, testRedisStringNumbers } from './primitives.js'
 
 const hasRedisTools = ['redis-server', 'redis-cli'].every((command) =>
@@ -140,6 +141,7 @@ test('the cluster provider routes across masters and closes after consumer clean
   assert.ok(sizes.filter((size) => size > 0).length >= 2)
 
   await testRedisPrimitives(t, client)
+  await testRedisCaches(t, client)
   await t.test('native stringNumbers on cluster node connections', async (subtest) => {
     const numbers = client.duplicate(undefined, {
       lazyConnect: true, redisOptions: { ...client.options.redisOptions, stringNumbers: true },

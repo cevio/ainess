@@ -1,4 +1,3 @@
-import { Cluster } from 'ioredis'
 import {
   FencingError,
   Idempotency,
@@ -8,7 +7,7 @@ import {
   type PendingRecord,
 } from 'quayside'
 import { RedisStorage, type RedisCommandClient } from 'quayside/redis'
-import { redisIntegerReply, redisKeyPart, type RedisClient } from './capabilities.js'
+import { getRedisPrimary, redisIntegerReply, redisKeyPart, type RedisClient } from './capabilities.js'
 
 export {
   ConcurrentExecutionError,
@@ -24,7 +23,6 @@ export type RedisIdempotencyOptions = Pick<
 >
 
 function storageClient(redis: RedisClient): RedisCommandClient {
-  const cluster = redis instanceof Cluster
   const keyFor = (key: string) => `idempotency:${key}`
   const scriptArgs = (keyCount: number, args: Array<string | number>) =>
     args.map((value, index) => index < keyCount ? keyFor(String(value)) : value)
@@ -32,10 +30,7 @@ function storageClient(redis: RedisClient): RedisCommandClient {
   // Quayside encodes its namespace. Qualify the resulting keys before ioredis applies keyPrefix.
   return {
     set: (key, value, px, ttl, nx) => redis.set(keyFor(key), value, px, ttl, nx),
-    // A queued Cluster command can be routed again on reconnect. EVAL always targets the primary.
-    get: (key) => cluster
-      ? redis.eval("return redis.call('GET', KEYS[1])", 1, keyFor(key)) as Promise<string | null>
-      : redis.get(keyFor(key)),
+    get: (key) => getRedisPrimary(redis, keyFor(key)),
     del: (...keys) => redis.del(...keys.map(keyFor)).then(redisIntegerReply),
     eval: (script, keys, ...args) => redis.eval(script, keys, ...scriptArgs(keys, args)).then(redisIntegerReply),
     evalsha: (sha, keys, ...args) => redis.evalsha(sha, keys, ...scriptArgs(keys, args)).then(redisIntegerReply),

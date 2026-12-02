@@ -20,7 +20,7 @@ Ainess 是一个基于 `@deepseek-ai/cordis` 的 TypeScript ESM monorepo。Cordi
 | [@ainess/websocket-shared](packages/websocket-shared/README.md) | 维护服务端与客户端共用的模式枚举、JSON 帧和流辅助逻辑。 |
 | [@ainess/model](packages/model/README.md) | 定义和调用类型化领域方法，在 `models` 中配置目录，生成声明和构建清单。 |
 | [@ainess/typeorm](packages/typeorm/README.md) | 注入原生 TypeORM 数据源。 |
-| [@ainess/ioredis](packages/ioredis/README.md) | 注入原生 Redis 单节点、Sentinel 或 Cluster 客户端，并复用连接执行租约锁、限流和幂等操作。 |
+| [@ainess/ioredis](packages/ioredis/README.md) | 注入原生 Redis 单节点、Sentinel 或 Cluster 客户端，提供租约锁、限流、幂等与类型化读穿缓存。 |
 | [@ainess/loader](packages/loader/README.md) | 在消费包中复用模块扫描、导入与文件路由解析。 |
 | [@ainess/rpc](packages/rpc/README.md) | 在同一 TCP 长连接两端发起和处理单响应或流式 RPC，支持运行时注册、注销和调用结果观察。[单连接性能实测](packages/rpc/README.md#单连接性能实测) |
 | [@ainess/micro](packages/micro/README.md) | 按目录装配 RPC 方法，托管 Registry 连接与登记，按服务名调用并管理连接和熔断。 |
@@ -98,6 +98,7 @@ export default () => ({
 ## 组合使用
 
 - Controller 可以把校验后的输入交给 Model，Model 方法通过自己的 `inject` 获取 TypeORM 或其他业务依赖。 [HTTP、Model 和 TypeORM 装配示例](skills/ainess/references/http.md#运行-httpmodel-和-typeorm)
+- 用 `defineCache` 声明缓存键、TTL 与回源依赖，在 `caches` 插件装配目录。缓存条目复用 `ioredis` 提供者并独立等待回源依赖。 [Redis 缓存装配示例](skills/ainess/references/ioredis.md#按目录装配并调用缓存)
 - 需要同一个端口提供 API 和页面时，在当前的 `httpListener` 入口传入 `prepare: httpNext(...)`，并按项目需要选择前缀分流或共享 Koa 中间件。 [Next.js 装配示例](skills/ainess/references/http-next.md)
 - 在 `websocket` 的 `routes` 选项中配置 `.ws` 目录。用 `websocketListener` 启动独立端口，或把 `websocketHttp` 装入 HTTP 应用。命名端点支持收发事件、调用方法和传输流。 [独立入口示例](packages/websocket/README.md#按目录装配) · [命名端点示例](skills/ainess/references/websocket.md#按文件装配命名端点)
 - 应用可以用 `RpcServer` 监听端口，用 `RpcPeer` 建立 TCP RPC 连接。连接两端都能调用对方的方法，传输通过字节窗口和 TCP 背压调度。Registry 和业务 RPC 的连接两端须使用相同的 `HELLO` 布局。Cordis 应用可由创建连接的插件托管其生命周期。 [RPC 协议](packages/rpc/README.md#传输协议) · [Cordis 装配示例](skills/ainess/references/rpc.md)

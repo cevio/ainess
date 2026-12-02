@@ -1,6 +1,6 @@
 {
   "name": "@ainess/ioredis",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publishConfig": {
     "access": "public"
   },
@@ -22,12 +22,17 @@
     "./idempotency": {
       "types": "./dist/idempotency.d.ts",
       "default": "./dist/idempotency.js"
+    },
+    "./cache": {
+      "types": "./dist/cache.d.ts",
+      "default": "./dist/cache.js"
     }
   },
   "scripts": {
     "build": "tsc"
   },
   "dependencies": {
+    "@ainess/loader": "workspace:*",
     "@types/redis-errors": "1.2.3",
     "quayside": "1.4.0",
     "redlimit": "2.1.0",

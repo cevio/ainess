@@ -10,10 +10,43 @@ import test from 'node:test'
 import { ioredis } from '@ainess/ioredis'
 import { Context } from '@deepseek-ai/cordis'
 import { Redis } from 'ioredis'
+import { testRedisCaches } from './cache-primitives.js'
 import { testRedisPrimitives, testRedisStringNumbers } from './primitives.js'
 
 const hasRedisServer = process.platform !== 'win32'
   && spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
+
+test('cache definitions and factories validate lease durations before using Redis', async (t) => {
+  const { createRedisCache, defineCache } = await import('@ainess/ioredis/cache')
+  const client = new Redis({ lazyConnect: true })
+  t.after(() => client.disconnect())
+  const options = {
+    key: (/** @type {string} */ id) => id,
+    ttlMs: 1,
+    load: (/** @type {string} */ id) => id,
+  }
+
+  for (const ttlMs of [1, 2]) {
+    const lock = { ttlMs }
+    assert.throws(() => defineCache('shortLease', { ...options, lock }), /at least 3 milliseconds/)
+    assert.throws(
+      () => createRedisCache(client, { ...options, namespace: 'short-lease', lock }),
+      /at least 3 milliseconds/,
+    )
+  }
+  assert.doesNotThrow(() => defineCache('shortValue', { ...options, lock: { ttlMs: 3 } }))
+
+  const maximum = 86_400_000
+  const lock = { ttlMs: maximum + 1 }
+  assert.throws(() => defineCache('longLease', { ...options, lock }), /at most 86400000 milliseconds/)
+  assert.throws(
+    () => createRedisCache(client, { ...options, namespace: 'long-lease', lock }),
+    /at most 86400000 milliseconds/,
+  )
+  assert.doesNotThrow(() => createRedisCache(client, {
+    ...options, namespace: 'long-value', ttlMs: maximum + 1, lock: { ttlMs: maximum },
+  }))
+})
 
 test('a short lease uses a positive minimum TTL for automatic renewal', async (t) => {
   const { createRedisLock } = await import('@ainess/ioredis/lock')
@@ -121,6 +154,7 @@ test('Redis is ready before injection, can reconnect, and closes after consumer 
   assert.equal(await client.get('message'), 'through Cordis')
 
   await testRedisPrimitives(t, client)
+  await testRedisCaches(t, client)
   await t.test('native stringNumbers on a standalone client', async (subtest) => {
     const numbers = client.duplicate({ lazyConnect: true, stringNumbers: true })
     subtest.after(() => numbers.disconnect())

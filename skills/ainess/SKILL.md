@@ -25,7 +25,7 @@ description: 按包选择、接入和验证 Ainess。用于装配 Cordis 应用�
 | [@ainess/websocket-shared](references/websocket-shared.md) | 使用两端共用的 WebSocket 模式、消息和流类型。 |
 | [@ainess/model](references/model.md) | 定义和注入领域方法，用 `models` 装配目录，生成类型与运行清单。 |
 | [@ainess/typeorm](references/typeorm.md) | 通过 Cordis 提供原生 TypeORM 数据源，复用仓储和事务。 |
-| [@ainess/ioredis](references/ioredis.md) | 通过 Cordis 复用 Redis 单节点、Sentinel 或 Cluster 客户端，并提供租约锁、限流和幂等。 |
+| [@ainess/ioredis](references/ioredis.md) | 通过 Cordis 复用 Redis 单节点、Sentinel 或 Cluster 客户端，并提供租约锁、限流、幂等与读穿缓存。 |
 | [@ainess/loader](references/loader.md) | 为目录插件复用文件扫描、默认导出解码和文件路由。 |
 | [@ainess/rpc](references/rpc.md) | 在已知地址上建立可双向调用的 TCP 连接，发送单响应或流式 RPC。 |
 | [@ainess/registry-server](references/registry-server.md) | 监听注册中心端口，按连接管理服务登记并提供轮询选址。 |
@@ -39,6 +39,7 @@ description: 按包选择、接入和验证 Ainess。用于装配 Cordis 应用�
 
 - 框架先激活 `plugins`，再启动 `entries`。数据库、Model 和 Controller 目录在 `plugins` 装配，监听器在 `entries` 启动。进程入口可用 CLI 启停。 [应用装配](references/framework.md) · [启动命令](references/cli.md)
 - Controller 在请求边界校验输入，Model 方法通过自己的 `inject` 取得 TypeORM 等依赖。需要在同一端口服务页面时，再为 `httpListener` 装配 Next.js。 [HTTP、Model 和 TypeORM](references/http.md#运行-httpmodel-和-typeorm) · [Next.js](references/http-next.md)
+- 用 `defineCache` 声明键、TTL 与回源依赖，用 `caches` 插件装配目录。消费者注入特定缓存的服务键，再通过 `ctx.caches.resolve(definition)` 调用。 [Redis 缓存装配示例](references/ioredis.md#按目录装配并调用缓存)
 - 先用 `buildRscModule()` 构建命名 React 入口，再装配 Worker 或 Micro 渲染器。HTTP 宿主负责把请求映射到入口，提供方按构建版本产生 Flight。 [构建一个命名入口](references/rsc-build.md#构建一个命名入口) · [HTTP 与 Worker](references/rsc.md#用-http-和-worker-提供-flight)
 - 需要从水合页面调用 Server Function 时，在独立的 `'use server'` 模块导出异步函数。组件属性传递构建限定的引用。HTTP 宿主配置调用路径和授权。 [表单写法](references/rsc-build.md#从组件传递-server-functions) · [函数调用装配](references/rsc.md#用-http-接入-server-functions)
 - 需要在 HTTP 应用统一挂载构建、页面和函数时，使用 `mountRscHost()`。水合后，应用可在自己的路由器内调用 `navigate()` 或 `refreshSlot()`。 [宿主装配与路由接入](references/rsc-host.md)

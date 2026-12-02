@@ -63,7 +63,7 @@ await app.plugin(ioredis, {
 
 ### 租约锁
 
-从 `@ainess/ioredis/lock` 导入 `createRedisLock(redis, key, options)`。`key` 是非空资源键，`ttlMs` 是租约时长。开启 `fencing: true` 后，租约键与计数器同槽，加锁时原子递增计数器。返回的 `fencingToken` 是十进制字符串，计数器的生命周期独立于租约。严格的业务写入由下游按数值大小原子比较 token。Redis 异步复制发生故障转移时，已确认的锁与计数器写入都可能丢失。 [redlock-universal](https://github.com/alexpota/redlock-universal) · [Redis 分布式锁](https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/)
+从 `@ainess/ioredis/lock` 导入 `createRedisLock(redis, key, options)`。`key` 是非空资源键，`ttlMs` 是租约时长，接受从 `3` 到 `2_147_483_647` 的整数毫秒。需要续期时，租约时长最多为 24 小时。开启 `fencing: true` 后，租约键与计数器同槽，加锁时原子递增计数器。返回的 `fencingToken` 是十进制字符串，计数器的生命周期独立于租约。严格的业务写入由下游按数值大小原子比较 token。Redis 异步复制发生故障转移时，已确认的锁与计数器写入都可能丢失。 [redlock-universal](https://github.com/alexpota/redlock-universal) · [Redis 分布式锁](https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/)
 
 - `tryAcquire()` 只尝试获取一次，锁被占用时返回 `undefined`，Redis 错误抛出。手动持有的租约可用 `renew()` 续期，并在 `finally` 调用 `release()`。两者返回是否仍匹配持有者。续期确认耗时达到 `ttlMs` 时，`renew()` 返回 `false`。
 - `withLock(async ({ signal, fencingToken }) => ...)` 用单调时钟安排续期，并在回调结束后释放。自动续期所需的最小剩余 TTL 至少为 1 毫秒。默认额外重试次数 `retryAttempts` 为 `0`，`retryDelayMs` 为 `100`。取锁失败抛出 `LockAcquisitionError`。续期失败或已确认的租约到期时仍未收到续期确认，都会触发 `signal`。回调成功后，如果续期已失败或释放返回持有者不匹配，则抛出 `RedisLockOwnershipLostError`。续期失败的原因可从 `cause` 读取。释放成功的响应丢失后，客户端重发也可能收到持有者不匹配的结果。
@@ -125,6 +125,78 @@ try {
 }
 ```
 
+## Redis 缓存
+
+从 `@ainess/ioredis/cache` 导入 `createRedisCache(redis, options)`，用已有的 `Redis` 或 `Cluster` 创建类型化读穿缓存。应用配置中的目录装配使用同一入口的 `defineCache()` 和 `caches` 插件。
+
+| 工厂选项 | 契约 |
+| --- | --- |
+| `namespace` | 非空字符串，隔离使用相同业务键的缓存。同一逻辑缓存的各个进程使用相同的命名空间和编解码。缓存数据结构发生不兼容变更时，可用新命名空间，旧键由原 TTL 回收。 |
+| `key(params)` | 从业务参数生成稳定的非空字符串。多租户业务把租户 ID 纳入键。 |
+| `ttlMs` | 正安全整数，指定成功回填的值在 Redis 中的有效期，单位为毫秒。 |
+| `negativeTtlMs` | 可选正安全整数，指定数据源返回 `undefined` 时缓存缺失结果的毫秒数。省略时缺失结果在下次读取时重新查询。 |
+| `load(params, signal)` | 读取数据源，返回值、`undefined` 或其 Promise。回源可用 `AbortSignal` 在丢失租约时停止。 |
+| `codec` | 可选的 `{ encode(value), decode(text) }`，默认 JSON。编码结果须是能无损编码为 UTF-8 的字符串。默认编解码会把 `Date` 转成字符串，直接编码 `BigInt` 会抛出错误。需要往返保留这些类型时指定自定义编解码。 |
+| `lock` | 可选的租约配置。默认 `ttlMs: 10_000`、`retryAttempts: 50`、`retryDelayMs: 100`。租约时长为 3 毫秒到 24 小时，重试次数为附加尝试计数，重试间隔以毫秒计。 |
+
+入口导出工厂选项 `RedisCacheOptions<Params, Value>`、编解码类型 `RedisCacheCodec<Value>` 和租约选项 `RedisCacheLockOptions`。返回的 `RedisCache<Params, Value>` 有四个方法。Redis 的缺失标记保留 `undefined` 的语义，`null`、`false`、`0` 与空字符串正常作为值存取。
+
+| 方法 | 契约 |
+| --- | --- |
+| `get(params)` | 读 Redis 一次，返回已缓存的值或 `undefined`。 |
+| `read(params)` | 命中时返回缓存结果。未命中时取得该键的租约，再从主节点查一次缓存。仍然未命中才调用 `load` 并回填。 |
+| `refresh(params)` | 取得同一租约后直接回源并替换缓存。回源返回 `undefined` 时按 `negativeTtlMs` 缓存缺失，或在省略该配置时删除原值。 |
+| `invalidate(params)` | 取得同一租约后删除键，返回 `Promise<void>`。调用可能等待当前持有者完成回源。 |
+
+回填、刷新和失效复用已有租约的获取、续期与释放。值键和租约键共享 hash tag，当前 Redis 主节点在一条 Lua 命令中校验持有者并执行 `SET PX` 或 `DEL`，拒绝已丢失租约的请求提交。同一持有者的写入在租约有效期内重发时，值的 TTL 可从重新执行时起算。Redis 采用异步复制，故障转移时已确认的租约和缓存写入可能丢失。普通缓存读取沿用客户端的 `scaleReads`，启用副本读时会有复制延迟。需要在刷新或失效后立即看到主节点结果时，使用 `scaleReads: 'master'`。客户端 `keyPrefix` 作用于值键和租约键各一次。
+
+租约竞争超出重试次数时抛出 `LockAcquisitionError`，写入时丢失租约可收到 `RedisLockOwnershipLostError`。两个错误类型从 `@ainess/ioredis/lock` 导入。数据源、编解码和 Redis 错误通过相应方法的 Promise 报告。回源失败时已有值按原有效期保留。Redis I/O 受宿主的命令超时与重连设置约束。
+
+### 创建缓存句柄
+
+本机启动 Redis 后，将以下内容保存为 `redis-cache.mjs`。运行 `node redis-cache.mjs` 应输出 `99` 和 `129`。业务插件在自己的就绪周期内创建一次句柄，连接由 `ioredis` 提供者回收。
+
+```js
+import { Context } from '@deepseek-ai/cordis'
+import { ioredis } from '@ainess/ioredis'
+import { createRedisCache } from '@ainess/ioredis/cache'
+
+const app = new Context()
+try {
+  await app.plugin(ioredis, { port: Number(process.env.REDIS_PORT ?? 6379), keyPrefix: 'demo:' }).await()
+  await app.plugin({
+    inject: ['ioredis'],
+    async apply(ctx) {
+      const prices = new Map([['42', 99]])
+      const cache = createRedisCache(ctx.ioredis, {
+        namespace: 'catalog.price',
+        key: (id) => id,
+        ttlMs: 60_000,
+        load: (id) => prices.get(id),
+      })
+      await cache.invalidate('42')
+      console.log(await cache.read('42'))
+      prices.set('42', 129)
+      await cache.refresh('42')
+      console.log(await cache.get('42'))
+      await cache.invalidate('42')
+    },
+  }).await()
+} finally {
+  await app.fiber.dispose()
+}
+```
+
+### 按目录装配缓存
+
+每个缓存模块默认导出 `defineCache(name, options)` 返回的 `CacheDefinition<Name, Params, Value>`。定义名是非空且不含点号的服务名，`namespace` 默认取定义名，`inject` 列出回源依赖的 Cordis 服务。目录定义的回源函数签名是 `load(params, dependencies, signal)`，`dependencies` 从 `inject` 推导。
+
+在 Framework 的 `plugins` 中配置 `use(ioredis, options)`、业务查询服务和 `use(caches, { directory })`。启动时 `caches` 通过 `@ainess/loader` 扫描并导入缓存定义，默认读取 `*.cache.js` 和 `*.cache.mjs`。`CacheDirectoryOptions.directory` 指向已存在的目录，接受工作目录相对路径、绝对路径或文件 URL，`extensions` 可替换默认扩展名列表。用 `new URL('./caches/', import.meta.url)` 可以从配置文件的位置定位编译后的目录。 [可运行的 Framework 目录示例](../../skills/ainess/references/ioredis.md#按目录装配并调用缓存)
+
+目录装配先校验定义和名称冲突，再装配各定义的 `caches.<name>` 服务，并以 `caches` 提供 `CacheRegistry`。用原生 Cordis 安装时，`await app.plugin(caches, options).await()` 等待目录装配。每个缓存独立等待自己的业务依赖。消费插件从目录导入同一个定义，在 `inject` 中声明 `['caches', definition.serviceKey]`，再用 `ctx.caches.resolve(definition)` 取得带类型的句柄。解析未就绪或不属于当前目录装配的定义会抛出错误。调用 `read(params)` 且缓存未命中时，才执行对应的 `load`。在独立的 Cordis 作用域装配多套目录时，将 `caches` 和相应的 `caches.<name>` 服务一起隔离。Redis 键仍由客户端前缀和缓存命名空间等配置决定。
+
+导入或注册定义失败时，启动错误报告来源文件并撤销本批注册。目录卸载或依赖失效时，相应缓存句柄停止接收新操作，向运行中的回源发出取消信号，并等待已接收的操作结束。缓存数据由 Redis TTL 回收，连接由 `ioredis` 插件管理。 [模块扫描与导入](../loader/README.md)
+
 ## 验证
 
-在仓库根目录运行 `pnpm test`，或运行 `pnpm build` 后执行 `node --test packages/ioredis/test/*.test.js`。真实单节点用例需要支持 Unix socket 的 `redis-server`，集群用例还需要 `redis-cli`，会在本机创建三个主节点。用例覆盖连接生命周期、租约竞争和获取命令重发、配额并发、幂等占位超时与结果回放，并验证 `stringNumbers` 回包和 Cluster 客户端前缀。 [单节点测试](test/ioredis.test.js) · [集群测试](test/cluster.test.js)
+在仓库根目录运行 `pnpm test`，或运行 `pnpm build` 后执行 `node --test packages/ioredis/test/*.test.js`。真实单节点用例需要支持 Unix socket 的 `redis-server`，集群用例还需要 `redis-cli`，会在本机创建三个主节点。用例覆盖连接生命周期、租约竞争和获取命令重发、配额并发、幂等占位超时与结果回放，并验证 `stringNumbers` 回包和 Cluster 客户端前缀。缓存用例验证目录装配、共享回源、缺失结果的 TTL 和租约失效后的迟到写入。 [单节点测试](test/ioredis.test.js) · [集群测试](test/cluster.test.js) · [缓存目录测试](test/cache-directory.test.js)

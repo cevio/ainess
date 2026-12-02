@@ -8,6 +8,18 @@ import { redisKeyPart } from '../dist/capabilities.js'
  * @param {import('ioredis').Redis | import('ioredis').Cluster} client
  */
 export async function testRedisPrimitives(t, client) {
+  await t.test('a manual lease can outlast the renewal limit', async () => {
+    const { createRedisLock } = await import('@ainess/ioredis/lock')
+    const key = 'extended-manual-lease'
+    const lease = await createRedisLock(client, key, { ttlMs: 86_460_000 }).tryAcquire()
+    assert.ok(lease)
+    try {
+      assert.ok(await client.pttl(`lock:{${redisKeyPart(key, 'key')}}`) > 86_400_000)
+    } finally {
+      assert.equal(await lease.release(), true)
+    }
+  })
+
   await t.test('fenced and regular leases contend for the same key and a stale holder cannot release it', async () => {
     const { createRedisLock } = await import('@ainess/ioredis/lock')
     const key = 'orders:{north}:42'
@@ -593,5 +605,19 @@ export async function testRedisStringNumbers(t, client) {
     }), '1')
     assert.equal(await store.execute('order', () => assert.fail('expected replay')), '1')
     assert.equal(await client.eval('return 1', 1, 'string-numbers'), '1')
+  })
+
+  await t.test('cache commits accept string integer replies', async () => {
+    const { createRedisCache } = await import('@ainess/ioredis/cache')
+    const cache = createRedisCache(client, {
+      namespace: 'string-numbers',
+      key: (/** @type {string} */ key) => key,
+      ttlMs: 1_000,
+      load: () => 7,
+    })
+    assert.equal(await cache.read('item'), 7)
+    assert.equal(await cache.get('item'), 7)
+    await cache.invalidate('item')
+    assert.equal(await cache.get('item'), undefined)
   })
 }

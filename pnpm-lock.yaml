@@ -337,6 +337,9 @@ importers:
 
   packages/ioredis:
     dependencies:
+      '@ainess/loader':
+        specifier: workspace:*
+        version: link:../loader
       '@types/redis-errors':
         specifier: 1.2.3
         version: 1.2.3
