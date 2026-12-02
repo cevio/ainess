@@ -22,7 +22,7 @@
 - [@ainess/websocket 用 routes 选项装配 WebSocket 目录，支持独立或共享入口、方法与事件、流和中间件](packages/websocket/README.md)
 - [@ainess/websocket-client 浏览器和 Node.js 的原生连接、命名调用和自动重连](packages/websocket-client/README.md)
 - [@ainess/websocket-shared WebSocket 模式枚举、帧协议和流辅助逻辑](packages/websocket-shared/README.md)
-- [@ainess/model 带类型的领域方法、服务注入、目录装配和类型生成](packages/model/README.md)
+- [@ainess/model 带类型的领域方法、服务注入、models 插件目录配置和类型生成](packages/model/README.md)
 - [@ainess/typeorm 用 Cordis 管理 TypeORM DataSource、仓储和事务](packages/typeorm/README.md)
 - [@ainess/ioredis 用 Cordis 管理 Redis 单节点、Sentinel 或 Cluster，并提供租约锁、限流和幂等](packages/ioredis/README.md)
 - [@ainess/loader 复用模块扫描、默认导出解码及文件路由解析](packages/loader/README.md)

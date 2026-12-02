@@ -18,7 +18,7 @@ Ainess 是一个基于 `@deepseek-ai/cordis` 的 TypeScript ESM monorepo。Cordi
 | [@ainess/websocket](packages/websocket/README.md) | 注册或按目录装配 WebSocket 端点，提供命名方法、事件、流和中间件。 |
 | [@ainess/websocket-client](packages/websocket-client/README.md) | 在浏览器或 Node.js 中调用 WebSocket 方法、消费流、收发事件并自动重连。 |
 | [@ainess/websocket-shared](packages/websocket-shared/README.md) | 维护服务端与客户端共用的模式枚举、JSON 帧和流辅助逻辑。 |
-| [@ainess/model](packages/model/README.md) | 定义、加载和调用类型化领域方法，生成声明和构建清单。 |
+| [@ainess/model](packages/model/README.md) | 定义和调用类型化领域方法，在 `models` 中配置目录，生成声明和构建清单。 |
 | [@ainess/typeorm](packages/typeorm/README.md) | 注入原生 TypeORM 数据源。 |
 | [@ainess/ioredis](packages/ioredis/README.md) | 注入原生 Redis 单节点、Sentinel 或 Cluster 客户端，并复用连接执行租约锁、限流和幂等操作。 |
 | [@ainess/loader](packages/loader/README.md) | 在消费包中复用模块扫描、导入与文件路由解析。 |

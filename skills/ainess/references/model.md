@@ -1,6 +1,6 @@
 # @ainess/model
 
-从 `@ainess/model` 导入 `models`、`defineModel()` 和 `defineModelOperation()`。安装 `models` 后，用 `ctx.models.register(definition)` 显式注册，或通过 `@ainess/model/loader` 的 `modelDirectory` 扫描默认导出的 `*.model.js`、`*.model.mjs`。已有装配插件可以声明 `models` 注入并等待 `loadModels(ctx, options)`。 [Model 手册](https://github.com/cevio/ainess/blob/main/packages/model/README.md)
+从 `@ainess/model` 导入 `models`、`defineModel()` 和 `defineModelOperation()`。在 Framework 的 `plugins` 中用 `use(models, { directory })` 或 `use(models, { config })` 装配目录。插件等待扫描和领域注册完成。省略选项时可用 `ctx.models.register(definition)` 显式注册。给已有注册器追加目录时，可从 `@ainess/model/loader` 使用 `modelDirectory`，或在消费插件中注入 `models` 并等待 `loadModels(ctx, options)`。 [Model 手册](https://github.com/cevio/ainess/blob/main/packages/model/README.md)
 
 消费插件声明 `models`、领域和实际调用的方法三个服务键。在入口用方法的 `inputSchema` 校验，再将解析结果和 `{ caller, signal }` 传给方法。每个方法独立等待自己的 `inject`，由 `execute(input, call, dependencies)` 的第三个参数获取服务。卸载时停止接收新调用并等待已接收工作结束，依赖重新就绪后使用当前注入的方法引用。 [HTTP 入口与数据库依赖](http.md#运行-httpmodel-和-typeorm)
 
@@ -34,13 +34,11 @@ export default defineModel('greetings', {
 
 ```js
 import { models } from '@ainess/model'
-import { modelDirectory } from '@ainess/model/loader'
 import { Context } from '@deepseek-ai/cordis'
 
 const ctx = new Context()
 try {
-  await ctx.plugin(models).await()
-  await ctx.plugin(modelDirectory, { directory: new URL('./models/', import.meta.url) }).await()
+  await ctx.plugin(models, { directory: new URL('./models/', import.meta.url) }).await()
   await ctx.plugin({
     inject: ['models', 'models.greetings', 'models.greetings.hello'],
     async apply(ctx) {
@@ -79,7 +77,7 @@ execFileSync('pnpm', ['exec', 'tsc', '-p', 'tsconfig.json'], { cwd: root, stdio:
 await publish()
 ```
 
-运行 `node build.mjs`。编译成功后，发布函数核对 Model 产物和当前声明再写入清单。给 `modelDirectory` 传入指向同一配置的 `{ config }`。例如入口位于 `dist/greeting.js` 时，用 `new URL('../ainess.models.json', import.meta.url)`。部署时带上配置、编译产物及 `dist/models/.ainess-models.json`。
+运行 `node build.mjs`。编译成功后，发布函数核对 Model 产物和当前声明再写入清单。给 `models` 传入指向同一配置的 `{ config }`。例如入口位于 `dist/greeting.js` 时，用 `new URL('../ainess.models.json', import.meta.url)`。部署时带上配置、编译产物及 `dist/models/.ainess-models.json`。
 
 开发流程可用 `watchModelTypes(config, reportError)` 更新声明和清单，退出时等待返回的关闭函数。应用的编译工具和进程管理器负责更新运行产物和重启。 [完整 TypeScript 示例](https://github.com/cevio/ainess/blob/main/packages/model/README.md#快速开始)
 

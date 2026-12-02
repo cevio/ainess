@@ -23,7 +23,7 @@ description: 按包选择、接入和验证 Ainess。用于装配 Cordis 应用�
 | [@ainess/websocket](references/websocket.md) | 按目录装配名为 `.ws` 的端点，在独立或共享端口提供方法、事件和流。 |
 | [@ainess/websocket-client](references/websocket-client.md) | 从浏览器或 Node.js 调用 WebSocket 方法、接收流、收发事件和自动重连。 |
 | [@ainess/websocket-shared](references/websocket-shared.md) | 使用两端共用的 WebSocket 模式、消息和流类型。 |
-| [@ainess/model](references/model.md) | 定义和注入领域方法，按目录装配，生成类型与运行清单。 |
+| [@ainess/model](references/model.md) | 定义和注入领域方法，用 `models` 装配目录，生成类型与运行清单。 |
 | [@ainess/typeorm](references/typeorm.md) | 通过 Cordis 提供原生 TypeORM 数据源，复用仓储和事务。 |
 | [@ainess/ioredis](references/ioredis.md) | 通过 Cordis 复用 Redis 单节点、Sentinel 或 Cluster 客户端，并提供租约锁、限流和幂等。 |
 | [@ainess/loader](references/loader.md) | 为目录插件复用文件扫描、默认导出解码和文件路由。 |

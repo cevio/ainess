@@ -67,19 +67,12 @@ test('the build hook generates inferred types from the same Model directory conf
   const application = `
     import assert from 'node:assert/strict'
     import { models } from '@ainess/model'
-    import { loadModels } from '@ainess/model/loader'
     import { Context } from '@deepseek-ai/cordis'
 
     const app = new Context()
     const call = { caller: { userId: 'staff' } }
     try {
-      await app.plugin(models).await()
-      await app.plugin({
-        inject: ['models'],
-        async apply(ctx) {
-          await loadModels(ctx, { config: new URL('../ainess.models.json', import.meta.url) })
-        },
-      }).await()
+      await app.plugin(models, { config: new URL('../ainess.models.json', import.meta.url) }).await()
       const result = await app.models.orders.cancelOrder({ orderId: 42 }, call)
       const status: 'cancelled' = result.status
       assert.deepEqual(result, { orderId: 42, operator: 'staff', status })

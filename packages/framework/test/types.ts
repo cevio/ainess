@@ -1,13 +1,5 @@
 import { defineApp, use } from '../dist/index.js'
 import type { Context } from '@deepseek-ai/cordis'
-import type { InferModel } from '@ainess/model'
-import application from './fixtures/models/application.model.js'
-
-declare module '@ainess/model' {
-  interface ModelTypes {
-    application: InferModel<typeof application>
-  }
-}
 
 function required(_ctx: Context, _options: { port: number }) {}
 function optional(_ctx: Context, _options: { host?: string } = {}) {}

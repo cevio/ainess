@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import test from 'node:test'
 import { defineController, http, httpListener } from '@ainess/http'
@@ -174,6 +177,60 @@ function createGate() {
   const promise = new Promise(resolve => { release = () => resolve() })
   return { promise, release }
 }
+
+test('directory methods retire with the registry before other dependents finish cleaning up', { timeout: 5000 }, async (t) => {
+  const app = new Context()
+  const directory = await mkdtemp(join(tmpdir(), 'ainess-model-retire-'))
+  const cleaning = createGate()
+  const releaseConsumer = createGate()
+  t.after(async () => {
+    releaseConsumer.release()
+    await app.fiber.dispose()
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  await writeFile(join(directory, 'orders.model.mjs'), `
+    import { defineModel, defineModelOperation } from ${JSON.stringify(import.meta.resolve('@ainess/model'))}
+    import { ordersModel } from ${JSON.stringify(import.meta.resolve('./fixtures/orders.js'))}
+    export default defineModel('orders', {
+      ...ordersModel.methods,
+      registry: defineModelOperation({
+        schema: { '~standard': { version: 1, vendor: 'test', validate: value => ({ value }) } },
+        inject: ['models'],
+        execute(_input, _call, { models }) { return typeof models.register === 'function' },
+      }),
+    })
+  `)
+  const provider = await app.plugin(models, { directory }).await()
+  const policy = app.models.orders.cancellationPolicy
+  assert.deepEqual(await policy({ status: 'pending' }, call), { canCancel: true })
+  assert.equal(await app.get('models.orders.registry')(undefined, call), true)
+  assert.equal(app.get('models.orders.cancelOrder'), undefined)
+
+  await app.plugin({
+    inject: ['models'],
+    apply(ctx) {
+      ctx.effect(() => async () => {
+        cleaning.release()
+        await releaseConsumer.promise
+      })
+    },
+  }).await()
+
+  const stopping = provider.dispose()
+  try {
+    await cleaning.promise
+    assert.equal(app.get('models'), undefined)
+    await assert.rejects(policy({ status: 'pending' }, call), {
+      message: /model operation "models\.orders\.cancellationPolicy" is inactive/i,
+    })
+    assert.equal(app.get('models.orders.cancellationPolicy'), undefined)
+  } finally {
+    releaseConsumer.release()
+    await stopping
+  }
+  assert.equal(app.get('models.orders'), undefined)
+})
 
 test('a retiring method rejects new calls while accepted calls drain', { timeout: 5000 }, async (t) => {
   const app = new Context()

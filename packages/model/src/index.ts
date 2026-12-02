@@ -6,5 +6,6 @@ export {
   type ModelOperationDefinition,
 } from './operation.js'
 export { models, type ModelRegistration, type ModelRegistry } from './registry.js'
+export type { ModelLoaderOptions } from './directory.js'
 
 export interface ModelTypes {}

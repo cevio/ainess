@@ -1,5 +1,6 @@
 import { Service, type Context, type Fiber } from '@deepseek-ai/cordis'
 import { isModelDefinition, type ModelDefinition, type ModelMethods } from './definition.js'
+import { loadModelDirectory, type ModelLoaderOptions } from './directory.js'
 import type { ModelTypes } from './index.js'
 import { mountOperation, type ModelOperationDefinition } from './operation.js'
 
@@ -35,9 +36,17 @@ class ModelNamespace extends Service {
 
 class Models extends Service implements ModelRegistryService {
   private readonly registrations = new WeakMap<ModelRegistration<string>, Fiber>()
+  readonly #directory: ModelLoaderOptions | undefined
 
-  constructor(ctx: Context) {
+  constructor(ctx: Context, options?: ModelLoaderOptions) {
     super(ctx, 'models')
+    this.#directory = options
+  }
+
+  async [Service.init](): Promise<void> {
+    if (this.#directory === undefined) return
+    // The directory belongs to this Fiber and can register domains before the public service becomes active.
+    await loadModelDirectory(this.ctx, this.#directory, (definition) => this[registerDefinition](definition, false))
   }
 
   register<Name extends ModelName>(
@@ -47,19 +56,24 @@ class Models extends Service implements ModelRegistryService {
     return this[registerDefinition](definition)
   }
 
-  [registerDefinition]<Name extends string>(definition: ModelDefinition<Name, ModelMethods>): ModelRegistration<Name> {
+  [registerDefinition]<Name extends string>(
+    definition: ModelDefinition<Name, ModelMethods>,
+    injectRegistry = true,
+  ): ModelRegistration<Name> {
     const { name, methods } = definition
     if (name in this) throw new TypeError(`Reserved Model name "${name}"`)
 
     const path = `models.${name}`
     const fiber = this.ctx.plugin({
       name: path,
-      inject: ['models'],
+      inject: injectRegistry ? ['models'] : [],
       apply(ctx) {
         new ModelNamespace(ctx, path)
+        // Configured namespaces can register during startup, but their methods follow the registry's readiness.
+        const methodScope = injectRegistry ? [path] : [path, 'models']
         for (const [methodName, method] of Object.entries(methods)) {
           const methodPath = `${path}.${methodName}`
-          ctx.inject([path, ...method.inject], (methodCtx) => {
+          ctx.inject([...methodScope, ...method.inject], (methodCtx) => {
             methodCtx.provide(methodPath, method[mountOperation](methodCtx, methodPath))
           })
         }

@@ -94,7 +94,70 @@ test('rolls back the Models from a directory when a later registration conflicts
   assert.equal(app.models.orders.cancellationPolicy, policy)
 })
 
-for (const retired of ['owner', 'registry']) {
+test('configured models fails startup and rolls back earlier directory registrations', async (t) => {
+  const { app, directory, registry } = await createHarness(t)
+  await registry.dispose()
+  await writeFile(join(directory, 'a-resource.model.mjs'), `export { resourceModel as default } from ${fixture}`)
+  await writeFile(join(directory, 'conflict.model.mjs'), `export { ordersModel as default } from ${fixture}`)
+  await app.plugin((ctx) => { ctx.provide('models.orders', {}) }).await()
+
+  const configured = app.plugin(models, { directory })
+  await assert.rejects(configured.await(), /conflict\.model\.mjs.*models\.orders.*registered/)
+  assert.equal(app.get('models', false), undefined)
+  assert.equal(app.get('models.resource', false), undefined)
+})
+
+for (const change of ['update', 'restart', 'parent restart']) {
+  test(`models startup with ${change} skips later imports from the original directory`, { timeout: 5000 }, async (t) => {
+    const { app, directory, registry } = await createHarness(t)
+    await registry.dispose()
+    const previous = join(directory, 'previous')
+    const replacement = join(directory, 'replacement')
+    await Promise.all([mkdir(previous), mkdir(replacement)])
+    const key = `ainess-model-update:${directory}`
+    const gate = new EventEmitter()
+    const laterImport = t.mock.fn()
+    gate.on('later-import', laterImport)
+    Reflect.set(globalThis, key, gate)
+
+    try {
+      await writeFile(join(previous, 'first.model.mjs'), `
+        const gate = Reflect.get(globalThis, ${JSON.stringify(key)})
+        await new Promise(resolve => {
+          gate.once('continue', resolve)
+          gate.emit('importing')
+        })
+        export { ordersModel as default } from ${fixture}
+      `)
+      await writeFile(join(previous, 'later.model.mjs'), `
+        Reflect.get(globalThis, ${JSON.stringify(key)}).emit('later-import')
+        export { resourceModel as default } from ${fixture}
+      `)
+      await writeFile(join(replacement, 'resource.model.mjs'), `export { resourceModel as default } from ${fixture}`)
+
+      const importing = once(gate, 'importing', { signal: AbortSignal.timeout(3000) })
+      let options = { directory: previous }
+      const owner = change === 'parent restart'
+        ? app.plugin(async (ctx) => { await ctx.plugin(models, options).await() })
+        : app.plugin(models, options)
+      await importing
+      options = { directory: replacement }
+      if (change === 'restart') owner.rawConfig = options
+      const updating = change === 'update' ? owner.update(options) : owner.restart()
+      gate.emit('continue')
+      await updating
+
+      assert.equal(laterImport.mock.callCount(), 0)
+      assert.equal(app.get('models.orders', false), undefined)
+      assert.ok(app.get('models.resource'))
+    } finally {
+      gate.emit('continue')
+      Reflect.deleteProperty(globalThis, key)
+    }
+  })
+}
+
+for (const retired of ['owner', 'registry', 'configured models', 'configured models parent']) {
   test(`disposing the ${retired} during import skips later imports and Models`, { timeout: 5000 }, async (t) => {
     const { app, directory, registry } = await createHarness(t)
     const key = `ainess-model-loader:${directory}`
@@ -118,14 +181,24 @@ for (const retired of ['owner', 'registry']) {
       `)
 
       const importing = once(gate, 'importing', { signal: AbortSignal.timeout(3000) })
-      const owner = app.plugin({
-        inject: ['models'],
-        async apply(ctx) {
-          await loadModels(ctx, { directory })
-        },
-      })
+      if (retired.startsWith('configured models')) await registry.dispose()
+      let owner
+      if (retired === 'configured models parent') {
+        owner = app.plugin(async (ctx) => {
+          await ctx.plugin(models, { directory }).await()
+        })
+      } else if (retired === 'configured models') {
+        owner = app.plugin(models, { directory })
+      } else {
+        owner = app.plugin({
+          inject: ['models'],
+          async apply(ctx) {
+            await loadModels(ctx, { directory })
+          },
+        })
+      }
       await importing
-      const stopping = (retired === 'owner' ? owner : registry).dispose()
+      const stopping = (retired === 'registry' ? registry : owner).dispose()
       gate.emit('continue')
       await stopping
       await owner.await()

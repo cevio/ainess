@@ -114,4 +114,4 @@ export default defineApp(async ({ signal }) => {
 
 ## 验证
 
-在仓库根目录运行 `pnpm test`，或执行 `pnpm build` 后运行 `node --test packages/framework/test/framework.test.js`。应用装配测试覆盖配置工厂、真实 HTTP 和内存 SQLite、多入口排空及启动回滚。类型用例随根测试检查。 [装配测试](test/framework.test.js) · [类型用例](test/types.ts)
+在仓库根目录运行 `pnpm test`，或执行 `pnpm --filter @ainess/framework run build` 后运行 `node --test packages/framework/test/framework.test.js`。测试使用原生 Cordis 插件覆盖配置工厂、注入就绪、多入口排空和启动回滚。类型用例随根测试检查。 [装配测试](test/framework.test.js) · [类型用例](test/types.ts)

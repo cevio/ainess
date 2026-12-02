@@ -84,15 +84,13 @@ export default (ctx) => ({
 import { defineApp, use } from '@ainess/framework'
 import { http, httpListener } from '@ainess/http'
 import { models } from '@ainess/model'
-import { modelDirectory } from '@ainess/model/loader'
 import { typeorm } from '@ainess/typeorm'
 import { note } from './note-entity.mjs'
 
 export default defineApp({
   plugins: {
     database: use(typeorm, { type: 'sqljs', entities: [note], synchronize: true }),
-    models: use(models),
-    notes: use(modelDirectory, { directory: new URL('./models/', import.meta.url) }),
+    models: use(models, { directory: new URL('./models/', import.meta.url) }),
     http: use(http, {
       controllers: {
         directory: new URL('./controllers/', import.meta.url),

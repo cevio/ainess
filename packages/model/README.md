@@ -75,7 +75,7 @@ try {
 
 | `@ainess/model` 接口 | 契约 |
 | --- | --- |
-| `models` | Cordis 插件，提供 `ctx.models`。消费注册器的插件声明 `inject: ['models']`。 |
+| `models` | Cordis 插件，提供 `ctx.models`。可传入 `ModelLoaderOptions` 装配目录，省略时可手动注册。消费注册器的插件声明 `inject: ['models']`。 |
 | `defineModel(name, methods)` | 返回只读 `ModelDefinition`，包含领域 `name` 和 `methods`。方法必须是自有字符串键，值由 `defineModelOperation()` 创建。领域和方法名必须非空，避开点号和保留服务名。 |
 | `defineModelOperation({ schema, inject?, execute })` | 返回 `ModelOperationDefinition`。`schema` 提供 Standard Schema，`inject` 接受非空服务名字符串组成的数组，默认 `[]`。`execute` 可同步或异步。声明时检查三者的形态。 |
 | `ModelTypes` 和 `InferModel<typeof definition>` | 扩展 Model 命名空间的类型。少量显式注册可手动扩展，目录装配可由类型生成钩子集中维护。 |
@@ -116,23 +116,34 @@ await app.plugin({
 
 ## 按目录装配
 
-每个 `*.model.js` 或 `*.model.mjs` 模块默认导出 `defineModel()` 的返回值，领域名由定义提供。把目录工作交给 `@ainess/model/loader`。
+每个 `*.model.js` 或 `*.model.mjs` 模块默认导出 `defineModel()` 的返回值，领域名由定义提供。在 Framework 的 `plugins` 中直接配置 Model 目录。
+
+```js
+import { defineApp, use } from '@ainess/framework'
+import { models } from '@ainess/model'
+
+export default defineApp({
+  plugins: {
+    models: use(models, { directory: new URL('./models/', import.meta.url) }),
+  },
+})
+```
+
+直接使用 Cordis 时，快速开始示例中的安装和手动注册步骤可以合成一次调用。
+
+```ts
+await app.plugin(models, { directory: new URL('./models/', import.meta.url) }).await()
+```
 
 | 入口 | 使用场景 |
 | --- | --- |
-| `modelDirectory` | Cordis 插件，自动注入 `models`，等待加载完成。应用配置可在 `plugins` 中使用 `use(models)` 和 `use(modelDirectory, options)`。 |
-| `loadModels(ctx, options): Promise<readonly ModelRegistration<string>[]>` | 已有装配插件时，在注入 `models` 的 `apply()` 中等待它。需要按句柄单独卸载时，使用其返回值。 |
-| `ModelLoaderOptions` | 接受 `{ directory, extensions?, allowMissing? }` 或 `{ config }`。路径可以是字符串或 `file:` URL。 |
+| `ModelLoaderOptions` | 主入口和 `@ainess/model/loader` 均导出此类型。接受 `{ directory, extensions?, allowMissing? }` 或 `{ config }`。路径可以是字符串或 `file:` URL。 |
+| `@ainess/model/loader` 的 `modelDirectory` | 给已有的 `models` 注册器独立挂载目录。插件注入 `models` 并等待加载完成。 |
+| `@ainess/model/loader` 的 `loadModels(ctx, options)` | 在已注入 `models` 的装配插件中等待它。返回 `Promise<readonly ModelRegistration<string>[]>`，可用注册句柄单独卸载领域。 |
 
-直接目录方式以工作目录解析相对字符串，扩展名默认 `['.js', '.mjs']`，启用 `allowMissing: true` 时尚未创建的目录按空目录处理。已有编译流程的应用可把快速开始中的手动注册插件替换成以下调用。
+直接目录方式以工作目录解析相对字符串，扩展名默认 `['.js', '.mjs']`，启用 `allowMissing: true` 时尚未创建的目录按空目录处理。
 
-```ts
-import { modelDirectory } from '@ainess/model/loader'
-
-await app.plugin(modelDirectory, { directory: new URL('./models/', import.meta.url) }).await()
-```
-
-目录装配先核对默认导出与批内重名，再逐个注册领域。遇到错误会报告来源文件并撤销本次注册。装配期间卸载调用方或失去所需服务时，等待当前任务并跳过后续导入及注册，撤销已注册的部分。成功后领域由装配插件的 Fiber 管理。使用 [`@ainess/loader`](../loader/README.md) 的 ESM 导入语义，资源初始化适合放在 Cordis 提供者中。
+目录装配先核对默认导出与批内重名，再逐个注册领域。插件等待扫描和领域注册完成，目录中的方法在注册器和各自的注入依赖均就绪后可用。遇到错误会报告来源文件并撤销本次注册。装配期间重配、重启、卸载或失去所需服务时，等待当前任务并跳过旧装配的后续导入及注册，撤销已注册的部分。成功后领域由装配插件的 Fiber 管理。使用 [`@ainess/loader`](../loader/README.md) 的 ESM 导入语义，资源初始化适合放在 Cordis 提供者中。
 
 ## 类型生成与构建
 
@@ -159,7 +170,7 @@ await app.plugin(modelDirectory, { directory: new URL('./models/', import.meta.u
 - `prepareModelBuild(config)` 从源码路径生成声明，返回异步发布函数。生成过程使用静态类型引用。编译成功后，发布函数会检查预期的 Model 产物都存在、声明与准备时一致，再写入 `.ainess-models.json`。检查失败时保留现有清单，补齐缺失产物后可重试发布。声明和清单使用同一次源码扫描的结果。
 - `watchModelTypes(config, reportError?)` 监听 Model 文件变动，返回前写入首份声明和运行清单。后续生成串行执行，错误默认交给 `console.error`。它返回异步关闭函数，应在开发进程或插件退出时等待。应用负责源码编译、提供清单所指产物和安排运行时重启。
 
-对于快速开始的示例，删除 `src/app.ts` 中的手动 `ModelTypes` 扩展及其专用导入，将注册插件换成 `modelDirectory`，传入 `config: new URL('../ainess.models.json', import.meta.url)`。在应用根目录保存以下 `build.mjs`，执行 `node build.mjs`，再执行 `node dist/app.js`。
+对于快速开始的示例，删除 `src/app.ts` 中的手动 `ModelTypes` 扩展及其专用导入，把安装和手动注册步骤替换为 `await app.plugin(models, { config: new URL('../ainess.models.json', import.meta.url) }).await()`。在应用根目录保存以下 `build.mjs`，执行 `node build.mjs`，再执行 `node dist/app.js`。
 
 ```js
 import { execFileSync } from 'node:child_process'

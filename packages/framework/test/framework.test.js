@@ -1,11 +1,6 @@
 import assert from 'node:assert/strict'
 import { getEventListeners } from 'node:events'
 import test from 'node:test'
-import { http, httpListener } from '@ainess/http'
-import { httpControllers } from '@ainess/http/controllers'
-import { models } from '@ainess/model'
-import { modelDirectory } from '@ainess/model/loader'
-import { typeorm } from '@ainess/typeorm'
 import { defineApp, use } from '../dist/index.js'
 
 /** @typedef {import('@deepseek-ai/cordis').Context} Context */
@@ -38,27 +33,16 @@ test('a synchronous config factory is evaluated for each independent start', asy
   assert.deepEqual(second.ctx.get('settings'), { revision: 2, profile: 'current' })
 })
 
-test('an asynchronous config factory prepares the plan before the HTTP entry starts', { timeout: 5_000 }, async (t) => {
+test('an asynchronous config factory prepares the plan before mounting an entry', { timeout: 5_000 }, async (t) => {
   const preparing = gate()
   const ready = gate()
   const controller = new AbortController()
-  let prepared = 0
+  let mounted = 0
   const app = defineApp(async ({ signal }) => {
     assert.equal(signal, controller.signal)
     preparing.release()
     await ready.promise
-    return {
-      plugins: { http: use(http) },
-      entries: {
-        web: use(httpListener, {
-          host: '127.0.0.1', port: 0,
-          prepare(_server, handle) {
-            prepared++
-            return { handle }
-          },
-        }),
-      },
-    }
+    return { entries: { worker: use(() => { mounted++ }) } }
   })
   const starting = app.start({ signal: controller.signal })
   t.after(async () => {
@@ -66,15 +50,10 @@ test('an asynchronous config factory prepares the plan before the HTTP entry sta
     await starting.then((running) => running.stop(), () => {})
   })
   await preparing.promise
-  assert.equal(prepared, 0)
+  assert.equal(mounted, 0)
   ready.release()
-  const running = await starting
-  const address = running.ctx.http.address()
-  assert.ok(address)
-  assert.equal(prepared, 1)
-  const response = await fetch(`http://127.0.0.1:${address.port}/`, { signal: AbortSignal.timeout(2_000) })
-  assert.equal(response.status, 404)
-  await response.text()
+  await starting
+  assert.equal(mounted, 1)
   assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
 })
 
@@ -117,66 +96,42 @@ test('factory errors and invalid returned configs reject start', async () => {
   assert.throws(() => defineApp({ startupTimeoutMs: 0 }), /startupTimeoutMs/)
 })
 
-test('drains multiple entries before closing the database', { timeout: 5000 }, async (t) => {
+test('drains every entry before disposing application plugins', { timeout: 5000 }, async (t) => {
   const workerPreparing = gate()
   const workerReady = gate()
   const workerDraining = gate()
-  const workerDrained = gate()
-  const httpDraining = gate()
-  const httpDrained = gate()
-  const requestArrived = gate()
-  const finishRequest = gate()
-  const host = '127.0.0.1'
+  const releaseWorker = gate()
+  const firstDraining = gate()
+  const releaseFirst = gate()
+  const firstDrained = gate()
+  /** @type {string[]} */
+  const disposed = []
   const definition = defineApp({
     startupTimeoutMs: 3000,
     plugins: {
-      controllers: use(httpControllers({
-        directory: new URL('./fixtures/controllers/', import.meta.url),
-        prefix: '/api',
-        inject: ['models', 'models.application', 'models.application.databaseReady'],
-      })),
-      modelFiles: use(modelDirectory, { directory: new URL('./fixtures/models/', import.meta.url) }),
-      models: use(models),
-      http: use(http),
-      database: use(typeorm, { type: 'sqljs' }),
-      slowRoute: use({
-        inject: ['http', 'typeorm'],
-        /** @param {Context} ctx */
-        apply(ctx) {
-          ctx.http.route('GET', '/in-flight', async (request) => {
-            requestArrived.release()
-            await finishRequest.promise
-            request.body = { ready: ctx.typeorm.isInitialized }
-          })
-        },
+      provider: use((ctx) => {
+        ctx.provide('resource', {})
+        ctx.effect(() => () => { disposed.push('provider') })
       }),
     },
     entries: {
-      web: use(httpListener, {
-        host,
-        port: 0,
-        prepare(_server, handle) {
-          return {
-            handle,
-            async dispose() {
-              httpDraining.release()
-              await httpDrained.promise
-            },
-          }
-        },
+      first: use((ctx) => {
+        ctx.effect(() => async () => {
+          firstDraining.release()
+          await releaseFirst.promise
+          disposed.push('first')
+          firstDrained.release()
+        })
       }),
-      worker: use({
-        inject: ['typeorm'],
-        /** @param {Context} ctx */
-        async apply(ctx) {
-          ctx.effect(() => async () => {
-            workerDraining.release()
-            await workerDrained.promise
-          })
-          assert.equal(ctx.typeorm.isInitialized, true)
-          workerPreparing.release()
-          await workerReady.promise
-        },
+      worker: use(async (ctx) => {
+        ctx.effect(() => async () => {
+          workerDraining.release()
+          await releaseWorker.promise
+          disposed.push('worker')
+        })
+        assert.ok(ctx.get('resource'))
+        workerPreparing.release()
+        await workerReady.promise
       }),
       disabled: false,
     },
@@ -189,9 +144,8 @@ test('drains multiple entries before closing the database', { timeout: 5000 }, a
   })
   t.after(async () => {
     workerReady.release()
-    workerDrained.release()
-    httpDrained.release()
-    finishRequest.release()
+    releaseWorker.release()
+    releaseFirst.release()
     await startup.then((app) => app.stop(), () => {})
   })
 
@@ -199,26 +153,18 @@ test('drains multiple entries before closing the database', { timeout: 5000 }, a
   assert.equal(started, false)
   workerReady.release()
   const app = await startup
-  const database = app.ctx.typeorm
-  const address = app.ctx.http.address()
-  assert.ok(address)
-  const origin = `http://${host}:${address.port}`
-  assert.deepEqual(await (await fetch(`${origin}/api`)).json(), { ready: true })
-
-  const inFlight = fetch(`${origin}/in-flight`)
-  await requestArrived.promise
   const stop = app.stop()
   assert.equal(stop, app.stop())
-  await workerDraining.promise
-  finishRequest.release()
-  assert.deepEqual(await (await inFlight).json(), { ready: true })
-  await httpDraining.promise
-  assert.equal(database.isInitialized, true)
-  workerDrained.release()
-  httpDrained.release()
+  await Promise.all([firstDraining.promise, workerDraining.promise])
+  assert.ok(app.ctx.get('resource'))
+  releaseFirst.release()
+  await firstDrained.promise
+  assert.deepEqual(disposed, ['first'])
+  assert.ok(app.ctx.get('resource'))
+  releaseWorker.release()
   await stop
-  assert.equal(database.isInitialized, false)
-  assert.equal(app.ctx.get('http'), undefined)
+  assert.deepEqual(disposed, ['first', 'worker', 'provider'])
+  assert.equal(app.ctx.get('resource'), undefined)
 })
 
 test('startup can finish after one minute when the timeout is omitted', async (t) => {
