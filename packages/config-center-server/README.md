@@ -1,0 +1,60 @@
+# @ainess/config-center-server
+
+运行一个向 Registry 登记为 `config-center` 的只读 TCP 配置服务。管理方编辑 YAML，Server 读取有效配置并向内部订阅流推送选中的变量。 [Client 接入](../config-center-client/README.md)
+
+## 启动
+
+安装 `@ainess/cli` 后，在不同终端启动 Registry 和配置中心。省略 `--directory` 时读取运行用户的 `~/.registry/configs`。
+
+```sh
+pnpm exec ainess registry --port 9900
+pnpm exec ainess config-center --registry-port 9900 --directory ./configs
+```
+
+也可以由 Node.js 宿主直接管理 Server。`listen()` 在目录初次加载、TCP 绑定和 Registry 登记完成后返回。
+
+```ts
+import { ConfigCenterServer } from '@ainess/config-center-server'
+
+const server = await ConfigCenterServer.listen({
+  registry: { host: '127.0.0.1', port: 9900 },
+  directory: './configs',
+})
+try {
+  console.log(server.address)
+  await new Promise<void>((resolve) => process.once('SIGINT', resolve))
+} finally {
+  await server.close()
+}
+```
+
+## 公开接口
+
+主入口提供 `ConfigCenterServer` 和 `ConfigCenterServerOptions`。`ConfigCenterServer.listen(options)` 返回 `Promise<ConfigCenterServer>`。
+
+| 选项 | 契约 |
+| --- | --- |
+| `registry` | 必填的 Registry 拨号地址 `{ host, port }`。 |
+| `host`、`port` | 可分别配置监听地址与端口。省略时使用 Micro 的 IPv4 选址和自动分配端口。 |
+| `directory` | YAML 目录，默认 `~/.registry/configs`。相对路径基于当前工作目录。 |
+| `debounceMs` | 文件事件合并和删除确认的时间，默认 `75` 毫秒。 |
+| `rescanIntervalMs` | 全目录对账间隔，默认 `5000` 毫秒。 |
+| `heartbeatMs` | 空闲 Watch 流的心跳间隔，默认 `10000` 毫秒。 |
+| `signal` | 取消启动，包括 Registry 拨号、初始读取、绑定和等待登记确认。启动成功后由调用方使用 `close()` 停止服务。 |
+| `onError` | 接收目录或配置文件错误的回调。文件错误包含命名空间和可供宿主检查的 `cause`。回调失败后，目录监听和对账继续运行。 |
+
+时间值接受 1 至 2147483647 的整数。`server.address` 返回实际绑定的 `RpcAddress`，`server.close()` 撤销登记、关闭监听和订阅连接，清理文件监听、定时器及 Registry 控制连接。重复调用共享同一个关闭任务。 [Micro 监听选址与清理](../micro/README.md#启动业务监听器)
+
+## 文件与推送
+
+- 每个 `<namespace>.config.yaml` 文件提供一个 YAML 映射。命名空间保留目录条目中的文件名大小写，仅改变大小写也会删除旧命名空间并添加新命名空间。配置值使用 JSON 兼容的标量、数组和映射，单文件限 1 MiB。默认目录不存在时由 Server 创建。
+- 在同一目录写好临时文件，再原子重命名为目标文件。Server 对目录事件做合并与重读，定期按文件元数据对账。读取或解析失败时保留最近的有效文件快照，确认文件被删除后提交删除。无已提交快照的文件在首份投影中提供空值列表。
+- `config.watch` 接受多个命名空间的路径订阅。连接后先发送当前快照，再发送逐文件的 `delta`。订阅 `['a', 'b']` 时，子字段变化会发送完整的 `a.b`。删除使用 `delete`，显式空值通过 `set` 携带 `null`。
+- 每次实际配置变更产生一个全局修订号。每条流收到自己的路径投影，修订号可以跳跃。发送积压达到 64 条或 8 MiB 的有界队列时结束该连接，Client 重新发现并取得新快照。心跳只在流空闲时发送。
+- 服务面向可互相访问的内部网络。Registry 连接仍决定实际可选的 IPv4 路由，Docker 内部服务可使用同一可达容器网络。端口发布和跨网络回连需要部署层提供可达地址。 [Docker 桥接网络](https://docs.docker.com/engine/network/drivers/bridge/)
+
+Server 使用 `@ainess/micro` 和 `@ainess/registry-client` 负责监听与登记，通过 `@ainess/rpc` 提供流。帧和消息类型由 `@ainess/config-center-client/protocol` 维护。YAML 解析和差异计算分别用 `yaml` 与 `fast-json-patch`。 [YAML 配置选项](https://eemeli.org/yaml/#options) · [差异计算](https://github.com/Starcounter-Jack/JSON-Patch#jsonpatchcomparedocument1-document2-invertible)
+
+## 验证
+
+从仓库根目录运行 `pnpm test`。真实 TCP 用例覆盖多文件快照、精确推送、父路径和文件删除、无效保存恢复、断线重选新端口以及 Micro 在快照就绪前等待启动。

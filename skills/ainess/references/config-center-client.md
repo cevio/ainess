@@ -1,0 +1,32 @@
+# @ainess/config-center-client
+
+`watchConfig(key, { subscriptions, parse, address? })` 创建 Cordis 插件。省略地址时使用宿主的 `registryClient` 发现 `config-center`。一次 Watch 可以订阅多个 `{ namespace, paths }`。`parse(snapshot)` 用 `readConfigValue(snapshot, namespace, path)` 提取并同步校验值，之后通过 `key` 提供类型化视图。 [Client 手册](https://github.com/cevio/ainess/blob/main/packages/config-center-client/README.md)
+
+消费插件用 `inject` 等待配置。`initial` 是这次启动的基准，`latest()` 读最新通过校验的候选，`onChange()` 注册后续更新。业务插件负责是否热更新或重启自己的资源。应用停机释放订阅、连接和重连等待。`/protocol` 向独立 Server 提供相同的 RPC 契约和编解码。
+
+## 运行 Micro 和配置中心
+
+把随技能安装的 [示例目录](../samples/config-center/) 复制到项目目录。安装 `@ainess/cli`、`@ainess/framework`、`@ainess/micro`、`@ainess/rpc`、`@ainess/config-center-client` 和 `@deepseek-ai/cordis`。在示例目录中分别启动以下三个进程。
+
+```sh
+pnpm exec ainess registry --port 9900
+pnpm exec ainess config-center --registry-port 9900 --directory ./configs
+pnpm exec ainess start
+```
+
+应用订阅 `billing.config.yaml` 的端口和 `shared.config.yaml` 的限流值。Micro 监听绑定后登记为 `billing`，配置端口 `0` 由系统分配。执行下列调用应得到 `120`。修改 `shared.config.yaml` 的 `limits.qps` 后，重新调用即可看到通过订阅更新的值。用 `Ctrl+C` 关闭三个进程。
+
+```sh
+node --input-type=module -e "
+import { defineApp, use } from '@ainess/framework'
+import { micro } from '@ainess/micro'
+const app = await defineApp({
+  plugins: { micro: use(micro, { registry: { host: '127.0.0.1', port: 9900 } }) },
+}).start()
+try {
+  console.log(new TextDecoder().decode(await app.ctx.micro.request('billing', 'billing.qps')))
+} finally {
+  await app.stop()
+}
+"
+```

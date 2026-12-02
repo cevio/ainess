@@ -104,6 +104,10 @@ export class RegistryClient {
     return this.#state
   }
 
+  get localAddress(): string | undefined {
+    return this.#state === 'ready' ? this.#peer?.localAddress : undefined
+  }
+
   close(): Promise<void> {
     return this.#closing ??= this.#dispose()
   }

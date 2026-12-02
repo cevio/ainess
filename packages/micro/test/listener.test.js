@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
+import { syncBuiltinESMExports } from 'node:module'
+import { isIPv4 } from 'node:net'
+import os from 'node:os'
 import test from 'node:test'
 import { micro, microListener } from '@ainess/micro'
 import { RegistryClient, registry } from '@ainess/registry-client'
@@ -17,15 +20,16 @@ const methods = [{ name: 'demo.echo', mode: RpcMode.Unary, handle: ({ data }) =>
  * @param {import('node:test').TestContext} t
  * @param {Context} app
  * @param {Partial<Pick<import('@ainess/registry-client').RegistryDiscovery, 'register' | 'unregister'>>} [overrides]
+ * @param {string} [localAddress]
  */
-async function provideRegistry(t, app, overrides = {}) {
+async function provideRegistry(t, app, overrides = {}, localAddress) {
   /** @type {Pick<import('@ainess/registry-client').RegistryDiscovery, 'register' | 'unregister'>} */
   const discovery = {
     async register({ services }) { return { registered: [...services] } },
     async unregister() {},
     ...overrides,
   }
-  t.mock.method(RegistryClient, 'connect', async () => ({ discovery, async close() {} }))
+  t.mock.method(RegistryClient, 'connect', async () => ({ discovery, localAddress, async close() {} }))
   await app.plugin(registry, { address: { host: '127.0.0.1', port: 9900 } }).await()
 }
 
@@ -94,6 +98,74 @@ test('reports a bind error through Fiber.await()', async (t) => {
   await provideRegistry(t, app)
   app.provide('microControllers', methods)
   await assert.rejects(app.plugin(microListener, listenerOptions).await(), (reason) => reason === error)
+})
+
+test('uses a local IPv4 and registers the actual assigned port with no listener address', async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const register = t.mock.fn(async (/** @type {import('@ainess/registry-client').RegistrationRequest} */ request) => {
+    assert.ok(isIPv4(request.host))
+    assert.equal(request.port, 30071)
+    return { registered: [...request.services] }
+  })
+  const listen = t.mock.method(RpcServer, 'listen', async (/** @type {RpcServerOptions} */ options) => {
+    assert.ok(isIPv4(options.host))
+    assert.equal(options.port, 0)
+    return { address: { host: options.host, port: 30071 }, async close() {} }
+  })
+  await provideRegistry(t, app, { register })
+  app.provide('microControllers', methods)
+  await app.plugin(microListener, { services: ['demo'] }).await()
+  assert.equal(listen.mock.callCount(), 1)
+  assert.deepEqual(register.mock.calls[0].arguments, [{
+    host: listen.mock.calls[0].arguments[0].host, port: 30071, services: ['demo'],
+  }])
+})
+
+test('prefers the network interface used to reach Registry over other interfaces', async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const routedHost = '100.64.0.42'
+  const bound = { host: routedHost, port: 30072 }
+  t.mock.method(RpcServer, 'listen', async (/** @type {RpcServerOptions} */ options) => {
+    assert.equal(options.host, routedHost)
+    return { address: bound, async close() {} }
+  })
+  await provideRegistry(t, app, {
+    async register(request) {
+      assert.deepEqual(request, { ...bound, services: ['demo'] })
+      return { registered: ['demo'] }
+    },
+  }, '::ffff:' + routedHost)
+  app.provide('microControllers', methods)
+  await app.plugin(microListener, { services: ['demo'] }).await()
+})
+
+test('falls back to a LAN address when the Registry route uses a VPN benchmarking address', async (t) => {
+  const app = new Context()
+  const local = '192.168.50.2'
+  /** @param {string} address @returns {import('node:os').NetworkInterfaceInfo} */
+  const info = (address) => ({
+    address, family: 'IPv4', internal: false, netmask: '255.255.255.0', cidr: address + '/24',
+    mac: '00:00:00:00:00:00',
+  })
+  const mocked = t.mock.method(os, 'networkInterfaces', () => ({
+    vpn: [info('198.18.0.1')],
+    ethernet: [info(local)],
+  }))
+  syncBuiltinESMExports()
+  t.after(async () => {
+    mocked.mock.restore()
+    syncBuiltinESMExports()
+    await app.fiber.dispose()
+  })
+  t.mock.method(RpcServer, 'listen', async (/** @type {RpcServerOptions} */ options) => {
+    assert.equal(options.host, local)
+    return { address: { host: local, port: 30073 }, async close() {} }
+  })
+  await provideRegistry(t, app, {}, '::ffff:198.18.0.1')
+  app.provide('microControllers', methods)
+  await app.plugin(microListener, { services: ['demo'] }).await()
 })
 
 test('a registration error rolls back the bound listener', async (t) => {

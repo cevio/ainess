@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { RegistryClient } from '@ainess/registry-client'
+import { RegistryServer } from '@ainess/registry-server'
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url))
 const cwd = new URL('./fixtures/', import.meta.url)
@@ -21,6 +22,7 @@ test('CLI displays program and subcommand help', { timeout: 5000 }, async () => 
   assert.match(help.stdout, /^Usage: ainess\b/m)
   assert.match(help.stdout, /^\s+start\b/m)
   assert.match(help.stdout, /^\s+registry\b/m)
+  assert.match(help.stdout, /^\s+config-center\b/m)
   assert.equal(help.stderr, '')
 
   for (const args of [['start', '--help'], ['help', 'start']]) {
@@ -39,6 +41,12 @@ test('CLI displays program and subcommand help', { timeout: 5000 }, async () => 
     assert.match(registryHelp.stdout, /127\.0\.0\.1/)
     assert.equal(registryHelp.stderr, '')
   }
+
+  const configHelp = await exec(process.execPath, [cli, 'config-center', '--help'], execOptions)
+  assert.match(configHelp.stdout, /^Usage: ainess config-center\b/m)
+  assert.match(configHelp.stdout, /--port <port>/)
+  assert.match(configHelp.stdout, /--directory <path>/)
+  assert.equal(configHelp.stderr, '')
 })
 
 test('CLI rejects an omitted or invalid Registry address before listening', { timeout: 5000 }, async () => {
@@ -63,7 +71,7 @@ test('CLI rejects an omitted or invalid Registry address before listening', { ti
  * @param {string} directory
  * @param {string[]} args
  */
-function spawnRegistry(t, directory, args) {
+function spawnService(t, directory, args) {
   const child = spawn(process.execPath, args, { cwd: directory, stdio: ['ignore', 'pipe', 'pipe'] })
   const closed = once(child, 'close')
   const output = createInterface({ input: child.stdout })
@@ -79,7 +87,7 @@ function spawnRegistry(t, directory, args) {
     closed,
     firstLine: Promise.race([
       once(output, 'line').then(([line]) => /** @type {string} */ (line)),
-      closed.then(([code]) => assert.fail(`Registry CLI exited before reporting startup (${code}): ${errors}`)),
+      closed.then(([code]) => assert.fail('Service CLI exited before reporting startup (' + code + '): ' + errors)),
     ]),
   }
 }
@@ -90,7 +98,7 @@ test('Registry CLI serves discovery, reports port conflicts, and releases its po
   const directory = await mkdtemp(join(tmpdir(), 'ainess-cli-registry-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
 
-  const local = spawnRegistry(t, directory, [cli, 'registry', '--port', '0'])
+  const local = spawnService(t, directory, [cli, 'registry', '--port', '0'])
   const line = await local.firstLine
   const bound = /^Registry listening on tcp:\/\/127\.0\.0\.1:([1-9]\d*)$/.exec(line)
   assert.ok(bound, line)
@@ -113,7 +121,7 @@ test('Registry CLI serves discovery, reports port conflicts, and releases its po
     await client.close()
   }
 
-  const remote = spawnRegistry(t, directory, [cli, 'registry', '--port', String(port), '--host', '0.0.0.0'])
+  const remote = spawnService(t, directory, [cli, 'registry', '--port', String(port), '--host', '0.0.0.0'])
   assert.equal(await remote.firstLine, `Registry listening on tcp://0.0.0.0:${port}`)
   remote.child.kill('SIGTERM')
   assert.deepEqual(await remote.closed, [0, null])
@@ -121,12 +129,60 @@ test('Registry CLI serves discovery, reports port conflicts, and releases its po
 
 test('Registry CLI cancels a pending bind on SIGTERM', { timeout: 5_000 }, async t => {
   const fixture = fileURLToPath(new URL('./fixtures/registry-pending-host.mjs', import.meta.url))
-  const registry = spawnRegistry(t, tmpdir(), [
+  const registry = spawnService(t, tmpdir(), [
     '--import', fixture, cli, 'registry', '--port', '0', '--host', 'registry-pending.test',
   ])
   assert.equal(await registry.firstLine, 'resolving Registry host')
   registry.child.kill('SIGTERM')
   assert.deepEqual(await registry.closed, [0, null])
+})
+
+test('Config center CLI serves a selected YAML directory and stops on SIGTERM', { timeout: 5000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'ainess-cli-config-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await writeFile(join(directory, 'shared.config.yaml'), 'limits: { qps: 120 }\n')
+  const registry = await RegistryServer.listen({ host: '127.0.0.1', port: 0 })
+  const registryClient = await RegistryClient.connect(registry.address)
+  t.after(async () => {
+    await registryClient.close()
+    await registry.close()
+  })
+  const child = spawnService(t, tmpdir(), [
+    cli, 'config-center', '--registry-port', String(registry.address.port), '--directory', directory,
+  ])
+  const line = await child.firstLine
+  const bound = /^Config center listening on tcp:\/\/([\d.]+):([1-9]\d*)$/.exec(line)
+  assert.ok(bound, line)
+  const address = { host: bound[1], port: Number(bound[2]) }
+  assert.deepEqual(await registryClient.discovery.pick({ service: 'config-center' }), address)
+
+  const { RpcPeer } = await import('@ainess/rpc')
+  const { configWatchMethod, decodeConfigMessages, encodeConfigWatchRequest } =
+    await import('@ainess/config-center-client/protocol')
+  const peer = await RpcPeer.connect(address, { signal: t.signal })
+  try {
+    const request = encodeConfigWatchRequest({ subscriptions: [{ namespace: 'shared', paths: [['limits', 'qps']] }] })
+    const watch = decodeConfigMessages(peer.stream(configWatchMethod, request, { signal: t.signal }))
+    const snapshot = await watch.next()
+    assert.equal(snapshot.done, false)
+    assert.equal(snapshot.value.type, 'snapshot')
+    assert.deepEqual(snapshot.value.configs, [{ namespace: 'shared', values: [{ path: ['limits', 'qps'], value: 120 }] }])
+    child.child.kill('SIGTERM')
+    assert.deepEqual(await child.closed, [0, null])
+    assert.equal(await registryClient.discovery.pick({ service: 'config-center' }), null)
+  } finally {
+    await peer.close()
+  }
+})
+
+test('config center rejects missing directory values before contacting Registry', { timeout: 5000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'ainess-cli-missing-directory-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  for (const args of [['--directory='], ['--directory', '--help']]) {
+    await assert.rejects(exec(process.execPath, [cli, 'config-center', '--registry-port', '1', ...args], {
+      ...execOptions, cwd: directory,
+    }), { code: 1, stdout: '', stderr: /--directory <path>.*argument missing/ })
+  }
 })
 
 test('CLI reports command and option errors before loading an app', { timeout: 5000 }, async () => {

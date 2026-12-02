@@ -37,6 +37,7 @@ try {
 | `client.discovery.list(query)` | 收齐一次有限响应流，返回 `Promise<RpcAddress[]>`。Registry 无匹配项时返回空数组，流失败时拒绝。 |
 | `client.discovery.pick(query, options?)` | 返回 `Promise<RpcAddress \| null>`。Registry 按服务等权轮询，跳过本次 `exclude` 中的地址，无可选实例时返回 `null`。可通过 `options.signal` 取消该次 RPC，此时以 `CANCELLED` 拒绝，控制连接可继续使用。 |
 | `client.state` | 只读的 `RegistryClientState`，值为 `ready`、`reconnecting` 或 `closed`。 |
+| `client.localAddress` | 只读属性，控制连接就绪时为其本地 IP，重连或关闭时为 `undefined`。 |
 | `client.close()` | 取消拨号和退避等待，等待控制 socket 关闭和客户端清理，返回同一个 `Promise<void>`。Registry 在断线时清理连接的登记。 |
 | `registry(ctx, options)` | Cordis 插件，选项为 `RegistryOptions` 的 `{ address, timeoutMs? }`。握手完成后提供 `ctx.registryClient`。 |
 

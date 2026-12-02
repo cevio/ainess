@@ -7,7 +7,7 @@ Ainess 是一个基于 `@deepseek-ai/cordis` 的 TypeScript ESM monorepo。Cordi
 | 包 | 用途 |
 | --- | --- |
 | [@ainess/framework](packages/framework/README.md) | 装配 Cordis 应用并管理启动、回滚与清理。 |
-| [@ainess/cli](packages/cli/README.md) | 通过 `ainess` 命令启动配置应用或独立 TCP 注册中心并处理退出信号。 |
+| [@ainess/cli](packages/cli/README.md) | 通过 `ainess` 命令启动应用、注册中心或配置中心并处理退出信号。 |
 | [@ainess/http](packages/http/README.md) | 接入 Koa 中间件、路由、Controller 及监听器。 |
 | [@ainess/http-next](packages/http-next/README.md) | 通过同一监听器提供 Ainess API 和 Next.js 页面。 |
 | [@ainess/rsc](packages/rsc/README.md) | 加载独立的 React Server Components 构建，通过 Worker 或 Micro 流式渲染和调用 Server Functions。 |
@@ -27,6 +27,8 @@ Ainess 是一个基于 `@deepseek-ai/cordis` 的 TypeScript ESM monorepo。Cordi
 | [@ainess/registry-server](packages/registry-server/README.md) | 提供服务注册、查询和等权轮询选址，按连接管理登记。 |
 | [@ainess/registry-client](packages/registry-client/README.md) | 复用 TCP 控制连接登记和发现服务，重连后恢复登记。 |
 | [@ainess/registry-shared](packages/registry-shared/README.md) | 维护 Registry 两端共用的 RPC 协议和控制连接参数。 |
+| [@ainess/config-center-server](packages/config-center-server/README.md) | 读取与监听 YAML，通过只读 RPC 向内部服务推送配置。 |
+| [@ainess/config-center-client](packages/config-center-client/README.md) | 发现配置中心，订阅多份配置并在启动前注入校验后的视图。 |
 
 仓库内的 AI 开发入口见 [`llms.txt`](llms.txt)。
 
@@ -101,6 +103,7 @@ export default () => ({
 - 应用可以用 `RpcServer` 监听端口，用 `RpcPeer` 建立 TCP RPC 连接。连接两端都能调用对方的方法，传输通过字节窗口和 TCP 背压调度。Registry 和业务 RPC 的连接两端须使用相同的 `HELLO` 布局。Cordis 应用可由创建连接的插件托管其生命周期。 [RPC 协议](packages/rpc/README.md#传输协议) · [Cordis 装配示例](skills/ainess/references/rpc.md)
 - 可用 `pnpm exec ainess registry --port 9900` 启动独立 TCP 注册中心。业务 RPC 监听器启动后，用 Registry 客户端登记服务。消费方通过 `discovery.pick({ service, exclude? })` 取得一个地址，直接建立业务 RPC 连接。 [注册中心命令](packages/cli/README.md#启动注册中心) · [注册、发现和直连示例](skills/ainess/references/registry-client.md)
 - 在 `plugins` 中用 `micro` 配置 Registry、Controller 目录和服务 ID，在 `entries` 中用 `microListener` 绑定地址并登记实际端口。消费方通过 `ctx.micro.request()` 按服务名调用。 [同进程装配示例](packages/micro/README.md#快速开始) · [独立 Registry 装配示例](skills/ainess/references/micro.md#通过-micro-调用已登记服务)
+- 用 `pnpm exec ainess config-center --registry-port 9900` 启动远端配置服务。Micro 通过 `watchConfig()` 声明文件和变量，在首份快照校验后再启动业务。 [启动命令](packages/cli/README.md#启动配置中心) · [跨包示例](skills/ainess/references/config-center-client.md#运行-micro-和配置中心)
 
 ## 安装 Agent 技能
 

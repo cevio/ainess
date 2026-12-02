@@ -1,0 +1,30 @@
+{
+  "name": "@ainess/config-center-server",
+  "version": "1.0.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "files": ["dist"],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc"
+  },
+  "dependencies": {
+    "@ainess/config-center-client": "workspace:*",
+    "@ainess/micro": "workspace:*",
+    "@ainess/registry-client": "workspace:*",
+    "@ainess/rpc": "workspace:*",
+    "fast-json-patch": "3.1.2",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@ainess/framework": "workspace:*",
+    "@deepseek-ai/cordis": "catalog:"
+  }
+}

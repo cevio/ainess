@@ -1,6 +1,6 @@
 # @ainess/cli
 
-提供 `ainess` 命令。CLI 用 Commander 解析参数，通过 `@ainess/framework` 启停应用，通过 `@ainess/registry-server` 启停独立注册中心。将 CLI 安装在运行命令的工作区包或独立项目中。生产环境通过命令启动时，将 CLI 声明为运行时依赖。
+提供 `ainess` 命令。CLI 用 Commander 解析参数，通过对应包的公开接口启停应用、注册中心和配置中心。将 CLI 安装在运行命令的工作区包或独立项目中。生产环境通过命令启动时，将 CLI 声明为运行时依赖。
 
 ## 快速开始
 
@@ -19,6 +19,8 @@ pnpm exec ainess start
 | `ainess start [--config <file>]` | 启动配置文件声明的应用，默认读取工作目录的 `ainess.config.mjs`。 |
 | `ainess registry --help` 或 `ainess help registry` | 查看注册中心的启动选项。 |
 | `ainess registry --port <port> [--host <host>]` | 在前台运行独立的 TCP 微服务注册中心。 |
+| `ainess config-center --help` | 查看配置中心的启动选项。 |
+| `ainess config-center --registry-port <port> [--registry-host <host>] [--host <host>] [--port <port>] [--directory <path>]` | 在前台运行 YAML 配置中心，启动后登记到 Registry。 |
 
 `--config` 接受工作目录相对路径或绝对路径，例如 `--config ./dist/ainess.config.js`。文件以 ESM 加载，默认导出 `defineApp()` 的结果。文件内的相对导入按 Node.js ESM 规则解析。文件名以 `-` 开头时，用 `--config=--local.mjs` 或 `--config ./--local.mjs` 显式传入路径。
 
@@ -35,6 +37,16 @@ pnpm exec ainess registry --port 9900
 监听就绪后，CLI 在标准输出打印实际地址，例如 `Registry listening on tcp://127.0.0.1:9900`。此时可用 `RegistryClient.connect({ host: '127.0.0.1', port: 9900 })` 连接并登记、发现服务。 [客户端示例](../registry-client/README.md#快速开始)
 
 端口冲突等绑定错误写入标准错误，并以非零状态退出。收到 `SIGINT` 或 `SIGTERM` 时，CLI 取消尚未完成的绑定，或等待已就绪的监听器和客户端连接关闭。内存登记随进程结束而释放。 [注册中心接口](../registry-server/README.md#公开接口)
+
+## 启动配置中心
+
+Registry 就绪后运行以下命令。`--registry-host` 默认 `127.0.0.1`，`--registry-port` 是 Registry 的实际监听端口。CLI 把目录与监听选项交给 Server 包，省略 `--directory` 时读取 `~/.registry/configs`。
+
+```sh
+pnpm exec ainess config-center --registry-port 9900 --directory ./configs
+```
+
+省略服务的 `--host` 或 `--port` 时使用 Micro 的本机 IPv4 和系统分配端口。命令在登记成功后打印实际监听地址，收到 `SIGINT` 或 `SIGTERM` 时等待服务注销并关闭。 [Server 接口与目录规则](../config-center-server/README.md)
 
 ## 等待、失败与退出
 

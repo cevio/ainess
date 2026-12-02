@@ -191,7 +191,11 @@ Loader 在装配阶段扫描目录并检查本批名称，名称冲突时报告�
 
 在 Framework 的 `entries` 中配置 `micro: use(microListener, { host: '127.0.0.1', port: 3001 })`，登记所需的服务 ID 在 `micro.services` 中声明。直接使用 Cordis 时，可在 `micro` 就绪后调用 `await ctx.plugin(microListener, options).await()`。自行装配 Registry 和目录插件时，可在 `MicroListenerOptions.services` 提供服务 ID。监听器优先读取 `micro.services`，缺少服务 ID 配置时在绑定前报告错误。
 
-`MicroListenerOptions` 要求 `host` 和 `port`。可选的 `onPeer` 与 `keepAliveInitialDelayMs` 沿用 `RpcServerOptions`。登记使用实际绑定地址和端口，可用 `advertiseHost` 指定客户端可访问的主机名或 IP。 [Framework 配置](#快速开始) · [RPC 监听选项](../rpc/README.md)
+`MicroListenerOptions.host` 与 `port` 均可省略。省略端口或显式传入 `0` 时，系统在绑定时分配空闲端口，登记使用实际绑定端口。省略主机时优先使用 Registry 控制连接采用的非环回本端 IPv4。当 Registry 通过环回或 IPv6 访问时，用 `internal-ip` 辅助选址，并在回退时过滤 `198.18.0.0/15`。只有环回接口时使用 `127.0.0.1`。存在多网卡歧义时显式指定 `host`。 [系统分配端口](https://nodejs.org/api/net.html#serverlistenport-host-backlog-callback) · [internal-ip](https://github.com/sindresorhus/internal-ip)
+
+`onPeer` 与 `keepAliveInitialDelayMs` 沿用 `RpcServerOptions`。通配监听地址使用选出的具体本机地址登记。现有 `advertiseHost` 可在网络部署有独立可达主机名时指定登记主机。 [RPC 监听选项](../rpc/README.md)
+
+程序化服务可直接调用 `listenMicro(options)`。`MicroServerOptions` 在监听选项之外接受 `registry: RegistryClient`（需要其 `discovery` 和 `localAddress`）、`services`、`methods?` 和用于启动取消的 `signal?`。返回的 `MicroServer` 提供实际 `address` 和幂等 `close()`。关闭时先注销，再关闭 RPC，调用方最后关闭 Registry 控制连接。 [配置中心程序化装配](../config-center-server/README.md#启动)
 
 `Fiber.await()` 等待绑定及 Registry 确认。登记失败时关闭业务监听并传播错误。启动期撤销依赖或卸载入口及其上层 Fiber 会取消尚未完成的绑定。已发出的登记等待控制请求结束，确认的登记在关闭监听前注销。 [Registry 登记示例](../../skills/ainess/references/micro.md#通过-micro-调用已登记服务)
 

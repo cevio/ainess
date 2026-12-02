@@ -11,7 +11,7 @@
 ## 包文档
 
 - [@ainess/framework 配置对象与配置工厂、Cordis 插件与入口装配、启动回滚和清理](packages/framework/README.md)
-- [@ainess/cli ainess 命令、ESM 配置启动、独立 TCP 注册中心和进程信号](packages/cli/README.md)
+- [@ainess/cli ainess 命令、ESM 应用启动、注册中心、配置中心和进程信号](packages/cli/README.md)
 - [@ainess/http Koa 中间件、HTTP 路由、插件内 Controller 目录装配和请求取消](packages/http/README.md)
 - [@ainess/http-next 同一监听器上的 Ainess API、Next.js 和开发态重启](packages/http-next/README.md)
 - [@ainess/rsc 独立 React Server Components 构建加载与 Server Functions，通过 Worker 和 Micro 输出 Flight](packages/rsc/README.md)
@@ -31,6 +31,8 @@
 - [@ainess/registry-server 提供服务登记、地址查询、支持排除地址的等权轮询选址和按连接清理](packages/registry-server/README.md)
 - [@ainess/registry-client 在一条 TCP 控制连接上登记和发现服务，重连时恢复登记](packages/registry-client/README.md)
 - [@ainess/registry-shared 维护 Registry RPC 协议和控制连接参数](packages/registry-shared/README.md)
+- [@ainess/config-center-server 独立配置目录、Registry 登记、YAML 热更新和只读 Watch 推送](packages/config-center-server/README.md)
+- [@ainess/config-center-client 通过 Registry 发现配置服务，订阅多文件并向 Cordis 注入配置](packages/config-center-client/README.md)
 
 ## 组合示例
 
@@ -54,3 +56,4 @@
 - [在 Cordis 中装配 Registry、登记服务并直连业务 RPC](skills/ainess/references/registry-client.md)
 - [在同一应用配置中启动 Registry、登记 Micro 并按服务名调用](packages/micro/README.md#快速开始)
 - [在 Cordis 中加载 RPC 方法、登记监听器并按服务名发起 Micro 调用](skills/ainess/references/micro.md#通过-micro-调用已登记服务)
+- [用 Registry、配置中心和 Micro 验证启动注入及 YAML 变更](skills/ainess/references/config-center-client.md#运行-micro-和配置中心)

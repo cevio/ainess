@@ -1,6 +1,6 @@
 ---
 name: ainess
-description: 按包选择、接入和验证 Ainess。用于装配 Cordis 应用、通过 CLI 启停、接入 HTTP、Next.js、React Server Components 构建与运行、WebSocket 服务端与重连客户端、Model、TypeORM、Redis、TCP RPC、Registry 服务发现和 Micro，以及复用目录加载能力。
+description: 按包选择、接入和验证 Ainess。用于装配 Cordis 应用、通过 CLI 启停、接入 HTTP、Next.js、React Server Components 构建与运行、WebSocket 服务端与重连客户端、Model、TypeORM、Redis、TCP RPC、Registry 服务发现、Micro 和 YAML 配置中心，以及复用目录加载能力。
 ---
 
 # 使用 Ainess
@@ -12,7 +12,7 @@ description: 按包选择、接入和验证 Ainess。用于装配 Cordis 应用�
 | 包 | 使用场景 |
 | --- | --- |
 | [@ainess/framework](references/framework.md) | 装配 Cordis 应用，按组等待插件和入口就绪，管理启动失败和停机。 |
-| [@ainess/cli](references/cli.md) | 用 `ainess start` 启动配置应用，或用 `ainess registry` 启动独立 TCP 注册中心。 |
+| [@ainess/cli](references/cli.md) | 用 `ainess` 启动配置应用、TCP 注册中心或 YAML 配置中心。 |
 | [@ainess/http](references/http.md) | 装配 Koa 中间件、Controller、HTTP 监听器和请求取消。 |
 | [@ainess/http-next](references/http-next.md) | 在同一 HTTP 监听器上提供 Ainess API 和 Next.js。 |
 | [@ainess/rsc](references/rsc.md) | 加载独立构建，处理 RSC 渲染和 Server Functions，通过 Worker 或 Micro 输出 Flight。 |
@@ -32,6 +32,8 @@ description: 按包选择、接入和验证 Ainess。用于装配 Cordis 应用�
 | [@ainess/registry-client](references/registry-client.md) | 登记、查询和选择服务地址，断线重连时恢复登记。 |
 | [@ainess/registry-shared](references/registry-shared.md) | 实现兼容的 Registry RPC 端点或编写协议测试。 |
 | [@ainess/micro](references/micro.md) | 按目录装配 RPC 方法，通过 Registry 登记监听并按服务名发起调用。 |
+| [@ainess/config-center-server](references/config-center-server.md) | 独立启动向 Registry 登记的只读 YAML 配置中心。 |
+| [@ainess/config-center-client](references/config-center-client.md) | 等待多文件首份配置快照，通过 Cordis 注入配置并监听更新。 |
 
 ## 组合使用
 
@@ -44,6 +46,7 @@ description: 按包选择、接入和验证 Ainess。用于装配 Cordis 应用�
 - 已有 Next.js App Router 页面时，用 `prepareRscNextFragment()` 与 `RscNextIsland` 内嵌独立构建。启用全页脚本后置时，将 `withRscNextContentFirst()` 与根布局的 `RscNextDocument` 一起接入。 [Next.js 装配](references/rsc-next.md)
 - 在 `websocket` 的 `routes` 选项中装配 `.ws` 目录。独立服务安装 `websocketListener`，共用端口时在 HTTP 应用中安装 `websocketHttp`。客户端使用 `connectWebSocketEndpoint()` 调用命名端点。 [WebSocket 端到端](references/websocket.md#按文件装配命名端点) · [重连客户端](references/websocket-client.md)
 - 可用 `ainess registry --port 9900` 运行独立注册中心。在 `micro` 中声明 Registry、Controller 目录和服务 ID，`microListener` 在业务端口绑定后登记服务。调用方通过 `ctx.micro` 按服务名访问。应用自行管理连接时可通过 Registry 客户端选址后直连 RPC。 [启动注册中心](references/cli.md#启动注册中心) · [注册与直连](references/registry-client.md) · [目录加载与 Micro 调用](references/micro.md#通过-micro-调用已登记服务)
+- 用 `ainess config-center --registry-port 9900` 登记配置中心。在同一应用的 `plugins` 装配 `micro` 和 `watchConfig()`，Controller 或业务插件通过 `inject` 等待已校验的首份配置。 [配置订阅与启动示例](references/config-center-client.md#运行-micro-和配置中心)
 - 独立 Cordis 宿主先停止入口并等待清理，再卸载根 Fiber。使用 framework 时等待 `running.stop()`。连接、定时器等外部资源由创建它们的插件通过 `ctx.effect()` 管理。
 
 ## 开发和验证

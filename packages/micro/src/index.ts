@@ -7,7 +7,9 @@ import { microControllers, type MicroControllerDirectoryOptions } from './contro
 import { waitForControllerActivation, watchStartupInterruption } from './startup.js'
 
 export { createMicroClient }
-export { microListener, type MicroListenerOptions } from './listener.js'
+export {
+  listenMicro, microListener, type MicroListenerOptions, type MicroServer, type MicroServerOptions,
+} from './listener.js'
 export type {
   MicroCircuitBreakerOptions, MicroClient, MicroDiscovery, MicroOptions, MicroStreamOptions, MicroTimingEvent,
 } from './client.js'

@@ -21,6 +21,7 @@ function cancelled(): RpcError {
 }
 
 export class RpcPeer {
+  readonly localAddress: string | undefined
   #modem: MessageModem
   #incoming: IncomingCalls
   #outgoing: OutgoingCalls
@@ -37,6 +38,7 @@ export class RpcPeer {
     onPeer?: (peer: RpcPeer) => void,
     onClose?: () => void,
   ) {
+    this.localAddress = socket.localAddress
     this.#modem = new MessageModem(socket, role, (frame, release) => {
       const calls = this.#modem.isLocal(frame.id) ? this.#outgoing : this.#incoming
       calls.receive(frame, release)

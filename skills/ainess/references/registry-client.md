@@ -1,5 +1,7 @@
 # @ainess/registry-client
 
+`RegistryClient.localAddress` 在控制连接就绪时返回该连接使用的本端 IP。Micro 监听器可复用此地址选择与 Registry 同路由的 IPv4。 [公开接口](https://github.com/cevio/ainess/blob/main/packages/registry-client/README.md#公开接口)
+
 用 `RegistryClient.connect(address, options?)` 连接 Registry。Cordis 应用提供 `@deepseek-ai/cordis`，在 `plugins` 中用 `use(registry, { address })` 装配。消费插件声明 `inject: ['registryClient']` 并使用 `ctx.registryClient.discovery`。 [Registry 客户端手册](https://github.com/cevio/ainess/blob/main/packages/registry-client/README.md)
 
 - 业务监听就绪后，用 `register({ services, host, port })` 登记可拨号的地址，成功返回 `{ registered: string[] }`。用 `unregister({ services, host, port })` 注销指定服务。
