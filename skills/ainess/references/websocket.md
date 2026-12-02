@@ -1,6 +1,6 @@
 # @ainess/websocket
 
-在 `plugins` 安装 `websocket`。消费插件声明 `inject: ['websocket']`，用 `ctx.websocket.route(path, { authorize?, onOpen?, onMessage?, onClose? })` 注册精确路径。鉴权在 `101` 前用 `{ accept: true, state }` 传递状态，或用 `{ accept: false, status }` 拒绝。将握手或连接的 `signal` 传给支持取消的下游任务。 [包手册](https://github.com/cevio/ainess/blob/main/packages/websocket/README.md)
+在 `plugins` 安装 `websocket`，按文件装配时传入 `routes: { directory, prefix?, extensions?, inject? }`。显式注册路由的消费插件声明 `inject: ['websocket']`，调用 `ctx.websocket.route(path, { authorize?, onOpen?, onMessage?, onClose? })`。鉴权在 `101` 前用 `{ accept: true, state }` 传递状态，或用 `{ accept: false, status }` 拒绝。将握手或连接的 `signal` 传给支持取消的下游任务。 [包手册](https://github.com/cevio/ainess/blob/main/packages/websocket/README.md)
 
 独立模式用主入口的 `websocketListener`，`ctx.websocket.address()` 返回实际地址。它自己绑定端口，宿主提供 Cordis，`ws` 由包提供。挂载模式同时装配 `@ainess/http` 和 `@ainess/websocket/http` 的 `websocketHttp`，然后用 `httpListener` 开启共享端口。业务处理函数可同时服务两个入口。浏览器重连使用独立的客户端包。 [WebSocket 客户端](websocket-client.md)
 
@@ -105,13 +105,13 @@ import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
 import { Context } from '@deepseek-ai/cordis'
 import { websocket, websocketListener } from '@ainess/websocket'
-import { websocketRoutes } from '@ainess/websocket/loader'
 import { connectWebSocketEndpoint } from '@ainess/websocket-client'
 
 const app = new Context()
 try {
-  await app.plugin(websocket).await()
-  await app.plugin(websocketRoutes({ directory: new URL('./ws/', import.meta.url), prefix: '/ws' })).await()
+  await app.plugin(websocket, {
+    routes: { directory: new URL('./ws/', import.meta.url), prefix: '/ws' },
+  }).await()
   const listener = await app.plugin(websocketListener, { host: '127.0.0.1', port: 0 }).await()
   try {
     const address = app.websocket.address()
@@ -150,4 +150,6 @@ try {
 }
 ```
 
-`websocketRoutes()` 从目录名、分组和 `index` 生成 URL 编码的静态路径。重复路径在导入前报错，路由工厂必须同步返回，注册失败撤回本批路由。直接使用 `loadWebSocketRoutes(ctx, options)` 时，服务和路由都位于传入的 Cordis 作用域。中间件在本次执行完成前可调用一次 `next()`。分发器等待同步中间件启动的下游。事件按接收顺序处理，中间件抛错时也会等待当前事件已启动的下游结束。中间件可以用 `await next()` 捕获下游异常，通过带非空字符串错误码的 `WebSocketEndpointError` 指定公开错误。框架应用可把 Loader 放进 `plugins`，独立或共享监听器放进 `entries`。命名帧与模式由公共包维护。 [公共协议](websocket-shared.md)
+Loader 使用静态路径段和 `index` 生成 URL 编码的路径，并省略分组目录。重复路径在导入前报错，工厂必须同步返回，注册失败撤回本批路由。`websocket` 等 `routes.inject` 所需服务及路由就绪后公开服务。按需独立挂载时可从 `@ainess/websocket/loader` 导入 `websocketRoutes()`，也可在当前 Cordis 作用域直接调用 `loadWebSocketRoutes(ctx, options)`。 [目录装配契约](https://github.com/cevio/ainess/blob/main/packages/websocket/README.md#按目录装配)
+
+中间件在本次执行完成前可调用一次 `next()`。分发器等待同步中间件启动的下游。事件按接收顺序处理，中间件抛错时也会等待当前事件已启动的下游结束。中间件可以用 `await next()` 捕获下游异常，通过带非空字符串错误码的 `WebSocketEndpointError` 指定公开错误。命名帧与模式由公共包维护。 [公共协议](websocket-shared.md)

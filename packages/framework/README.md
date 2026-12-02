@@ -44,6 +44,22 @@ try {
 
 从命令行运行这份配置时，使用 [@ainess/cli](../cli/README.md)。
 
+在同一监听器上提供 API 和 Next.js 页面时，在 `plugins` 中通过 `http.controllers` 加载 Controller，将 `httpNext()` 传给 `httpListener` 的 `prepare`。使用 `routing: 'koa-first'` 时，未命中的请求可交给 Next.js。使用 TypeORM 或 Redis 的应用可在 `plugins` 安装对应插件，Framework 会等待它们就绪再启动入口。 [共享监听器](../http-next/README.md#选项与分流) · [TypeORM](../typeorm/README.md) · [Redis](../ioredis/README.md)
+
+`plugins` 中的 `micro` 通过 `registry.listen: true` 启动本地 Registry 并建立服务发现连接，通过 `controllers` 从 `rpc/` 加载方法，通过 `services` 声明服务 ID `demo`。`entries` 中的 `microListener` 绑定 `127.0.0.1:3001` 后向 Registry 登记。Framework 等登记确认后完成 `app.start()`。 [Micro 配置与 RPC 方法](../micro/README.md#快速开始)
+
+Micro 客户端使用 `ctx.registryClient.discovery`。启动后可调用 `running.ctx.micro.request('demo', 'demo.echo', new TextEncoder().encode('hello'))`，由 Registry 返回业务地址，Micro 直连该地址发起 RPC。停机时先注销登记，再关闭业务监听和 Registry 控制连接。 [登记、发现与清理](../../skills/ainess/references/micro.md#通过-micro-调用已登记服务)
+
+`plugins` 中的 `websocket` 通过 `routes` 加载 `ws/echo.ws.mjs`，`entries` 中的 `websocketListener` 绑定 `127.0.0.1:3002`。客户端可连接 `ws://127.0.0.1:3002/ws/echo` 并收发回显消息。 [应用配置与回显端点](../websocket/README.md#按目录装配)
+
+### 在同一端口接入 RSC
+
+构建 RSC 发布目录后，在 `plugins` 中用 `rscClient({ directory })` 装配 Controller、浏览器资源和渲染 Worker。构建和启动使用相同的 `NODE_ENV` 模式，重新发布时使用新目录。 [RSC 构建](../rsc-client/README.md#构建) · [应用配置](../rsc-client/README.md#启动)
+
+为现有 Next 监听入口设置 `prepare: httpNext({ dir, routing: 'koa-first' })`，其中 `dir` 是 Next 应用目录。使用此模式时省略 `apiPrefix`。RSC Controller 和 HTTP API 由 Ainess 处理，Next 接收未命中的请求。停机时先排空 HTTP 入口，再释放 RSC 插件持有的渲染资源。 [Next 应用与 HTTP 入口](../http-next/README.md#快速开始)
+
+开发态可从应用目录运行 `NODE_ENV=development pnpm exec ainess start`，构建 RSC 时也使用此模式。向 CLI 发送 `SIGINT` 或 `SIGTERM` 后，它会等待入口与插件清理，再结束进程。Next.js 开发态重启在新进程中进行。 [Next.js 开发与生产](../http-next/README.md#开发与生产)
+
 ## 配置工厂
 
 配置可以由同步或异步函数返回。同步函数适合在每次启动时重新读取环境变量。异步函数可以先读取配置文件，再返回插件和入口的配置。

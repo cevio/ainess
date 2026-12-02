@@ -1,0 +1,44 @@
+{
+  "name": "@ainess/rsc-host",
+  "version": "0.1.0",
+  "type": "module",
+  "files": ["dist"],
+  "exports": {
+    ".": "./dist/index.js",
+    "./browser": "./dist/browser.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test:integration": "node --test test/browser.integration.js"
+  },
+  "engines": {
+    "node": "^22.13.0 || >=24.11.0"
+  },
+  "dependencies": {
+    "@ainess/rsc": "workspace:^"
+  },
+  "peerDependencies": {
+    "@ainess/http": "workspace:^",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-server-dom-webpack": "19.3.1"
+  },
+  "devDependencies": {
+    "@ainess/framework": "workspace:^",
+    "@ainess/http": "workspace:^",
+    "@ainess/micro": "workspace:^",
+    "@ainess/registry-client": "workspace:^",
+    "@ainess/registry-server": "workspace:^",
+    "@ainess/rpc": "workspace:^",
+    "@ainess/rsc-build": "workspace:^",
+    "@deepseek-ai/cordis": "catalog:",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.65.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-server-dom-webpack": "19.3.1"
+  },
+  "license": "MIT"
+}

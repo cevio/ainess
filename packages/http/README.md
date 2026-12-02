@@ -47,7 +47,7 @@ try {
 
 | 接口或类型 | 契约 |
 | --- | --- |
-| `http` 和 `HttpOptions` | `ctx.plugin(http, options?)` 安装服务。`koa` 可传 Koa 构造选项。`router` 可设置 `caseSensitive`、`ignoreTrailingSlash`、`ignoreDuplicateSlashes` 和 `maxParamLength`，省略时沿用底层默认值。 |
+| `http` 和 `HttpOptions` | `ctx.plugin(http, options?)` 安装服务。`koa` 可传 Koa 构造选项。`router` 可设置 `caseSensitive`、`ignoreTrailingSlash`、`ignoreDuplicateSlashes` 和 `maxParamLength`，省略时沿用底层默认值。`controllers` 可配置下文的 `HttpControllerDirectoryOptions`。 |
 | `HttpService` | 消费插件声明 `inject: ['http']` 后，通过 `ctx.http` 使用 `use()`、`route()`、`address()` 和 `registerUpgrade()`。 |
 | `HttpMethod` 和 `HttpRouteMiddleware` | 使用 find-my-way 的 HTTP 方法类型和带 `params: Record<string, string \| undefined>` 的 Koa 路由中间件类型。 |
 | `ctx.http.use(middleware)` | 注册全局 Koa 中间件，返回 `void`。用 `await next()` 进入后续中间件和路由。随调用方 Fiber 清理。 |
@@ -81,16 +81,20 @@ const controller = () => ({
 export default controller
 ```
 
-以 `httpControllers()` 替换快速开始中的路由插件，发起 `GET /api/users/42` 即可取得 `{"id":"42"}`。
+在快速开始中，用以下代码安装 `http` 并加载目录。监听启动后，发起 `GET /api/users/42` 即可取得 `{"id":"42"}`。
 
 ```js
-import { httpControllers } from '@ainess/http/controllers'
+import { http } from '@ainess/http'
 
-await app.plugin(httpControllers({
-  directory: new URL('./controllers/', import.meta.url),
-  prefix: '/api',
-})).await()
+await app.plugin(http, {
+  controllers: {
+    directory: new URL('./controllers/', import.meta.url),
+    prefix: '/api',
+  },
+}).await()
 ```
+
+使用 Framework 时，将同一配置传给 `plugins` 中的 `use(http, options)`。`controllers.inject` 声明工厂所需的其他服务。HTTP 服务等依赖就绪和路由注册完成后才可注入，装配错误通过 `Fiber.await()` 传播。目录工厂可以使用本次装配的 `ctx.http`。启动期间调用 `Fiber.update()` 触发重启时，旧目录结束等待并按新配置启动。
 
 | `@ainess/http/controllers` 接口 | 用法 |
 | --- | --- |
@@ -98,7 +102,7 @@ await app.plugin(httpControllers({
 | `loadHttpControllers(ctx, options: HttpControllersOptions): Promise<void>` | 在已有插件的 `apply()` 中返回或等待此任务。该插件同时声明 `http` 和工厂所需服务。 |
 | `HttpControllerModule`、`HttpControllerDefinition` | 为模块默认工厂和单条方法定义提供类型。 |
 
-两种入口均支持 `directory`（路径或 `file:` URL）、`extensions`（默认 `['.js', '.mjs']`）和 `prefix`（默认空）。默认匹配 `*.controller.js` 和 `*.controller.mjs`。TypeScript 应用通常扫描编译目录，宿主可直接导入 TypeScript 时可显式配置 `extensions: ['.ts']`。
+`http.controllers`、独立目录插件和 `loadHttpControllers()` 共用 `directory`（路径或 `file:` URL）、`extensions`（默认 `['.js', '.mjs']`）和 `prefix`（默认空）。默认匹配 `*.controller.js` 和 `*.controller.mjs`。TypeScript 应用通常扫描编译目录，宿主可直接导入 TypeScript 时可显式配置 `extensions: ['.ts']`。
 
 | 以 `/api` 为前缀的文件 | URL 与参数 |
 | --- | --- |

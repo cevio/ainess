@@ -3,7 +3,8 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { inspect } from 'node:util'
 import type { AppDefinition, RunningApp } from '@ainess/framework'
-import { Command, Option } from 'commander'
+import { Command, InvalidArgumentError, Option } from 'commander'
+import { startRegistry } from './registry.js'
 
 async function loadApp(location: string): Promise<AppDefinition> {
   try {
@@ -58,7 +59,7 @@ async function start({ config }: { config: string }): Promise<void> {
 
 const commandExited = Symbol('command exited')
 const program = new Command('ainess')
-  .description('Run Ainess applications')
+  .description('Run Ainess applications and services')
   .exitOverride(({ exitCode }) => {
     process.exitCode = exitCode
     throw commandExited
@@ -76,6 +77,22 @@ const startCommand = program.command('start')
 startCommand.on('option:config', (file: string | null) => {
   if (!file) startCommand.error(`error: option '${configOption.flags}' argument missing`)
 })
+
+program.command('registry')
+  .description('Start a TCP service registry')
+  .requiredOption('--port <port>', 'TCP port (0 assigns an available port)', value => {
+    const port = Number(value)
+    if (!value || /\D/.test(value) || port > 65_535) {
+      throw new InvalidArgumentError('Expected an integer between 0 and 65535.')
+    }
+    return port
+  })
+  .option('--host <host>', 'TCP listen address', value => {
+    const host = value.trim()
+    if (!host || host.startsWith('-')) throw new InvalidArgumentError('Expected a non-empty IP address or hostname.')
+    return host
+  }, '127.0.0.1')
+  .action(startRegistry)
 
 try {
   await program.parseAsync()

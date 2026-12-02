@@ -1,6 +1,6 @@
 {
   "name": "@ainess/micro",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publishConfig": {
     "access": "public"
   },
@@ -21,6 +21,8 @@
   },
   "dependencies": {
     "@ainess/loader": "workspace:*",
+    "@ainess/registry-client": "workspace:*",
+    "@ainess/registry-server": "workspace:*",
     "@ainess/rpc": "workspace:*"
   },
   "peerDependencies": {
@@ -28,8 +30,6 @@
   },
   "devDependencies": {
     "@ainess/framework": "workspace:*",
-    "@ainess/registry-client": "workspace:*",
-    "@ainess/registry-server": "workspace:*",
     "@deepseek-ai/cordis": "catalog:"
   }
 }

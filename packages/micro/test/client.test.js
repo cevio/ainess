@@ -5,7 +5,7 @@ import test from 'node:test'
 import { setImmediate as immediate } from 'node:timers/promises'
 import { defineApp, use } from '@ainess/framework'
 import { createMicroClient, micro } from '@ainess/micro'
-import { registry, RegistryClient } from '@ainess/registry-client'
+import { RegistryClient } from '@ainess/registry-client'
 import { RegistryServer } from '@ainess/registry-server'
 import { RpcError, RpcMode, RpcPeer, RpcServer } from '@ainess/rpc'
 
@@ -474,16 +474,7 @@ test('Cordis injects registry discovery and releases the business peer on dispos
   const endpoint = await ownServer(t)
   await directory.client.discovery.register({ ...endpoint.address, services: ['orders'] })
   const consumer = await defineApp({
-    plugins: {
-      registry: use(registry, { address: directory.address }),
-      micro: use({
-        inject: ['registryClient'],
-        /** @param {import('@deepseek-ai/cordis').Context} ctx */
-        async apply(ctx) {
-          await ctx.plugin(micro, { discovery: ctx.registryClient.discovery }).await()
-        },
-      }),
-    },
+    plugins: { micro: use(micro, { registry: directory.address }) },
   }).start()
   t.after(() => consumer.stop())
   assert.equal(endpoint.peers.length, 0)

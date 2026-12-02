@@ -1,0 +1,99 @@
+import { hydrateRscHostPage } from '@ainess/rsc-host/browser'
+import { encodeRscNavigation } from '../../dist/navigation-stream.js'
+import { rscNavigationMediaType, rscSlotHeader } from '../../dist/navigation-shape.js'
+
+/** @type {Map<string, { ready: Promise<Error | undefined>, release(reason?: Error): void, enter(): void }>} */
+const paused = new Map()
+/**
+ * @param {string} label
+ * @param {'page' | 'refresh'} request
+ * @param {number} slot
+ * @param {'first' | 'tail'} [phase]
+ */
+export function pause(label, request, slot, phase = 'tail') {
+  /** @type {(reason?: Error) => void} */
+  let release = () => {}
+  /** @type {Promise<Error | undefined>} */
+  const ready = new Promise(resolve => { release = resolve })
+  let enter = () => {}
+  const entered = new Promise(resolve => { enter = () => resolve(undefined) })
+  paused.set(JSON.stringify([label, request, slot, phase]), { ready, release, enter })
+  return Object.assign(release, { entered })
+}
+
+/** @type {string[]} */
+export const errors = []
+/** @type {string[]} */
+export const requests = []
+window.fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : input, location.href)
+  const label = url.searchParams.get('id') ?? 'default'
+  const signal = init?.signal ?? new AbortController().signal
+  const selected = new Headers(init?.headers).get(rscSlotHeader)
+  requests.push(`${url.pathname}${url.search}:${selected ?? 'page'}`)
+  const slots = selected === null ? [0, 1] : [Number(selected)]
+  const kind = selected === null ? 'page' : 'refresh'
+  const view = selected === null ? label : label + '-updated'
+  /** @param {number} slot @param {'first' | 'tail'} phase */
+  const takeGate = (slot, phase) => {
+    const key = JSON.stringify([label, kind, slot, phase])
+    const gate = paused.get(key)
+    paused.delete(key)
+    return gate
+  }
+  const metadata = {
+    mode: /** @type {const} */ ('development'), title: label, page: url.pathname, clientEntry: '/browser.js',
+    lang: 'en', builds: [], slots, totalSlots: 2, slotStyles: slots.map(index => [`/${view}-${index}.css`]),
+  }
+  const stream = encodeRscNavigation(metadata, slots.map(index => {
+    const first = takeGate(index, 'first')
+    const tail = takeGate(index, 'tail')
+    return async () => ({
+      flight: (async function* () {
+        first?.enter()
+        const openingError = await first?.ready
+        if (openingError) throw openingError
+        yield new TextEncoder().encode(`0:${JSON.stringify(`${view}-${index}`)}\n`)
+        tail?.enter()
+        const closingError = await tail?.ready
+        if (closingError) throw closingError
+      })(),
+      async close() { first?.release(); tail?.release() },
+    })
+  }), signal)
+  const iterator = stream[Symbol.asyncIterator]()
+  return new Response(new ReadableStream({
+    async pull(controller) {
+      const item = await iterator.next()
+      if (item.done) controller.close()
+      else controller.enqueue(item.value)
+    },
+    async cancel() { await iterator.return?.() },
+  }), { headers: { 'content-type': rscNavigationMediaType } })
+}
+
+export const lifetime = new AbortController()
+export const root = await hydrateRscHostPage({
+  onRecoverableError: error => errors.push(String(error)), signal: lifetime.signal,
+})
+if (location.search === '?immediate') await root.navigate('/target?id=fast')
+
+/** @param {string} text */
+export async function visible(text) {
+  const element = document.getElementById('ainess-rsc-root')
+  if (!element) throw new Error('Missing root')
+  const deadline = performance.now() + 3000
+  while (element.textContent !== text) {
+    if (performance.now() >= deadline) throw new Error(`Expected "${text}", found "${element.textContent}"`)
+    await new Promise(resolve => requestAnimationFrame(resolve))
+  }
+}
+
+/** @param {Promise<void>} update */
+export function result(update) {
+  return update.then(() => 'ok', error => String(error))
+}
+
+export function styles() {
+  return [...document.head.querySelectorAll('link[rel="stylesheet"]')].map(link => link.getAttribute('href')).sort()
+}

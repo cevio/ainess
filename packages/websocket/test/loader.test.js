@@ -33,6 +33,59 @@ test('rejects empty service names and missing entries in Loader injection option
   }
 })
 
+test('inline WebSocket routes wait for their dependencies before the service is ready', async (t) => {
+  const directory = await fixtures(t, {
+    'echo.ws.mjs': `export default ctx => {
+      if (!ctx.get('websocket') || ctx.message !== 'hello') throw new Error('Missing injected route dependency')
+      return { onMessage(connection, message) { return connection.send(message) } }
+    }`,
+  })
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const fiber = app.plugin(websocket, { routes: { directory, prefix: '/ws', inject: ['message'] } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(app.get('websocket') === undefined)
+
+  await app.plugin((ctx) => { ctx.provide('message', 'hello') }).await()
+  await fiber.await()
+  assert.throws(() => app.websocket.route('/ws/echo', {}), /already registered/)
+})
+
+test('an inline WebSocket directory failure propagates through Fiber.await()', async (t) => {
+  const directory = await fixtures(t, {})
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const fiber = app.plugin(websocket, { routes: { directory: join(directory, 'missing') } })
+
+  await assert.rejects(fiber.await(), /ENOENT/)
+  assert.ok(app.get('websocket') === undefined)
+})
+
+test('disposes WebSocket while its inline directory is waiting for a service', async (t) => {
+  const directory = await fixtures(t, { 'echo.ws.mjs': 'throw new Error("Unexpected import")' })
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const fiber = app.plugin(websocket, { routes: { directory, inject: ['message'] } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(app.get('websocket') === undefined)
+
+  await fiber.dispose()
+  await app.plugin((ctx) => { ctx.provide('message', 'hello') }).await()
+  assert.ok(app.get('websocket') === undefined)
+})
+
+test('updates WebSocket while its inline directory is waiting for a service', { timeout: 5_000 }, async (t) => {
+  const directory = await fixtures(t, { 'echo.ws.mjs': 'throw new Error("Unexpected import")' })
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const fiber = app.plugin(websocket, { routes: { directory, inject: ['message'] } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(app.get('websocket') === undefined)
+
+  await fiber.update({}, true)
+  assert.ok(app.get('websocket'))
+})
+
 test('loads .ws modules, injects their services, and retires their routes on both listeners', {
   timeout: 8_000,
 }, async (t) => {

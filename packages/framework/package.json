@@ -1,6 +1,6 @@
 {
   "name": "@ainess/framework",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publishConfig": {
     "access": "public"
   },
@@ -20,9 +20,18 @@
   },
   "devDependencies": {
     "@ainess/http": "workspace:*",
+    "@ainess/http-next": "workspace:*",
+    "@ainess/ioredis": "workspace:*",
     "@ainess/model": "workspace:*",
     "@ainess/typeorm": "workspace:*",
+    "@ainess/websocket": "workspace:*",
     "@deepseek-ai/cordis": "catalog:",
+    "@types/react": "19.3.3",
+    "ioredis": "5.11.1",
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-server-dom-webpack": "19.3.1",
     "sql.js": "1.17.0",
     "typeorm": "1.1.3"
   }

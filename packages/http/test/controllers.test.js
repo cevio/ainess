@@ -36,6 +36,52 @@ test('controller directory options reject malformed injection lists', () => {
   }
 })
 
+test('inline HTTP controllers wait for their dependencies before publishing the HTTP service', async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const fiber = app.plugin(http, { controllers: { directory, prefix: '/api', inject: ['greeting'] } })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(app.get('http'), undefined)
+
+  await provideGreeting(app)
+  await fiber.await()
+  assert.throws(() => app.http.route('GET', '/api', () => {}), /already declared/)
+  await fiber.dispose()
+  assert.equal(app.get('http'), undefined)
+})
+
+test('a configured HTTP directory failure prevents readiness', async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const missing = new URL('./fixtures/missing/', import.meta.url)
+  const fiber = app.plugin(http, { controllers: { directory: missing } })
+  await assert.rejects(fiber.await(), /ENOENT/)
+  assert.equal(app.get('http'), undefined)
+})
+
+test('disposes HTTP while its configured directory is waiting for a service', { timeout: 5_000 }, async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const fiber = app.plugin(http, { controllers: { directory, inject: ['greeting'] } })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(app.get('http'), undefined)
+
+  await fiber.dispose()
+  await provideGreeting(app)
+  assert.equal(app.get('http'), undefined)
+})
+
+test('updates HTTP while its configured directory is waiting for a service', { timeout: 5_000 }, async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const fiber = app.plugin(http, { controllers: { directory, inject: ['greeting'] } })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(app.get('http'), undefined)
+
+  await fiber.update({}, true)
+  assert.ok(app.get('http'))
+})
+
 test('loads index, dynamic and catch-all controllers with the consumer’s injected services', async (t) => {
   const app = new Context()
   t.after(() => app.fiber.dispose())

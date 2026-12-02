@@ -1,0 +1,8 @@
+.quantity {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  border: 1px solid rgb(41, 95, 86);
+  border-radius: 0.5rem;
+  padding: 0.75rem;
+}

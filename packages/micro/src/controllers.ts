@@ -1,7 +1,7 @@
 import { isPromise } from 'node:util/types'
 import { importModules, parseFileRoute, scanModules, type LoadModulesOptions } from '@ainess/loader'
 import { RpcError, RpcMode, rpcPayloadLimit, type RpcMethod } from '@ainess/rpc'
-import type { Context, FiberState } from '@deepseek-ai/cordis'
+import type { Context, FiberState, Inject } from '@deepseek-ai/cordis'
 
 export type MicroControllerDefinition = {
   [Mode in RpcMode]: Omit<Extract<RpcMethod, { mode: Mode }>, 'name'>
@@ -11,6 +11,27 @@ export type MicroControllerModule = (ctx: Context) => MicroControllerDefinition
 
 export interface MicroControllersOptions extends Omit<LoadModulesOptions, 'suffix'> {
   prefix?: string
+}
+
+export interface MicroControllerDirectoryOptions extends MicroControllersOptions {
+  inject?: Inject
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    readonly microControllers: readonly RpcMethod[]
+  }
+}
+
+export function microControllers({ inject, ...options }: MicroControllerDirectoryOptions) {
+  return {
+    name: 'micro-controllers',
+    inject,
+    async apply(ctx: Context) {
+      const methods = await loadMicroControllers(ctx, options)
+      ctx.provide('microControllers', methods)
+    },
+  }
 }
 
 // Cordis exports FiberState as a const enum in its declarations only.

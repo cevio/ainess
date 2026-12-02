@@ -2,8 +2,9 @@ import { addAbortListener } from 'node:events'
 import { STATUS_CODES } from 'node:http'
 import type { Duplex } from 'node:stream'
 import WebSocket, { type WebSocketServer } from 'ws'
+import type { WebSocketTransportOptions } from './options.js'
 import { namedEndpoint, type TransportRoute } from './route.js'
-import type { Upgrade, WebSocketConnection, WebSocketMessage, WebSocketOptions, WebSocketRouteOptions } from './types.js'
+import type { Upgrade, WebSocketConnection, WebSocketMessage, WebSocketRouteOptions } from './types.js'
 
 export interface Peer {
   readonly closed: Promise<void>
@@ -138,7 +139,7 @@ export function openPeer(
   server: WebSocketServer,
   upgrade: Upgrade,
   route: TransportRoute<unknown>,
-  options: Required<WebSocketOptions>,
+  options: WebSocketTransportOptions,
   reportError: ReportError,
 ): Peer {
   const { request, socket, head } = upgrade

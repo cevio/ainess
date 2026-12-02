@@ -7,9 +7,14 @@ Ainess 是一个基于 `@deepseek-ai/cordis` 的 TypeScript ESM monorepo。Cordi
 | 包 | 用途 |
 | --- | --- |
 | [@ainess/framework](packages/framework/README.md) | 装配 Cordis 应用并管理启动、回滚与清理。 |
-| [@ainess/cli](packages/cli/README.md) | 通过 `ainess` 命令加载配置、启动应用及处理退出信号。 |
+| [@ainess/cli](packages/cli/README.md) | 通过 `ainess` 命令启动配置应用或独立 TCP 注册中心并处理退出信号。 |
 | [@ainess/http](packages/http/README.md) | 接入 Koa 中间件、路由、Controller 及监听器。 |
 | [@ainess/http-next](packages/http-next/README.md) | 通过同一监听器提供 Ainess API 和 Next.js 页面。 |
+| [@ainess/rsc](packages/rsc/README.md) | 加载独立的 React Server Components 构建，通过 Worker 或 Micro 流式渲染和调用 Server Functions。 |
+| [@ainess/rsc-build](packages/rsc-build/README.md) | 将命名 React 入口和 Server Functions 构建为可独立部署的 RSC 产物。 |
+| [@ainess/rsc-client](packages/rsc-client/README.md) | 从 Controller TSX 构建 RSC 页面，自动装配共享布局、SSR 与水合。 |
+| [@ainess/rsc-host](packages/rsc-host/README.md) | 在现有 HTTP 服务挂载独立构建，首访流式 SSR，站内按页面或区块请求 Flight，并分派 Server Functions。 |
+| [@ainess/rsc-next](packages/rsc-next/README.md) | App Router 页面内嵌独立 RSC 构建及全页 HTML 脚本后置。 |
 | [@ainess/websocket](packages/websocket/README.md) | 注册或按目录装配 WebSocket 端点，提供命名方法、事件、流和中间件。 |
 | [@ainess/websocket-client](packages/websocket-client/README.md) | 在浏览器或 Node.js 中调用 WebSocket 方法、消费流、收发事件并自动重连。 |
 | [@ainess/websocket-shared](packages/websocket-shared/README.md) | 维护服务端与客户端共用的模式枚举、JSON 帧和流辅助逻辑。 |
@@ -18,7 +23,7 @@ Ainess 是一个基于 `@deepseek-ai/cordis` 的 TypeScript ESM monorepo。Cordi
 | [@ainess/ioredis](packages/ioredis/README.md) | 注入原生 Redis 单节点、Sentinel 或 Cluster 客户端，并复用连接执行租约锁、限流和幂等操作。 |
 | [@ainess/loader](packages/loader/README.md) | 在消费包中复用模块扫描、导入与文件路由解析。 |
 | [@ainess/rpc](packages/rpc/README.md) | 在同一 TCP 长连接两端发起和处理单响应或流式 RPC，支持运行时注册、注销和调用结果观察。[单连接性能实测](packages/rpc/README.md#单连接性能实测) |
-| [@ainess/micro](packages/micro/README.md) | 按目录装配 RPC 方法，按服务名调用远程 RPC，并管理连接复用和实例熔断。 |
+| [@ainess/micro](packages/micro/README.md) | 按目录装配 RPC 方法，托管 Registry 连接与登记，按服务名调用并管理连接和熔断。 |
 | [@ainess/registry-server](packages/registry-server/README.md) | 提供服务注册、查询和等权轮询选址，按连接管理登记。 |
 | [@ainess/registry-client](packages/registry-client/README.md) | 复用 TCP 控制连接登记和发现服务，重连后恢复登记。 |
 | [@ainess/registry-shared](packages/registry-shared/README.md) | 维护 Registry 两端共用的 RPC 协议和控制连接参数。 |
@@ -34,7 +39,19 @@ pnpm install
 pnpm test
 ```
 
-`pnpm test` 构建工作区、检查测试类型，并运行真实 HTTP、Next.js、WebSocket、TCP RPC、Registry 注册发现与内存 SQLite 测试。本机有支持 Unix socket 的 `redis-server` 时，测试会验证 Redis 单节点的读写、重连和关闭顺序。同时装有 `redis-cli` 时，还会用三个 Redis 主节点验证集群路由。
+`pnpm test` 构建工作区、检查测试类型，并运行真实 HTTP、Next.js、RSC、WebSocket、TCP RPC、Registry 注册发现与内存 SQLite 测试。RSC 浏览器测试使用已安装的 Chrome 或 Playwright Chromium，也可以通过 `AINESS_TEST_CHROMIUM_EXECUTABLE` 指定浏览器路径。本机有支持 Unix socket 的 `redis-server` 时，测试会验证 Redis 单节点的读写、重连和关闭顺序。同时装有 `redis-cli` 时，还会用三个 Redis 主节点验证集群路由。 [RSC 验证方式](packages/rsc-build/README.md#验证)
+
+## 组合使用 RSC
+
+在 HTTP Controller 中用 TSX 写页面时，调用 `buildWeb()` 生成发布目录，再用 `rscClient({ directory })` 装配 Controller、流式首屏和共享布局。 [RSC 与 Next 共用 HTTP 端口](packages/framework/README.md#在同一端口接入-rsc) · [两页网站](packages/rsc-client/README.md)
+
+应用调用 `buildRscModule()` 生成独立构建，再用本地 Worker 或远程 Micro 提供同一个渲染入口。HTTP 宿主选择 URL、页面布局和授权策略，可在同一页面组合多个构建。 [构建示例](skills/ainess/references/rsc-build.md#构建一个命名入口) · [HTTP 与 Worker 装配示例](skills/ainess/references/rsc.md#用-http-和-worker-提供-flight)
+
+使用模块级 `'use server'` 对外提供经浏览器调用的函数。服务端组件经属性传递引用，宿主授权后将请求交给该引用所属的构建，结果沿用 Flight 流。 [表单示例](skills/ainess/references/rsc-build.md#从组件传递-server-functions) · [函数调用装配](skills/ainess/references/rsc.md#用-http-接入-server-functions)
+
+通过 `mountRscHost()` 将多个独立构建挂到现有 HTTP 服务。首访时 HTML 随各区块就绪陆续送达，组件脚本、Flight 数据和水合入口在正文之后。水合完成后，应用调用 `navigate()` 一次请求整页的多个 Flight 区块，或用 `refreshSlot()` 只更新一个区块。应用路由器管理链接和浏览器历史。 [宿主装配与浏览器调用](skills/ainess/references/rsc-host.md)
+
+使用 Next.js App Router 的应用可以在页面里内嵌独立构建。共享监听器的 `withRscNextContentFirst()` 配合根布局的 `RscNextDocument`，让整页 HTML 脚本排到正文之后，并在水合前恢复节点位置。站内切换由 Next 路由处理。 [Next.js 装配](skills/ainess/references/rsc-next.md)
 
 ## 通过配置启动
 
@@ -43,15 +60,15 @@ pnpm test
 ```js
 import { defineApp, use } from '@ainess/framework'
 import { http, httpListener } from '@ainess/http'
-import { httpControllers } from '@ainess/http/controllers'
 
 export default defineApp({
   plugins: {
-    http: use(http),
-    controllers: use(httpControllers({
-      directory: new URL('./dist/controllers/', import.meta.url),
-      prefix: '/api',
-    })),
+    http: use(http, {
+      controllers: {
+        directory: new URL('./dist/controllers/', import.meta.url),
+        prefix: '/api',
+      },
+    }),
   },
   entries: {
     web: use(httpListener, { host: '127.0.0.1', port: 3000 }),
@@ -80,10 +97,10 @@ export default () => ({
 
 - Controller 可以把校验后的输入交给 Model，Model 方法通过自己的 `inject` 获取 TypeORM 或其他业务依赖。 [HTTP、Model 和 TypeORM 装配示例](skills/ainess/references/http.md#运行-httpmodel-和-typeorm)
 - 需要同一个端口提供 API 和页面时，在当前的 `httpListener` 入口传入 `prepare: httpNext(...)`，并按项目需要选择前缀分流或共享 Koa 中间件。 [Next.js 装配示例](skills/ainess/references/http-next.md)
-- 使用 `websocketRoutes()` 按 `.ws` 文件装配命名端点，通过客户端收发事件、调用方法和传输流。用 `websocketListener` 启动独立端口，或把 `websocketHttp` 装入 HTTP 应用。 [WebSocket 端到端示例](skills/ainess/references/websocket.md#按文件装配命名端点)
+- 在 `websocket` 的 `routes` 选项中配置 `.ws` 目录。用 `websocketListener` 启动独立端口，或把 `websocketHttp` 装入 HTTP 应用。命名端点支持收发事件、调用方法和传输流。 [独立入口示例](packages/websocket/README.md#按目录装配) · [命名端点示例](skills/ainess/references/websocket.md#按文件装配命名端点)
 - 应用可以用 `RpcServer` 监听端口，用 `RpcPeer` 建立 TCP RPC 连接。连接两端都能调用对方的方法，传输通过字节窗口和 TCP 背压调度。Registry 和业务 RPC 的连接两端须使用相同的 `HELLO` 布局。Cordis 应用可由创建连接的插件托管其生命周期。 [RPC 协议](packages/rpc/README.md#传输协议) · [Cordis 装配示例](skills/ainess/references/rpc.md)
-- 先启动 Registry 服务端和业务 RPC 监听器，再用 Registry 客户端登记服务。消费方通过 `discovery.pick({ service, exclude? })` 取得一个地址，直接建立业务 RPC 连接。 [注册、发现和直连示例](skills/ainess/references/registry-client.md)
-- 业务入口可用 `@ainess/micro/controllers` 从目录加载 RPC 方法，传给 `RpcServer.listen()` 后向 Registry 登记。调用方把 `ctx.registryClient.discovery` 注入 `micro`，再通过 `ctx.micro.request()` 按服务名调用。 [目录加载、登记、调用与清理示例](skills/ainess/references/micro.md#通过-micro-调用已登记服务)
+- 可用 `pnpm exec ainess registry --port 9900` 启动独立 TCP 注册中心。业务 RPC 监听器启动后，用 Registry 客户端登记服务。消费方通过 `discovery.pick({ service, exclude? })` 取得一个地址，直接建立业务 RPC 连接。 [注册中心命令](packages/cli/README.md#启动注册中心) · [注册、发现和直连示例](skills/ainess/references/registry-client.md)
+- 在 `plugins` 中用 `micro` 配置 Registry、Controller 目录和服务 ID，在 `entries` 中用 `microListener` 绑定地址并登记实际端口。消费方通过 `ctx.micro.request()` 按服务名调用。 [同进程装配示例](packages/micro/README.md#快速开始) · [独立 Registry 装配示例](skills/ainess/references/micro.md#通过-micro-调用已登记服务)
 
 ## 安装 Agent 技能
 

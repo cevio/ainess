@@ -1,0 +1,330 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { once } from 'node:events'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
+import { defineApp, use } from '@ainess/framework'
+import { http } from '@ainess/http'
+import { startRscWorker } from '@ainess/rsc/worker'
+import { rscClient } from '@ainess/rsc-client'
+import { buildWeb } from '../dist/builder.js'
+
+/**
+ * @param {import('node:test').TestContext} t
+ * @param {Record<string, string>} files
+ */
+async function project(t, files) {
+  const root = await mkdtemp(join(tmpdir(), 'ainess-web-builder-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await symlink(fileURLToPath(new URL('../node_modules/', import.meta.url)), join(root, 'node_modules'), 'junction')
+  for (const [file, contents] of Object.entries(files)) {
+    const target = join(root, file)
+    await mkdir(dirname(target), { recursive: true })
+    await writeFile(target, contents)
+  }
+  const outputDir = join(root, 'published')
+  return { root, outputDir, moduleId: 'shop', buildId: 'one', layout: 'site/layout.tsx' }
+}
+
+test('build registers imported controller JSX by file route without evaluating controller or page modules', async t => {
+  const controller = `import { renderPage as show } from '@ainess/rsc-client'
+    import { Detail as Page } from '../../pages/Detail.js'
+    if (process.env.NODE_ENV) throw new Error('controller import must happen at runtime')
+    export default () => ({
+      method: 'GET', middlewares: [(request) => show(request, <Page title={request.params.id} />)],
+    })`
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import Home from '../pages/Home.js'
+      export default () => ({ method: 'GET', middlewares: [request => renderPage(request, <Home />)] })`,
+    'src/controllers/products/[id].controller.tsx': controller,
+    'src/controllers/(catalog)/items/[id].controller.tsx': controller.replace('../../pages', '../../../pages'),
+    'src/pages/Home.tsx': 'export default function Home() { return <h1>Home</h1> }',
+    'src/pages/Detail.tsx': `if (process.env.NODE_ENV) throw new Error('page import must happen at runtime')
+      export function Detail({title}: {title: string}) { return <h1>{title}</h1> }`,
+    'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+    'public/img/picture.svg': '<svg xmlns="http://www.w3.org/2000/svg" />',
+  })
+  const manifest = await buildWeb(options)
+  const paths = new Map(manifest.pages.map(page => [page.path, page.entryId]))
+  assert.deepEqual([...paths.keys()].sort(), ['/', '/items/:id', '/products/:id'])
+  assert.equal(paths.get('/items/:id'), paths.get('/products/:id'))
+  assert.notEqual(paths.get('/'), paths.get('/products/:id'))
+  assert.deepEqual(manifest.build, { moduleId: 'shop', buildId: 'one' })
+  assert.deepEqual(manifest.publicAssets, ['img/picture.svg'])
+  assert.deepEqual(JSON.parse(await readFile(join(options.outputDir, 'web-manifest.json'), 'utf8')), manifest)
+  assert.equal(await readFile(join(options.outputDir, 'public/img/picture.svg'), 'utf8'),
+    '<svg xmlns="http://www.w3.org/2000/svg" />')
+  assert.ok(manifest.clientAssets.includes('client/site.js'))
+  assert.ok(manifest.clientEntry.startsWith('/_ainess/web/shop/one/'))
+  const emitted = await readFile(join(options.outputDir, 'controllers/products/[id].controller.js'), 'utf8')
+  assert.match(emitted, /request.params.id/)
+  assert.doesNotMatch(emitted, /page import must happen at runtime/)
+  assert.match(emitted, new RegExp(String(paths.get('/products/:id'))))
+  const rsc = JSON.parse(await readFile(join(options.outputDir, 'rsc/rsc-manifest.json'), 'utf8'))
+  assert.deepEqual([...rsc.entries].sort(), [...new Set(paths.values())].sort())
+  assert.ok(!(await readdir(options.outputDir)).includes('.entries'))
+})
+
+test('unresolvable page JSX identifies its source position and leaves the output unpublished', async t => {
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': `import {renderPage} from '@ainess/rsc-client'
+      const Home = () => null
+      export default () => renderPage({}, <Home />)`,
+    'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+  })
+  await assert.rejects(buildWeb(options), /index\.controller\.tsx:3:\d+.*static import/)
+  assert.deepEqual((await readdir(options.root)).sort(), ['node_modules', 'site', 'src'])
+})
+
+test('rejects publication inside the directories the builder scans and copies', async t => {
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': '',
+    'public/logo.txt': 'read only',
+    'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+  })
+  for (const source of ['public', 'src/controllers']) {
+    await assert.rejects(buildWeb({ ...options, outputDir: join(options.root, source, 'out') }),
+      /Website output must be outside the Controller and public source directories/)
+  }
+})
+
+test('compiles a statically imported namespace and a parenthesized JSX argument', async t => {
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': `import * as web from '@ainess/rsc-client'
+      import * as Catalog from '../pages/Catalog.js'
+      export default () => ({method: 'GET', middlewares: [request => web.renderPage(request, (<Catalog.Main />))]})`,
+    'src/pages/Catalog.tsx': 'export function Main() { return <h1>Catalog</h1> }',
+    'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+  })
+  const manifest = await buildWeb(options)
+  const emitted = await readFile(join(options.outputDir, 'controllers/index.controller.js'), 'utf8')
+  assert.match(emitted, /renderPage\(request, \{.*"entryId": "page-/)
+  assert.doesNotMatch(emitted, /Catalog/)
+  assert.equal(manifest.pages[0].path, '/')
+})
+
+test('resolves Controller helper and page imports in the scope of each call', async t => {
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import Page from '../pages/Home.js'
+      function callLocal(renderPage) { return renderPage() }
+      function format(Page) { return Page }
+      export default () => ({ method: 'GET', middlewares: [request => {
+        if (request.local) return callLocal(() => 'local result')
+        if (request.shadowPage) {
+          const Page = () => null
+          return Page()
+        }
+        return (renderPage)(request, <Page title={format(callLocal(() => 'visible'))} />)
+      }] })`,
+    'src/pages/Home.tsx': 'export default function Home() { return null }',
+    'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+  })
+  const manifest = await buildWeb(options)
+  assert.equal(manifest.pages.length, 1)
+  const emitted = await readFile(join(options.outputDir, 'controllers/index.controller.js'), 'utf8')
+  assert.match(emitted, /function callLocal\((\w+)\) \{\s*return \1\(\)/)
+  assert.match(emitted, /renderPage\(request, \{.*"entryId": "page-/)
+})
+
+test('keeps page imports only when the emitted Controller uses their bindings', async t => {
+  const options = await project(t, {
+    'src/controllers/index.controller.jsx': `import { renderPage } from '@ainess/rsc-client'
+      import Page from '../pages/Home.js'
+      import Details from '../pages/Details.js'
+      import * as target from '../pages/Target.js'
+      export * as Page from '../services/metadata.js'
+      function label(Page) { return { Page }.Page }
+      function constructor() { return new.target }
+      export default () => ({ method: 'GET', middlewares: [request => {
+        if (request.detail) return renderPage(request, <Details title={Details.title} />)
+        if (request.target) return renderPage(request, <target.Page value={constructor()} />)
+        return renderPage(request, <Page title={label(request.Page)} />)
+      }] })`,
+    'src/pages/Home.tsx': `if (process.env.NODE_ENV) throw new Error('unused page loaded in Controller')
+      export default function Home() { return null }`,
+    'src/pages/Details.tsx': `if (process.env.NODE_ENV) throw new Error('used page loaded in Controller')
+      export default function Details() { return null }
+      Details.title = 'Details'`,
+    'src/pages/Target.tsx': `if (process.env.NODE_ENV) throw new Error('unused namespace loaded in Controller')
+      export function Page() { return null }`,
+    'src/services/metadata.js': 'export const label = "catalog"',
+    'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+  })
+  await buildWeb(options)
+  const emitted = await readFile(join(options.outputDir, 'controllers/index.controller.js'), 'utf8')
+  assert.doesNotMatch(emitted, /unused page loaded in Controller/)
+  assert.doesNotMatch(emitted, /unused namespace loaded in Controller/)
+  assert.match(emitted, /used page loaded in Controller/)
+})
+
+test('rejects a page shadowed by a hoisted declaration in its own function', async t => {
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import Page from '../pages/Home.js'
+      export default request => {
+        if (request.condition) { var Page = () => null }
+        return renderPage(request, <Page />)
+      }`,
+    'src/pages/Home.tsx': 'export default function Home() { return null }',
+    'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+  })
+  await assert.rejects(buildWeb(options), /index\.controller\.tsx:5:\d+.*static import/)
+})
+
+test('compiles a statically imported page with a Unicode identifier', async t => {
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import 页面 from '../pages/Home.js'
+      export default request => renderPage(request, <页面 title="商品" />)`,
+    'src/pages/Home.tsx': 'export default function Home() { return null }',
+    'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+  })
+  const manifest = await buildWeb(options)
+  assert.equal(manifest.pages.length, 1)
+  const emitted = await readFile(join(options.outputDir, 'controllers/index.controller.js'), 'utf8')
+  assert.match(emitted, /renderPage\(request, \{.*"entryId": "page-/)
+})
+
+test('validates the actual page component when a module re-exports it', async t => {
+  for (const [name, { source, valid }] of Object.entries({
+    ordinary: {
+      source: 'export default function Actual({ title }) { return <h1>{title}</h1> }',
+      valid: true,
+    },
+    memo: {
+      source: `import { memo } from 'react'
+        export default memo(function Actual({ title }) { return <h1>{title}</h1> })`,
+      valid: true,
+    },
+    forwardRef: {
+      source: `import { forwardRef } from 'react'
+        export default forwardRef(function Actual({ title }, _ref) { return <h1>{title}</h1> })`,
+      valid: true,
+    },
+    lazy: {
+      source: `import { lazy } from 'react'
+        export default lazy(async () => ({ default: function Actual({ title }) { return <h1>{title}</h1> } }))`,
+      valid: true,
+    },
+    clientReference: {
+      source: "'use client'; export default function Actual() { return null }",
+      valid: false,
+    },
+    serverReference: {
+      source: "'use server'; export default async function Actual() { return 'unexpected server action' }",
+      valid: false,
+    },
+    otherValue: {
+      source: 'export default 13',
+      valid: false,
+    },
+  })) {
+    await t.test(name, { timeout: 5000 }, async t => {
+      const options = await project(t, {
+        'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+          import Page from '../pages/index.js'
+          export default request => renderPage(request, <Page />)`,
+        'src/pages/index.ts': "export { default } from './Actual.js'",
+        'src/pages/Actual.tsx': source,
+        'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+      })
+      const manifest = await buildWeb(options)
+      const startWorker = () => startRscWorker(new URL('../dist/worker.js', import.meta.url), {
+        workerData: join(options.outputDir, manifest.rscDirectory),
+        signal: t.signal,
+      })
+      if (!valid) {
+        await assert.rejects(startWorker().then(worker => worker.close()), /index\.ts.*server component/)
+        return
+      }
+
+      const worker = await startWorker()
+      t.after(() => worker.close())
+      const stream = await worker.render({
+        target: { ...manifest.build, entryId: manifest.pages[0].entryId },
+        input: { title: 'barrel page output' },
+        context: null,
+      })
+      let flight = ''
+      try {
+        for await (const bytes of stream.flight) flight += Buffer.from(bytes).toString()
+      } finally {
+        await stream.close()
+      }
+      assert.match(flight, /^[0-9a-f]+:\["\$","h1",[^\n]*"barrel page output"/m)
+      assert.doesNotMatch(flight, /^[0-9a-f]+:E\{/m)
+    })
+  }
+})
+
+test('rejects nested JSX in children, attributes, and prop spreads', async t => {
+  for (const jsx of [
+    '<Page><b>Nested</b></Page>',
+    '<Page value={request.ok ? <b>Nested</b> : null} />',
+    '<Page {...{ value: <>Nested</> }} />',
+  ]) {
+    await t.test(jsx, async t => {
+      const options = await project(t, {
+        'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+          import Page from '../pages/Home.js'
+          export default request => renderPage(request, ${jsx})`,
+        'src/pages/Home.tsx': 'export default function Home() { return null }',
+        'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+      })
+      await assert.rejects(buildWeb(options), /index\.controller\.tsx:3:\d+.*Nested JSX/)
+      assert.ok(!(await readdir(options.root)).includes('published'))
+    })
+  }
+})
+
+test('rejects a public filename that would register an HTTP wildcard', async t => {
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import Home from '../pages/Home.js'
+      export default () => ({ method: 'GET', middlewares: [request => renderPage(request, <Home />)] })`,
+    'src/pages/Home.tsx': 'export default function Home() { return <h1>Home</h1> }',
+    'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+    'public/picture*.svg': '<svg xmlns="http://www.w3.org/2000/svg" />',
+  })
+  await assert.rejects(buildWeb(options), /Invalid web manifest asset list/)
+  assert.ok(!(await readdir(options.root)).includes('published'))
+})
+
+test('aborting startup stops waiting for the layout module to finish evaluation', async t => {
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import Home from '../pages/Home.js'
+      export default () => ({ method: 'GET', middlewares: [request => renderPage(request, <Home />)] })`,
+    'src/pages/Home.tsx': 'export default function Home() { return <h1>Home</h1> }',
+    'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+  })
+  await buildWeb(options)
+  await writeFile(join(options.outputDir, 'layout.mjs'), `
+    process.emit('ainess:web:test:layout-started')
+    await new Promise(resolve => setTimeout(resolve, 800))
+    export default function Layout() { return null }
+  `)
+  const cancel = new AbortController()
+  const app = defineApp({ plugins: {
+    http: use(http),
+    website: use(rscClient({ directory: options.outputDir, signal: cancel.signal })),
+  } })
+  const entered = once(process, 'ainess:web:test:layout-started', { signal: AbortSignal.timeout(3000) })
+  const starting = app.start()
+  const failed = assert.rejects(starting, error => error instanceof Error && error.cause === cancel.signal.reason)
+  await entered
+  cancel.abort(new Error('Layout startup cancelled'))
+  const deadline = new AbortController()
+  try {
+    await Promise.race([failed, delay(250, undefined, { signal: deadline.signal }).then(() => {
+      assert.fail('Startup still waiting for the layout import')
+    })])
+  } finally {
+    deadline.abort()
+  }
+})

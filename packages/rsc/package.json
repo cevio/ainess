@@ -1,0 +1,62 @@
+{
+  "name": "@ainess/rsc",
+  "version": "0.1.0",
+  "type": "module",
+  "files": ["dist"],
+  "exports": {
+    ".": "./dist/index.js",
+    "./manifest": "./dist/manifest.js",
+    "./artifact": "./dist/artifact.js",
+    "./modules": "./dist/modules.js",
+    "./worker": "./dist/worker.js",
+    "./http": "./dist/http.js",
+    "./html": "./dist/html.js",
+    "./html/browser": "./dist/html/browser.js",
+    "./micro": "./dist/micro.js",
+    "./flight/server": "./dist/flight/server.js",
+    "./flight/ssr": "./dist/flight/ssr.js",
+    "./flight/browser": "./dist/flight/browser.js",
+    "./flight/modules": "./dist/flight/modules.js"
+  },
+  "scripts": {
+    "build": "node --experimental-strip-types --input-type=module -e \"await (await import('./src/flight/build-codecs.ts')).buildFlightCodecs('dist/flight')\" && tsc"
+  },
+  "engines": {
+    "node": "^22.13.0 || >=24.11.0"
+  },
+  "dependencies": {
+    "parse5-html-rewriting-stream": "8.1.1"
+  },
+  "peerDependencies": {
+    "@ainess/http": "workspace:^",
+    "@ainess/micro": "workspace:^",
+    "@ainess/rpc": "workspace:^",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-server-dom-webpack": "19.3.1"
+  },
+  "peerDependenciesMeta": {
+    "@ainess/http": { "optional": true },
+    "@ainess/micro": { "optional": true },
+    "@ainess/rpc": { "optional": true },
+    "react": { "optional": true },
+    "react-dom": { "optional": true },
+    "react-server-dom-webpack": { "optional": true }
+  },
+  "devDependencies": {
+    "@ainess/framework": "workspace:^",
+    "@ainess/http": "workspace:^",
+    "@ainess/micro": "workspace:^",
+    "@ainess/registry-client": "workspace:^",
+    "@ainess/registry-server": "workspace:^",
+    "@ainess/rpc": "workspace:^",
+    "@deepseek-ai/cordis": "catalog:",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.28.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-server-dom-webpack": "19.3.1"
+  },
+  "license": "MIT"
+}

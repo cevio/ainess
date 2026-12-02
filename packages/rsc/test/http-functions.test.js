@@ -1,0 +1,218 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
+import { http, httpListener } from '@ainess/http'
+import { RscFunctionError } from '@ainess/rsc'
+import { createRscFunctionHandler } from '@ainess/rsc/http'
+import { createRscBrowserDecoder, createRscHttpFunctionTransport } from '@ainess/rsc/flight/browser'
+
+const reference = 'catalog/first/save'
+const encoder = new TextEncoder()
+
+/** @param {string} flight */
+function flightStream(flight) {
+  return new ReadableStream({ start(controller) {
+    controller.enqueue(encoder.encode(flight))
+    controller.close()
+  } })
+}
+
+function gate() {
+  let release = () => {}
+  const wait = new Promise(resolve => { release = () => resolve(undefined) })
+  return { wait, release }
+}
+
+/** @param {import('node:test').TestContext} t @param {import('@ainess/http').HttpRouteMiddleware} handler */
+async function serve(t, handler) {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http).await()
+  app.http.route('POST', '/actions', handler)
+  app.http.route('GET', '/actions', handler)
+  await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+  const address = app.http.address()
+  assert.ok(address)
+  return `http://127.0.0.1:${address.port}/actions`
+}
+
+test('HTTP invokes an authorized function with a native React multipart body and streams its result', { timeout: 5_000 },
+  async (t) => {
+    const late = gate()
+    const closed = gate()
+    t.after(late.release)
+    const url = await serve(t, createRscFunctionHandler({
+      async invoke({ target, body, contentType, context }) {
+        assert.deepEqual(target, { moduleId: 'catalog', buildId: 'first', functionId: 'save' })
+        assert.deepEqual(context, { user: 'account-42' })
+        assert.match(contentType, /^multipart\/form-data; boundary=/)
+        const bytes = []
+        for await (const chunk of body) bytes.push(chunk)
+        const fields = await new Response(Buffer.concat(bytes), { headers: { 'Content-Type': contentType } }).formData()
+        assert.ok([...fields.values()].some(field => field instanceof Blob && field.size === 3))
+        return {
+          flight: (async function* () {
+            yield encoder.encode('0:{"name":"saved","late":"$@1"}\n')
+            await late.wait
+            yield encoder.encode('1:"later"\n')
+          })(),
+          async close() { closed.release() },
+        }
+      },
+    }, {
+      async authorize(request, target) {
+        assert.equal(request.req.readableDidRead, false)
+        assert.equal(target.functionId, 'save')
+        if (request.get('X-App-Authorization') !== 'token') return request.throw(403)
+        return { user: 'account-42' }
+      },
+    }))
+    const fetchAction = createRscHttpFunctionTransport(url, { headers: { 'X-App-Authorization': 'token' } })
+    const decode = createRscBrowserDecoder(() => ({}), { functions: { request: fetchAction } })
+    const action = /** @type {(file: Blob) => Promise<{ name: string; late: PromiseLike<string> }>} */ (
+      /** @type {unknown} */ (await decode(flightStream(`1:{"id":"${reference}","bound":null}\n0:"$h1"\n`)))
+    )
+    const result = await action(new Blob([Uint8Array.of(0, 255, 8)]))
+    assert.equal(result.name, 'saved')
+    let resolved = false
+    const done = Promise.resolve(result.late).then(value => {
+      resolved = true
+      return value
+    })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(resolved, false)
+    late.release()
+    assert.equal(await done, 'later')
+    await closed.wait
+  })
+
+test('HTTP enforces method, authorization, request format, and size without calling unauthorized actions', async (t) => {
+  let invoked = 0
+  let consumed = 0
+  const url = await serve(t, createRscFunctionHandler({
+    async invoke({ body }) {
+      invoked++
+      for await (const bytes of body) consumed += bytes.byteLength
+      return { flight: (async function* () { yield encoder.encode('0:"ok"\n') })(), async close() {} }
+    },
+  }, {
+    maxRequestBytes: 8,
+    authorize(request) {
+      assert.equal(request.req.readableDidRead, false)
+      if (request.get('X-App-Authorization') !== 'token') request.throw(403)
+    },
+  }))
+  const headers = { 'X-Ainess-Rsc-Function': reference, 'X-App-Authorization': 'token' }
+  const forbidden = await fetch(url, {
+    method: 'POST', headers: { 'X-Ainess-Rsc-Function': reference }, body: '123456789',
+  })
+  assert.equal(forbidden.status, 403)
+  assert.equal((await fetch(url, { headers })).status, 405)
+  assert.equal((await fetch(url, { method: 'POST', body: '[]' })).status, 400)
+  assert.equal((await fetch(url, { method: 'POST', headers, body: '123456789' })).status, 413)
+  assert.equal((await fetch(url, {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: '[]',
+  })).status, 415)
+  assert.equal(invoked, 0)
+
+  const streamed = /** @type {RequestInit & {duplex: 'half'}} */ ({
+    method: 'POST', headers: { ...headers, 'Content-Type': 'text/plain' },
+    body: flightStream('123456789'), duplex: 'half',
+  })
+  assert.equal((await fetch(url, streamed)).status, 413)
+  assert.equal(consumed, 0)
+  const handled = await fetch(url, { method: 'POST', headers, body: '[]' })
+  assert.equal(handled.headers.get('cache-control'), 'no-store')
+  assert.equal(await handled.text(), '0:"ok"\n')
+})
+
+test('a canceled browser function does not send partial React arguments', async () => {
+  const lifetime = new AbortController()
+  let requests = 0
+  const decode = createRscBrowserDecoder(() => ({}), { functions: {
+    signal: lifetime.signal,
+    async request() {
+      requests++
+      return flightStream('0:"unexpected"\n')
+    },
+  } })
+  const action = /** @type {(value: Promise<unknown>) => Promise<unknown>} */ (
+    /** @type {unknown} */ (await decode(flightStream(`1:{"id":"${reference}","bound":null}\n0:"$h1"\n`)))
+  )
+  const result = action(new Promise(() => {}))
+  lifetime.abort(new Error('user canceled'))
+  await assert.rejects(result, /user canceled/)
+  assert.equal(requests, 0)
+})
+
+test('a browser cancel releases an action response that arrives afterward', async () => {
+  const lifetime = new AbortController()
+  const sent = gate()
+  const allowResponse = gate()
+  const canceled = gate()
+  const decode = createRscBrowserDecoder(() => ({}), { functions: {
+    signal: lifetime.signal,
+    async request() {
+      sent.release()
+      await allowResponse.wait
+      return new ReadableStream({
+        start(controller) { controller.enqueue(encoder.encode('0:"late"\n')) },
+        cancel() { canceled.release() },
+      })
+    },
+  } })
+  const action = /** @type {() => Promise<unknown>} */ (
+    /** @type {unknown} */ (await decode(flightStream(`1:{"id":"${reference}","bound":null}\n0:"$h1"\n`)))
+  )
+  const result = assert.rejects(action(), /user canceled/)
+  await sent.wait
+  lifetime.abort(new Error('user canceled'))
+  allowResponse.release()
+  await result
+  await canceled.wait
+})
+
+test('HTTP maps the first stream status and closes a pending stream when the caller disconnects', { timeout: 2_000 },
+  async (t) => {
+    const started = gate()
+    const closed = gate()
+    t.after(closed.release)
+    let pendingCloses = 0
+    let failedCloses = 0
+    const url = await serve(t, createRscFunctionHandler({
+      async invoke({ target }) {
+        return {
+          flight: (async function* () {
+            if (target.functionId === 'missing') throw new RscFunctionError('FUNCTION_NOT_FOUND', 'Worker detail')
+            started.release()
+            await closed.wait
+            yield encoder.encode('0:"unreachable"\n')
+          })(),
+          async close() {
+            if (target.functionId === 'missing') failedCloses++
+            else {
+              pendingCloses++
+              closed.release()
+            }
+          },
+        }
+      },
+    }, { authorize() {} }))
+    const missing = await fetch(url, {
+      method: 'POST', headers: { 'X-Ainess-Rsc-Function': 'catalog/first/missing' }, body: '[]',
+    })
+    assert.equal(missing.status, 404)
+    assert.equal(await missing.text(), 'RSC function not found')
+    assert.equal(failedCloses, 1)
+    const lifetime = new AbortController()
+    t.after(() => lifetime.abort())
+    const pending = fetch(url, {
+      method: 'POST', headers: { 'X-Ainess-Rsc-Function': reference }, body: '[]', signal: lifetime.signal,
+    })
+    const failed = assert.rejects(pending, { name: 'AbortError' })
+    await started.wait
+    lifetime.abort()
+    await failed
+    await closed.wait
+    assert.equal(pendingCloses, 1)
+  })

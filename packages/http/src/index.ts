@@ -1,10 +1,12 @@
 import type { AddressInfo } from 'node:net'
-import { Service, type Context, type Disposable } from '@deepseek-ai/cordis'
+import { Service, type Context, type Disposable, type Fiber } from '@deepseek-ai/cordis'
 import findMyWay from 'find-my-way'
 import Koa from 'koa'
 import compose from 'koa-compose'
+import { httpControllers, type HttpControllerDirectoryOptions } from './controllers.js'
 import { createListener, type HttpHandler, type HttpListenerOptions, type HttpUpgradeHandler } from './listener.js'
 import { findRoute, registerHttpRoute, registerRoute, type HttpRouter } from './route.js'
+import { waitForControllerActivation, watchStartupInterruption } from './startup.js'
 
 export { defineController, type HttpControllerInput, type HttpControllerOptions } from './controller.js'
 export type {
@@ -23,6 +25,7 @@ export interface HttpOptions {
   koa?: ConstructorParameters<typeof Koa>[0]
   router?: Pick<findMyWay.Config<findMyWay.HTTPVersion.V1>,
     'caseSensitive' | 'ignoreTrailingSlash' | 'ignoreDuplicateSlashes' | 'maxParamLength'>
+  controllers?: HttpControllerDirectoryOptions
 }
 
 const startListener = Symbol('startListener')
@@ -35,6 +38,7 @@ function canUseRouteFallback(request: Koa.Context): boolean {
 }
 
 class Http extends Service {
+  private readonly controllers: HttpControllerDirectoryOptions | undefined
   private readonly handle: HttpHandler
   private readonly middleware = new Map<symbol, Koa.Middleware>()
   private readonly upgrades = new Map<symbol, HttpUpgradeHandler>()
@@ -46,6 +50,7 @@ class Http extends Service {
 
   constructor(ctx: Context, options: HttpOptions = {}) {
     super(ctx, 'http')
+    this.controllers = options.controllers
     const koa = new Koa(options.koa)
     const router = this.router = findMyWay(options.router)
     koa.use(async (request, next) => {
@@ -67,6 +72,32 @@ class Http extends Service {
       }
     })
     this.handle = koa.callback()
+  }
+
+  async [Service.init](): Promise<void> {
+    if (this.controllers === undefined) return
+    const plugin = httpControllers(this.controllers)
+    const ctx = this.ctx
+
+    let loading: Fiber | undefined
+    let cancelled = false
+    const unwatch = watchStartupInterruption(ctx, () => {
+      cancelled = true
+      return loading?.dispose()
+    })
+    try {
+      // Let the loader consume this router while the public HTTP service is still starting.
+      const scope = ctx.isolate('http')
+      loading = scope.plugin((child) => { child.provide('http', this) })
+      await loading.await()
+      if (cancelled) return
+
+      loading = scope.plugin(plugin)
+      await waitForControllerActivation(ctx, loading)
+      if (!cancelled && loading.uid === null) throw new Error('HTTP controller directory was disposed during startup')
+    } finally {
+      unwatch()
+    }
   }
 
   use(middleware: Koa.Middleware): void {

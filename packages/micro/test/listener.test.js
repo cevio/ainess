@@ -1,0 +1,196 @@
+import assert from 'node:assert/strict'
+import { EventEmitter, once } from 'node:events'
+import test from 'node:test'
+import { micro, microListener } from '@ainess/micro'
+import { RegistryClient, registry } from '@ainess/registry-client'
+import { RpcError, RpcMode, RpcServer } from '@ainess/rpc'
+import { Context } from '@deepseek-ai/cordis'
+
+/** @typedef {import('@ainess/rpc').RpcServerOptions} RpcServerOptions */
+
+const address = { host: '127.0.0.1', port: 3001 }
+const listenerOptions = { ...address, services: ['demo'] }
+/** @type {readonly import('@ainess/rpc').RpcMethod[]} */
+const methods = [{ name: 'demo.echo', mode: RpcMode.Unary, handle: ({ data }) => data }]
+
+/**
+ * @param {import('node:test').TestContext} t
+ * @param {Context} app
+ * @param {Partial<Pick<import('@ainess/registry-client').RegistryDiscovery, 'register' | 'unregister'>>} [overrides]
+ */
+async function provideRegistry(t, app, overrides = {}) {
+  /** @type {Pick<import('@ainess/registry-client').RegistryDiscovery, 'register' | 'unregister'>} */
+  const discovery = {
+    async register({ services }) { return { registered: [...services] } },
+    async unregister() {},
+    ...overrides,
+  }
+  t.mock.method(RegistryClient, 'connect', async () => ({ discovery, async close() {} }))
+  await app.plugin(registry, { address: { host: '127.0.0.1', port: 9900 } }).await()
+}
+
+test('waits for the registry confirmation and unregisters before closing the listener', async (t) => {
+  const app = new Context()
+  const events = new EventEmitter()
+  const binding = once(events, 'binding')
+  const bound = once(events, 'bound')
+  const registering = once(events, 'registering')
+  const confirmed = once(events, 'confirmed')
+  const lifecycle = /** @type {string[]} */ ([])
+  const close = t.mock.fn(async () => { lifecycle.push('closed') })
+  const listen = t.mock.method(RpcServer, 'listen', async (/** @type {RpcServerOptions} */ options) => {
+    events.emit('binding', options)
+    await bound
+    return { address, close }
+  })
+  t.after(async () => {
+    events.emit('bound')
+    events.emit('confirmed')
+    await app.fiber.dispose()
+  })
+
+  await provideRegistry(t, app, {
+    async register(request) {
+      assert.deepEqual(request, listenerOptions)
+      events.emit('registering')
+      await confirmed
+      return { registered: [...request.services] }
+    },
+    async unregister(request) {
+      assert.deepEqual(request, listenerOptions)
+      lifecycle.push('unregistered')
+    },
+  })
+
+  const fiber = app.plugin(microListener, { ...listenerOptions, keepAliveInitialDelayMs: 500 })
+  await fiber.await()
+  assert.equal(listen.mock.callCount(), 0)
+
+  app.provide('microControllers', methods)
+  const ready = t.mock.fn()
+  const activation = fiber.await().then(ready)
+  const [options] = await binding
+  assert.equal(options.methods, methods)
+  assert.equal(options.host, address.host)
+  assert.equal(options.port, address.port)
+  assert.equal(options.keepAliveInitialDelayMs, 500)
+  assert.equal(ready.mock.callCount(), 0)
+
+  events.emit('bound')
+  await registering
+  assert.equal(ready.mock.callCount(), 0)
+  events.emit('confirmed')
+  await activation
+  await fiber.dispose()
+  assert.deepEqual(lifecycle, ['unregistered', 'closed'])
+})
+
+test('reports a bind error through Fiber.await()', async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const error = Object.assign(new Error('port already in use'), { code: 'EADDRINUSE' })
+  t.mock.method(RpcServer, 'listen', async () => { throw error })
+
+  await provideRegistry(t, app)
+  app.provide('microControllers', methods)
+  await assert.rejects(app.plugin(microListener, listenerOptions).await(), (reason) => reason === error)
+})
+
+test('a registration error rolls back the bound listener', async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const error = new Error('registration unavailable')
+  const close = t.mock.fn(async () => {})
+  t.mock.method(RpcServer, 'listen', async () => ({ address, close }))
+  await provideRegistry(t, app, { async register() { throw error } })
+  app.provide('microControllers', methods)
+
+  await assert.rejects(app.plugin(microListener, listenerOptions).await(), (reason) => reason === error)
+  assert.equal(close.mock.callCount(), 1)
+})
+
+test('uses the configured service IDs when the listener mounts before the Micro plugin', async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const services = ['discovery-name']
+  const register = t.mock.fn(async () => ({ registered: services }))
+  t.mock.method(RegistryClient, 'connect', async () => ({
+    discovery: { register, async unregister() {}, async pick() { return null } },
+    async close() {},
+  }))
+  t.mock.method(RpcServer, 'listen', async () => ({ address, async close() {} }))
+
+  app.provide('microControllers', methods)
+  const listener = app.plugin(microListener, address)
+  try {
+    await app.plugin(micro, { registry: { ...address, port: 9900 }, services }).await()
+    await listener.await()
+    assert.equal(register.mock.callCount(), 1)
+    assert.deepEqual(register.mock.calls[0].arguments, [{ ...address, services }])
+  } finally {
+    await listener.dispose()
+  }
+})
+
+test('reports missing micro.services before binding a listener', async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const listen = t.mock.method(RpcServer, 'listen', async () => assert.fail('Bound without a service ID'))
+  await provideRegistry(t, app)
+  app.provide('microControllers', methods)
+
+  await assert.rejects(app.plugin(microListener, address).await(), /micro\.services/)
+  assert.equal(listen.mock.callCount(), 0)
+})
+
+test('cancels a pending bind when a parent Fiber is disposed during startup', { timeout: 5_000 }, async (t) => {
+  const app = new Context()
+  const events = new EventEmitter()
+  const binding = once(events, 'binding')
+  const released = once(events, 'release')
+  t.mock.method(RpcServer, 'listen', async (/** @type {RpcServerOptions} */ { signal }) => {
+    assert.ok(signal)
+    events.emit('binding', signal)
+    await Promise.race([once(signal, 'abort'), released])
+    throw new RpcError('CANCELLED', 'RPC listener startup cancelled')
+  })
+  t.after(async () => {
+    events.emit('release')
+    await app.fiber.dispose()
+  })
+
+  await provideRegistry(t, app)
+  app.provide('microControllers', methods)
+  const parent = app.plugin(async (ctx) => { await ctx.plugin(microListener, listenerOptions).await() })
+  const [signal] = await binding
+  await parent.dispose()
+  assert.equal(signal.aborted, true)
+})
+
+test('closes a late bind after the methods provider is withdrawn', async (t) => {
+  const app = new Context()
+  const events = new EventEmitter()
+  const binding = once(events, 'binding')
+  const bound = once(events, 'bound')
+  const close = t.mock.fn(async () => {})
+  t.mock.method(RpcServer, 'listen', async (/** @type {RpcServerOptions} */ { signal }) => {
+    events.emit('binding', signal)
+    await bound
+    return { close }
+  })
+  t.after(async () => {
+    events.emit('bound')
+    await app.fiber.dispose()
+  })
+
+  await provideRegistry(t, app, { async register() { assert.fail('published a cancelled listener') } })
+  const removeMethods = app.provide('microControllers', methods)
+  const fiber = app.plugin(microListener, listenerOptions)
+  const [signal] = await binding
+  const removing = removeMethods()
+  events.emit('bound')
+  await removing
+  await fiber.await()
+  assert.equal(signal.aborted, true)
+  assert.equal(close.mock.callCount(), 1)
+})

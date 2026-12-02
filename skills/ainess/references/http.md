@@ -2,7 +2,7 @@
 
 宿主提供 `@deepseek-ai/cordis`。安装 `http` 后，业务插件声明 `inject: ['http']`，用 `ctx.http.use()` 注册共享的 Koa 中间件，用 `ctx.http.route()` 注册显式路由。中间件和路由随注册它们的 Fiber 清理。`defineController({ schema, handle })` 在调用 `handle` 前校验一次输入，失败返回 `400`。`body` 由前置 Koa 中间件解析。 [HTTP 手册](https://github.com/cevio/ainess/blob/main/packages/http/README.md) · [显式路由示例](framework.md#声明应用)
 
-文件式路由使用 `@ainess/http/controllers` 的 `httpControllers({ directory, prefix, inject })`。默认加载 `*.controller.js` 和 `*.controller.mjs`，文件默认导出接收 Context 的同步工厂。插件自动注入 `http`，其他依赖通过 `inject` 声明。在已有插件内加载时，声明所需依赖并等待 `loadHttpControllers(ctx, options)`。文件路径解析由 Loader 提供，本批注册冲突由目录插件回滚。 [文件路由](loader.md)
+文件式路由在 `http` 插件的 `controllers` 选项中配置 `directory`、可选的 `prefix` 和 `inject`，等工厂依赖和路由注册就绪后公开 HTTP 服务。默认加载 `*.controller.js` 和 `*.controller.mjs`，文件默认导出接收 Context 的同步工厂。需要单独挂载目录时，从 `@ainess/http/controllers` 导入 `httpControllers(options)`。在已有插件内加载时，由调用方声明所需依赖并等待 `loadHttpControllers(ctx, options)`。文件路径解析由 Loader 提供，本批注册冲突由目录插件回滚。 [文件路由](loader.md)
 
 文件名中的 `[name]` 表示路径参数，末尾 `[...name]` 匹配非空剩余路径。更具体的通配路由没有剩余路径时，同一 HTTP 方法的上级通配仍可匹配。
 
@@ -78,12 +78,11 @@ export default (ctx) => ({
 })
 ```
 
-在 `ainess.config.mjs` 装配提供者、目录和入口。目录插件声明了 Controller 所需的方法，`seed` 初始化示例数据，框架会等 `plugins` 都就绪后再监听。
+在 `ainess.config.mjs` 装配提供者和入口。`http.controllers.inject` 声明 Controller 所需的方法，`seed` 初始化示例数据，框架会等 `plugins` 都就绪后再监听。
 
 ```js
 import { defineApp, use } from '@ainess/framework'
 import { http, httpListener } from '@ainess/http'
-import { httpControllers } from '@ainess/http/controllers'
 import { models } from '@ainess/model'
 import { modelDirectory } from '@ainess/model/loader'
 import { typeorm } from '@ainess/typeorm'
@@ -94,12 +93,13 @@ export default defineApp({
     database: use(typeorm, { type: 'sqljs', entities: [note], synchronize: true }),
     models: use(models),
     notes: use(modelDirectory, { directory: new URL('./models/', import.meta.url) }),
-    http: use(http),
-    controllers: use(httpControllers({
-      directory: new URL('./controllers/', import.meta.url),
-      prefix: '/api',
-      inject: ['models', 'models.notes', 'models.notes.find'],
-    })),
+    http: use(http, {
+      controllers: {
+        directory: new URL('./controllers/', import.meta.url),
+        prefix: '/api',
+        inject: ['models', 'models.notes', 'models.notes.find'],
+      },
+    }),
     seed: use({
       inject: ['typeorm'],
       async apply(ctx) {

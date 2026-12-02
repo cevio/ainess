@@ -1,10 +1,10 @@
 # @ainess/cli
 
-在框架应用中安装 CLI，再用 `pnpm exec ainess start` 启动。它从工作目录加载 `ainess.config.mjs`，可用 `--config <file>` 指定另一个 ESM 文件，用 `pnpm exec ainess start --help` 查看选项。配置默认导出框架应用定义。收到 `SIGINT` 或 `SIGTERM` 时，CLI 取消启动或等待已启动应用清理。生产部署使用该命令时，把 CLI 声明为应用的运行时依赖。 [CLI 手册](https://github.com/cevio/ainess/blob/main/packages/cli/README.md)
+用 `ainess start` 启动配置应用，或用 `ainess registry` 运行独立 TCP 注册中心。生产部署通过命令启动时，把 CLI 声明为运行时依赖。 [CLI 手册](https://github.com/cevio/ainess/blob/main/packages/cli/README.md)
 
 ## 启动和停止
 
-在应用根目录保存配置示例中的 `ainess.config.mjs`，安装该示例的依赖和 `@ainess/cli`。CLI 用宿主的 `@ainess/framework` 公开契约调用 `start({ signal })` 和 `stop()`。 [应用配置示例](framework.md#声明应用)
+在应用根目录保存配置示例中的 `ainess.config.mjs`，安装该示例的依赖和 `@ainess/cli`。配置文件默认导出框架应用定义。CLI 用宿主的 `@ainess/framework` 公开契约调用 `start({ signal })` 和 `stop()`。 [应用配置示例](framework.md#声明应用)
 
 ```sh
 pnpm exec ainess start --help
@@ -14,3 +14,15 @@ pnpm exec ainess start
 另开终端请求 `http://127.0.0.1:3000/health` 应得到 `{"ok":true}`。按 `Ctrl+C` 后，CLI 等待框架排空监听器并清理根服务。使用非默认文件时，例如把配置存为 `local.mjs`，运行 `pnpm exec ainess start --config ./local.mjs`。相对路径从工作目录解析，文件内的相对导入遵循 ESM 规则。
 
 参数校验发生在加载配置之前，应用配置负责启动期限。命令参数、配置加载或应用生命周期出错时，CLI 报告错误和非零退出状态。通过进程信号正常停止时会先刷新标准输出和标准错误。
+
+## 启动注册中心
+
+安装 `@ainess/cli` 后，在终端直接启动注册中心。
+
+```sh
+pnpm exec ainess registry --port 9900
+```
+
+`--port` 必填，接受 0–65535 的十进制整数，传入 `0` 时由系统分配端口。`--host` 默认是 `127.0.0.1`。跨机器部署时指定监听地址，例如 `--host 0.0.0.0`，并让客户端使用服务端可达的实际地址连接。执行 `pnpm exec ainess registry --help` 查看选项。
+
+CLI 在绑定后打印实际地址，例如 `Registry listening on tcp://127.0.0.1:9900`。此时客户端可登记、查询并选择服务地址。端口冲突等绑定失败会以非零状态退出。收到 `SIGINT` 或 `SIGTERM` 时，CLI 取消启动或等待监听和客户端连接关闭。 [客户端接入](registry-client.md)

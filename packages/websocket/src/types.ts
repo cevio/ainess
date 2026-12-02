@@ -1,5 +1,6 @@
 import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
+import type { WebSocketRouteDirectoryOptions } from './loader.js'
 
 export interface Upgrade {
   readonly request: IncomingMessage
@@ -47,6 +48,7 @@ export type WebSocketRoute<State = undefined> = [State] extends [undefined]
   : WebSocketRouteOptions<State> & { authorize: WebSocketAuthorize<State> }
 
 export interface WebSocketOptions {
+  routes?: WebSocketRouteDirectoryOptions
   maxPayload?: number
   maxBufferedBytes?: number
   heartbeatIntervalMs?: number

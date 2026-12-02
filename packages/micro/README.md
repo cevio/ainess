@@ -1,10 +1,47 @@
 # @ainess/micro
 
-按目录装配业务 RPC 方法，并按服务名调用远程业务 RPC。客户端从应用注入的服务发现接口选址，合并同服务的并发发现请求，按 `host` 和 `port` 复用业务连接，并对持续失败的服务实例熔断。应用可以使用 [Registry 客户端](../registry-client/README.md) 作为发现提供者。
+按目录装配业务 RPC 方法，托管 Registry 发现与服务登记，并按服务名调用远程业务 RPC。Micro 合并同服务的并发发现请求，按 `host` 和 `port` 复用业务连接，并对持续失败的服务实例熔断。 [Registry 客户端](../registry-client/README.md)
 
 ## 快速开始
 
-在应用中运行 `pnpm add @ainess/micro @ainess/rpc @deepseek-ai/cordis@4.1.0`。在本仓库内开发时，Ainess 包使用 `workspace:*` 声明依赖。下例通过固定的发现地址发起两个业务调用，可保存为 `micro.mjs` 后运行。
+宿主提供 `@ainess/framework`、`@ainess/micro`、`@ainess/rpc` 和兼容的 `@deepseek-ai/cordis`。将以下 RPC 方法保存为 `rpc/echo.rpc.mjs`。
+
+```js
+import { RpcMode } from '@ainess/rpc'
+
+/** @type {import('@ainess/micro/controllers').MicroControllerModule} */
+const echo = () => ({ mode: RpcMode.Unary, handle: ({ data }) => data })
+export default echo
+```
+
+将下面的配置保存为 `ainess.config.mjs`。
+
+```js
+import { defineApp, use } from '@ainess/framework'
+import { micro, microListener } from '@ainess/micro'
+
+const host = '127.0.0.1'
+const service = 'demo'
+
+export default defineApp({
+  plugins: {
+    micro: use(micro, {
+      registry: { host, port: 9900, listen: true },
+      services: [service],
+      controllers: { directory: new URL('./rpc/', import.meta.url), prefix: service },
+    }),
+  },
+  entries: {
+    micro: use(microListener, { host, port: 3001 }),
+  },
+})
+```
+
+`app.start()` 等待 Registry 连接、业务监听和服务登记。启动后可用 `running.ctx.micro.request('demo', 'demo.echo', new TextEncoder().encode('hello'))` 发起调用，最后等待 `running.stop()`。连接独立 Registry 时，把 `registry` 的 `host`、`port` 配为该实例的地址并省略 `listen`。 [独立 Registry 装配](../../skills/ainess/references/micro.md#通过-micro-调用已登记服务)
+
+## 自定义服务发现
+
+在应用中运行 `pnpm add @ainess/micro @ainess/rpc @deepseek-ai/cordis@4.1.0`。下例通过固定的发现地址发起两个业务调用，可保存为 `micro.mjs` 后运行。
 
 ```js
 import { createMicroClient } from '@ainess/micro'
@@ -49,16 +86,17 @@ try {
 }
 ```
 
-应用使用 Registry 时先连接注册中心，再传入已就绪的 `registryClient.discovery`。Cordis 应用在装配插件中声明 `inject: ['registryClient']`，将该发现对象传给 `micro(ctx, options)`。业务插件通过 `inject: ['micro']` 从 `ctx.micro` 获取客户端。应用停止时等待根 Fiber 清理。 [Registry 与 Micro 装配示例](../../skills/ainess/references/micro.md)
+`createMicroClient()` 接受应用提供的发现对象。应用负责发现对象的生命周期，并在停机时等待客户端的 `close()`。 [Registry 与 Micro 装配示例](../../skills/ainess/references/micro.md)
 
 ## 公开接口
 
-从 `@ainess/micro` 导入 `createMicroClient`、`micro`、`MicroClient`、`MicroOptions`、`MicroStreamOptions`、`MicroCircuitBreakerOptions`、`MicroDiscovery` 和 `MicroTimingEvent`。发现对象实现 `pick({ service, exclude? }, options?)`，输入包含服务名和可选的只读地址数组，返回 `Promise<RpcAddress | null>`。符合条件的地址用 `{ host, port }` 表示。无候选实例时返回 `null`。Micro 传入可选的 `options.signal`，发现端可用它在查询超时或客户端关闭时取消查询。Registry 客户端会把信号传给实际的 RPC。
+从 `@ainess/micro` 导入 `createMicroClient`、`micro`、`microListener`、`MicroPluginOptions`、`MicroRegistryOptions`、`MicroListenerOptions`、`MicroClient`、`MicroOptions`、`MicroStreamOptions`、`MicroCircuitBreakerOptions`、`MicroDiscovery` 和 `MicroTimingEvent`。发现对象实现 `pick({ service, exclude? }, options?)`，输入包含服务名和可选的只读地址数组，返回 `Promise<RpcAddress | null>`。符合条件的地址用 `{ host, port }` 表示。无候选实例时返回 `null`。Micro 传入可选的 `options.signal`，发现端可用它在查询超时或客户端关闭时取消查询。Registry 客户端会把信号传给实际的 RPC。
 
 | 接口 | 契约 |
 | --- | --- |
 | `createMicroClient(options)` | 创建 `MicroClient`。首次业务调用时按需选址和拨号。 |
-| `micro(ctx, options)` | Cordis 插件。用 `MicroOptions` 创建客户端并提供 `ctx.micro`，卸载时关闭该客户端。 |
+| `micro(ctx, options)` | Cordis 插件。`MicroPluginOptions` 接受 `registry`、可选的 `controllers` 和 `services`，并支持 `MicroOptions` 的其他客户端选项。启动时提供 `ctx.registryClient` 和 `ctx.micro`。 |
+| `microListener` | Cordis 入口插件。绑定 TCP 端口并向 Registry 登记配置的服务，卸载时先注销再关闭监听和连接。 |
 | `client.request(service, method, data?, options?)` | 接收 `signal`、`input`、`onResponse`、`onFailure` 和 `timeoutMs`，按服务名选址和调用方法，返回 `Promise<Uint8Array>`。 |
 | `client.stream(service, method, data?, options?)` | 接收 `MicroStreamOptions`，返回 `AsyncIterableIterator<Uint8Array>`，从首次读取起选址并发起流式调用。提前退出迭代会释放本次调用。 |
 | `client.close()` | 停止该客户端接收调用，结束等待与拨号，关闭业务连接。返回可重复等待的 `Promise<void>`。 |
@@ -76,6 +114,19 @@ try {
 | `onTiming` | 省略 | 可选的 `(event: MicroTimingEvent) => void`，用于观察发现、连接等待和业务 RPC 阶段。 |
 
 数值选项接受 1 至 2,147,483,647 的整数，无效数值抛出 `RangeError`。`onTiming` 接受函数或 `undefined`，其他值会抛出 `TypeError`。服务名须为非空白字符串，发现返回的地址须包含非空白主机名与 1 至 65535 的整数端口。无效的服务名或发现地址以 `INVALID_ARGUMENT` 报告。
+
+| `MicroRegistryOptions` | 用途 |
+| --- | --- |
+| `host`、`port` | 必填。连接 Registry 的地址。启用 `listen` 时是本地服务端监听地址，`port: 0` 由系统分配，控制连接使用实际端口。 |
+| `listen` | 默认 `false`。设为 `true` 时，`micro` 启动并托管本进程的 Registry 服务端。 |
+| `timeoutMs` | Registry 控制请求时限，默认 `5000` 毫秒，沿用 `RegistryOptions`。 |
+
+| `MicroPluginOptions` 的业务服务配置 | 用途 |
+| --- | --- |
+| `services` | 可选。Registry 服务 ID 列表，通过 `ctx.microServices` 提供给 `microListener`。调用方用其中的 ID 选址。 |
+| `controllers` | 可选。按 `MicroControllerDirectoryOptions` 加载 Controller，等待工厂依赖及方法就绪后完成插件启动。 |
+
+一个 Cordis 隔离作用域装配一组 `micro`。业务插件声明 `inject: ['micro']`。卸载时先释放 Micro 业务连接，再关闭 Registry 控制连接和本插件启动的 Registry 服务端。启动失败通过 `Fiber.await()` 传播。启动期间调用 `Fiber.update()` 触发重启时，旧装配结束等待并释放资源，再按新配置启动。 [Registry 配置与重连](../registry-client/README.md)
 
 ## 流式调用时限
 
@@ -107,7 +158,11 @@ for await (const chunk of updates) {
 
 ## 按目录装配 RPC 方法
 
-从 `@ainess/micro/controllers` 导入 `loadMicroControllers`、`MicroControllersOptions`、`MicroControllerModule` 和 `MicroControllerDefinition`。在持有业务监听器的 Cordis 入口中声明工厂需要的 `inject`，再调用 `loadMicroControllers(ctx, options)`。它返回 `Promise<readonly RpcMethod[]>`，应用可以直接传给 `RpcServer.listen({ host, port, methods })`。 [Registry 与 Micro 完整示例](../../skills/ainess/references/micro.md#通过-micro-调用已登记服务)
+从 `@ainess/micro/controllers` 导入 `microControllers`、`loadMicroControllers`、`MicroControllerDirectoryOptions`、`MicroControllersOptions`、`MicroControllerModule` 和 `MicroControllerDefinition`。
+
+通常在 `micro` 插件内配置 `controllers`，并用 Cordis 的 `inject` 格式声明工厂所需的服务。单独装配时可调用 `microControllers(options)` 创建目录插件。目录加载成功后，插件提供 `ctx.microControllers: readonly RpcMethod[]`。每个 Cordis 隔离作用域安装一个提供者，停用时由 Cordis 撤销服务。装配错误通过 `Fiber.await()` 传播。 [Framework 装配示例](#快速开始) · [Registry 与 Micro 完整示例](../../skills/ainess/references/micro.md#通过-micro-调用已登记服务)
+
+在业务插件内直接装配时，由调用方声明工厂需要的服务，并等待 `loadMicroControllers(ctx, options)` 返回 `readonly RpcMethod[]`。三种装配方式共用文件加载规则。
 
 | `MicroControllersOptions` | 用法 |
 | --- | --- |
@@ -128,9 +183,17 @@ for await (const chunk of updates) {
 
 方法名区分大小写，受 RPC 的 UTF-8 长度限制。路径参数和通配段会在加载时被拒绝，业务参数通过请求载荷传入。方法名发生变化属于 RPC 接口变更。 [文件路径语法](../loader/README.md#文件路由)
 
-Loader 在入口启动阶段扫描目录并检查本批名称，名称冲突时报告两个文件。通过检查后才导入模块和执行工厂。路径、导入或定义错误会拒绝本批，模块相关错误包含文件路径。生命周期检查从应用调用 `loadMicroControllers()` 时开始。加载期间如果入口失去必需服务，或入口及其上层 Fiber 开始重启或卸载，加载以 `CANCELLED` 拒绝。已经开始的原生模块导入会结束，其余导入与工厂跳过。工厂应使用传入的 `ctx` 获取资源，由拥有资源的插件负责关闭。扫描目录为空时返回空数组。
+Loader 在装配阶段扫描目录并检查本批名称，名称冲突时报告两个文件。通过检查后才导入模块和执行工厂。路径、导入或定义错误会拒绝本批，模块相关错误包含文件路径。生命周期检查从调用 `loadMicroControllers()` 时开始。加载期间如果调用方失去必需服务，或调用方及其上层 Fiber 开始重启或卸载，加载以 `CANCELLED` 拒绝。已经开始的原生模块导入会结束，其余导入与工厂跳过。工厂应使用传入的 `ctx` 获取资源，由拥有资源的插件负责关闭。扫描目录为空时返回空数组。
 
 应用可以合并多个目录的方法与手写定义，RPC 在绑定端口前校验整批注册。监听成功后，入口可以向 Registry 登记服务地址。入口持有监听器和登记，停机时注销并关闭监听器。`RpcServer.close()` 关闭连接并取消在途调用。目录加载本身只生成方法定义。 [RPC 方法注册与关闭](../rpc/README.md#注册与注销方法)
+
+## 启动业务监听器
+
+在 Framework 的 `entries` 中配置 `micro: use(microListener, { host: '127.0.0.1', port: 3001 })`，登记所需的服务 ID 在 `micro.services` 中声明。直接使用 Cordis 时，可在 `micro` 就绪后调用 `await ctx.plugin(microListener, options).await()`。自行装配 Registry 和目录插件时，可在 `MicroListenerOptions.services` 提供服务 ID。监听器优先读取 `micro.services`，缺少服务 ID 配置时在绑定前报告错误。
+
+`MicroListenerOptions` 要求 `host` 和 `port`。可选的 `onPeer` 与 `keepAliveInitialDelayMs` 沿用 `RpcServerOptions`。登记使用实际绑定地址和端口，可用 `advertiseHost` 指定客户端可访问的主机名或 IP。 [Framework 配置](#快速开始) · [RPC 监听选项](../rpc/README.md)
+
+`Fiber.await()` 等待绑定及 Registry 确认。登记失败时关闭业务监听并传播错误。启动期撤销依赖或卸载入口及其上层 Fiber 会取消尚未完成的绑定。已发出的登记等待控制请求结束，确认的登记在关闭监听前注销。 [Registry 登记示例](../../skills/ainess/references/micro.md#通过-micro-调用已登记服务)
 
 ## 并发、切换和关闭
 

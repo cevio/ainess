@@ -1,6 +1,6 @@
 # @ainess/micro
 
-使用 `createMicroClient({ discovery })` 或 Cordis 插件 `micro`。应用可以在声明 `inject: ['registryClient']` 的装配插件中调用 `micro(ctx, { discovery: ctx.registryClient.discovery })`。业务插件声明 `inject: ['micro']`，从 `ctx.micro` 调用 `request(service, method, data?, options?)` 或 `stream(service, method, data?, options?)`。同服务的首次并发调用共享选址，同地址共享拨号和可用连接。Micro 按需建立业务连接，RPC 用字节窗口调度同一连接上的请求。建连失败时使用 `exclude` 再选一次。Micro 通过 `pick(query, options?)` 的 `options.signal` 传递共享选址取消。停止时由 `micro` 等待业务连接关闭，发现对象由应用托管。 [Micro 手册](https://github.com/cevio/ainess/blob/main/packages/micro/README.md)
+在 Cordis 中用 `micro` 配置 `registry: { host, port }`，它提供 `ctx.micro` 与 `ctx.registryClient`。业务插件声明 `inject: ['micro']`，从 `ctx.micro` 调用 `request(service, method, data?, options?)` 或 `stream(service, method, data?, options?)`。同服务的首次并发调用共享选址，同地址共享拨号和可用连接。Micro 按需建立业务连接，RPC 用字节窗口调度同一连接上的请求。建连失败时使用 `exclude` 再选一次。Micro 通过 `pick(query, options?)` 的 `options.signal` 传递共享选址取消。应用自行管理发现对象时，调用 `createMicroClient({ discovery })` 并在停机时等待 `close()`。 [Micro 手册](https://github.com/cevio/ainess/blob/main/packages/micro/README.md)
 
 Micro 默认按服务和地址记录业务熔断。打开熔断后跳过该实例，另选地址时用 `exclude`。冷却后用单个实际业务调用试探，已发出的调用独立结束。应用可用 `circuitBreaker` 配置阈值，或传 `false` 关闭业务熔断。 [Micro 业务熔断](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#业务熔断)
 
@@ -14,9 +14,13 @@ Micro 默认按服务和地址记录业务熔断。打开熔断后跳过该实�
 
 单响应和流式调用都在接受完整的成功响应帧前检查适用的时限，检查先于响应观察器执行。首响应或读取等待在对应帧被接受时结束。`onFailure` 内触发取消时，调用方仍收到已确定的调用错误。若取消时流处于暂停状态，下次读取会抛出该错误。 [RPC 调用选项](rpc.md)
 
+## 启动业务监听器
+
+在 Framework 的 `plugins` 中用 `micro` 配置 Registry、`controllers` 和 `services`。在 `entries` 中用 `micro: use(microListener, { host: '127.0.0.1', port: 3001 })` 启动监听并登记。登记使用 `micro.services` 的服务 ID 和实际绑定端口，可用 `advertiseHost` 指定可拨号的主机。`onPeer` 和 `keepAliveInitialDelayMs` 沿用 RPC 的选项。设 `registry.listen: true` 可让 `micro` 在同一进程启动 Registry，省略时连接配置中的实例。 [选项和生命周期](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#启动业务监听器)
+
 ## 通过 Micro 调用已登记服务
 
-宿主提供 `@ainess/framework`、`@deepseek-ai/cordis`、`@ainess/registry-server`、`@ainess/registry-client`、`@ainess/rpc` 和 `@ainess/micro`。在应用目录创建 `controllers/echo.rpc.mjs`。
+宿主提供 `@ainess/framework`、`@deepseek-ai/cordis`、`@ainess/registry-server`、`@ainess/rpc` 和 `@ainess/micro`。在应用目录创建 `controllers/echo.rpc.mjs`。
 
 ```js
 import { RpcMode } from '@ainess/rpc'
@@ -30,16 +34,13 @@ const echo = () => ({
 export default echo
 ```
 
-将下例保存为同一应用目录中的 `micro-registry.mjs`，运行 `node micro-registry.mjs`。
+将下例保存为同一应用目录中的 `micro-registry.mjs`，运行 `node micro-registry.mjs`。两份应用配置使用同一个 Registry，业务监听登记系统分配的端口。
 
 ```js
 import assert from 'node:assert/strict'
 import { defineApp, use } from '@ainess/framework'
-import { micro } from '@ainess/micro'
-import { loadMicroControllers } from '@ainess/micro/controllers'
-import { registry } from '@ainess/registry-client'
+import { micro, microListener } from '@ainess/micro'
 import { RegistryServer } from '@ainess/registry-server'
-import { RpcServer } from '@ainess/rpc'
 
 const host = '127.0.0.1'
 const directory = await RegistryServer.listen({ host, port: 0 })
@@ -49,51 +50,22 @@ let consumer
 
 try {
   provider = await defineApp({
-    plugins: { registry: use(registry, { address }) },
-    entries: {
-      orders: use({
-        inject: ['registryClient'],
-        /** @param {import('@deepseek-ai/cordis').Context} ctx */
-        async apply(ctx) {
-          const discovery = ctx.registryClient.discovery
-          const methods = await loadMicroControllers(ctx, {
-            directory: new URL('./controllers/', import.meta.url),
-            prefix: 'orders',
-          })
-          await ctx.effect(async () => {
-            const server = await RpcServer.listen({ host, port: 0, methods })
-            const registration = { ...server.address, services: ['orders'] }
-            try {
-              await discovery.register(registration)
-            } catch (error) {
-              await server.close()
-              throw error
-            }
-            return async () => {
-              try {
-                await discovery.unregister(registration)
-              } finally {
-                await server.close()
-              }
-            }
-          })
+    plugins: {
+      micro: use(micro, {
+        registry: address,
+        services: ['orders'],
+        controllers: {
+          directory: new URL('./controllers/', import.meta.url),
+          prefix: 'orders',
         },
       }),
+    },
+    entries: {
+      orders: use(microListener, { host, port: 0 }),
     },
   }).start()
 
-  const running = await defineApp({
-    plugins: {
-      registry: use(registry, { address }),
-      micro: use({
-        inject: ['registryClient'],
-        /** @param {import('@deepseek-ai/cordis').Context} ctx */
-        apply(ctx) {
-          return micro(ctx, { discovery: ctx.registryClient.discovery })
-        },
-      }),
-    },
-  }).start()
+  const running = await defineApp({ plugins: { micro: use(micro, { registry: address }) } }).start()
   consumer = running
 
   const replies = await Promise.all(['first', 'second'].map(value =>
@@ -118,6 +90,8 @@ try {
 }
 ```
 
-示例输出 `['first', 'second']`，并检查提供方停止后 Registry 查询为空。提供方启动时先加载方法，在业务监听就绪后登记地址。调用方的两个请求共用首次选址和拨号，各自发送 RPC。提供方的入口 Fiber 注销服务并关闭监听器，调用方的业务连接由 `micro` 管理，控制连接由 `registry` 管理。直接使用 `createMicroClient()` 时等待其 `close()` 回收业务连接。需要替换 Registry 时，可注入应用持有的 `MicroDiscovery`，它的 `pick()` 在无符合条件的实例时返回 `null`。 [Registry 登记与恢复](registry-client.md)
+示例输出 `['first', 'second']`，并检查提供方停止后 Registry 查询为空。`microListener` 先绑定再登记，确认后应用才就绪。调用方的两个请求共用首次选址和拨号，各自发送 RPC。停机时 `microListener` 先注销服务，再关闭业务监听。`micro` 先回收所有业务连接，再关闭 Registry 控制连接。 [Registry 登记与恢复](registry-client.md)
 
-`loadMicroControllers(ctx, { directory, prefix?, extensions? })` 默认扫描 `*.rpc.js` 和 `*.rpc.mjs`。文件默认导出接收 `ctx` 的同步工厂，返回单个 `{ mode, handle }`。入口把工厂用到的服务放进 `inject`。文件的静态段和可选前缀连成点分方法名，`(group)` 目录省略，`index` 表示所在目录。方法名和批次冲突先于导入检查。生命周期检查从调用加载器时开始。加载期间如果入口失去必需服务，或入口及其上层 Fiber 开始重启或卸载，加载以 `CANCELLED` 拒绝。运行时通过 `RpcServer.listen({ methods })` 一次注册全部方法。 [Controller 契约](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#按目录装配-rpc-方法) · [通用 Loader](loader.md)
+`micro.controllers` 接受 `{ directory, prefix?, extensions?, inject? }`，等待工厂依赖和方法就绪。`inject` 使用 Cordis 的依赖声明格式。单独装配时可用 `microControllers(options)` 提供 `ctx.microControllers`，供监听入口注入。每个隔离作用域安装一个提供者。程序化装配可以直接等待 `loadMicroControllers(ctx, options)` 返回方法列表。
+
+目录默认扫描 `*.rpc.js` 和 `*.rpc.mjs`。文件默认导出接收 `ctx` 的同步工厂，返回单个 `{ mode, handle }`。文件的静态段和可选前缀连成点分方法名，`(group)` 目录省略，`index` 表示所在目录。`services` 中的 ID 独立用于 Registry 选址。方法名和批次冲突先于导入检查。加载期间如果调用方失去必需服务，或调用方及其上层 Fiber 开始重启或卸载，加载以 `CANCELLED` 拒绝。运行时通过 `RpcServer.listen({ methods })` 一次注册全部方法。 [Controller 契约](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#按目录装配-rpc-方法) · [通用 Loader](loader.md)

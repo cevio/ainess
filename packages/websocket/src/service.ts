@@ -3,8 +3,9 @@ import { Service, type Context, type Disposable } from '@deepseek-ai/cordis'
 import { WebSocketServer } from 'ws'
 import { closePeers, openPeer, type Peer } from './connection.js'
 import { createListener, type Ingress } from './listener.js'
-import { resolveOptions } from './options.js'
+import { resolveOptions, type WebSocketTransportOptions } from './options.js'
 import { assertRoutePath, namedEndpoint, registerRoute, type TransportRoute } from './route.js'
+import { mountRouteDirectory } from './startup.js'
 import type {
   WebSocketAuthorize,
   WebSocketListenerOptions,
@@ -22,7 +23,8 @@ interface Route {
 }
 
 export class Websocket extends Service {
-  private readonly options: Required<WebSocketOptions>
+  private readonly routeDirectory: WebSocketOptions['routes']
+  private readonly options: WebSocketTransportOptions
   private readonly engine: WebSocketServer
   private namedEngine?: WebSocketServer
   private readonly routes = new Map<string, Route>()
@@ -32,6 +34,7 @@ export class Websocket extends Service {
 
   constructor(ctx: Context, options: WebSocketOptions = {}) {
     super(ctx, 'websocket')
+    this.routeDirectory = options.routes
     this.options = resolveOptions(options)
     this.reportError = (error) => ctx.logger.error(error)
     this.engine = new WebSocketServer({
@@ -54,6 +57,10 @@ export class Websocket extends Service {
         }))
       }
     }, 'websocket.connections')
+  }
+
+  async [Service.init](): Promise<void> {
+    if (this.routeDirectory !== undefined) await mountRouteDirectory(this.ctx, this, this.routeDirectory)
   }
 
   route<State>(

@@ -1,0 +1,80 @@
+# @ainess/rsc-host
+
+把独立发布的 React Server Components 构建装到一个现有 Ainess HTTP 服务。宿主通过同一份页面配置分派 Worker 或 Micro 渲染和 Server Functions，输出 SSR 文档并让浏览器水合。
+
+## 公开入口
+
+| 入口 | 用法 |
+| --- | --- |
+| `@ainess/rsc-host` | `await mountRscHost(http, options)` 校验构建并注册页面、公开资源和可选 Server Functions 路由，返回 `{ close() }`。 |
+| `@ainess/rsc-host` | `await mountRscHostRenderer(http, options)` 校验构建并注册公开资源和可选 Server Functions 路由，返回 `{ renderPage(), close() }`。应用的 HTTP Controller 注册页面 URL。 |
+| `@ainess/rsc-host/browser` | `await hydrateRscHostPage({ layout?, resolveLayout?, signal?, onRecoverableError? }?)` 水合当前文档，返回扩展了 `navigate()` 和 `refreshSlot()` 的 React `Root`（类型 `RscHostBrowserRoot`）。 |
+
+宿主环境使用 Node `^22.13.0 || >=24.11.0`。依赖 `@ainess/rsc` 的公开契约，应用提供 `@ainess/http` 和匹配构建的 React、React DOM、`react-server-dom-webpack` `19.3.1`。Worker 和 Micro 是应用可以选择的独立传输。浏览器里的 React 和 React DOM 由应用提供，同页构建共享同一实例。 [React 水合文档](https://react.dev/reference/react-dom/client/hydrateRoot)
+
+## 挂载选项
+
+| 选项 | 契约 |
+| --- | --- |
+| `builds` | 以 `{ directory, renderer, functions? }` 注册不可变产物。宿主从实际清单读取模块、构建、入口和函数 ID。同一个模块可以同时注册多个不同的构建。渲染器实现 `RscRenderer`，函数调用器实现 `RscFunctionInvoker`。 |
+| `assetsPath` | 公开资源的根相对路径，如 `/rsc-assets`。占用其下的 GET 和 HEAD，按版本提供清单中的公开文件。路径使用字母、数字、点、下划线、连字符和 `~`，每段有实际名称。 |
+| `pages` | 每页指定 `path`、浏览器入口 `clientEntry` 和 `resolve(request, signal)`。该回调返回 `{ slots, title?, lang?, nonce? }`。每个 slot 指定 `{ target: { moduleId, buildId, entryId }, input, context }`。宿主按 slot 的位置为每次渲染分配独立的 React ID 前缀。可选 `importMap` 解析浏览器裸模块名，可选 `layout(views)` 渲染有序的 slot。 |
+| `action` | 可选 `{ path, authorize, maxRequestBytes? }`。在这条 POST 路由上，宿主先调用 `authorize(request, target)`，再读取参数并分派到匹配的模块、构建和函数。回调返回服务端上下文，也可抛出 HTTP 错误。请求参数默认至多 64 KiB。 |
+| `maxInlineFlightBytes` | 页面允许内联的原始 Flight 字节总数，默认 1 MiB，需为正安全整数。超限会停止当前页面流并取消渲染。 |
+| `maxDeferredScriptBytes` | 每个页面内组件脚本的原始 HTML 总字节预算，默认 4 MiB，需为正安全整数。超限会取消页面渲染。 |
+| `signal` | 启动信号。取消会阻止发布路由或回滚本次注册。 |
+
+页面的浏览器入口可用根相对路径或 HTTP URL。页面回调可读取应用自己的身份和输入，`context` 随该次服务端调用传递。宿主从选中的构建生成资源位置，按清单的 `styles` 顺序加载样式表。省略 `styles` 或写 `[]` 表示该构建无需挂载样式。其他公开文件可通过资源 URL 获取。选中的入口未注册时返回 404，重复构建或冲突路由在挂载阶段报错。路由冲突会清理本次已注册的路由。
+
+## 从 HTTP Controller 渲染
+
+`mountRscHostRenderer(http, options)` 使用 `RscHostRendererOptions`，即挂载选项中除 `pages` 外的配置。Controller 在本次请求中完成鉴权、参数校验和业务查询，然后调用 `host.renderPage(request, content, page)`。它使用与 `mountRscHost()` 相同的 HTML 和 Flight 协商、构建解析及流式输出。返回的 `Promise<void>` 在 HTTP 响应设置后完成，读取响应的过程继续由 HTTP 和宿主的流管理。
+
+`content` 是 `RscHostPageContent`，包含 `slots` 和可选的 `title`、`lang`、`nonce`。 `page` 是 `RscHostPageOptions`，包含 `path`、`clientEntry` 以及可选的 `importMap`、`layout`。例如参数化 Controller 可使用 `path: '/articles/:id'` 作为该页面的标识，实际参数从 `request.params` 读取。构建目标只接受宿主实际挂载的模块、构建和入口。请求断开会取消渲染。
+
+在 Cordis 的清理函数中等待 `host.close()`。它释放宿主注册的资源和 Server Functions 路由，并取消在途渲染。HTTP Controller 的 URL 及应用注入的渲染器由对应装配管理。 [真实 Controller 示例](test/host.test.js)
+
+## 输出与生命周期
+
+浏览器按页面文档基址解析宿主提供的构建资源路径。应用可以从另一个来源的 CDN 加载水合入口，构建索引仍从页面配置的资源路径加载。
+
+宿主先输出文档头和 SSR 正文，再在 `</body>` 前依次发送 import map、按原顺序排列的组件脚本、内联 Flight 数据和水合入口。组件脚本在正文留下 HTML 注释占位。水合前，浏览器将同一个已解析的脚本节点放回其组件位置，保留浏览器的执行状态。组件脚本执行时可以读取完整正文。依赖原父元素或解析位置的行为（例如 `document.write()`）应在客户端组件内通过 ref 初始化。嵌入模板或 SVG 等无法安全移动的脚本会令该页面渲染失败。宿主先发送文档头，各 slot 独立打开、解码，并使用独立的 Suspense 边界。React 的 `onShellReady` 发送已就绪的布局，后续区块的 HTML 在就绪时继续到达。浏览器先显示初始布局；React 发送的隐藏分段在页尾的 reveal 脚本执行后替换各自的占位。Flight 捕获受页面级字节预算约束，同一份 Flight 用于 SSR 和水合。Server Functions 的响应沿原有 Flight 流发送。 [React SSR 文档](https://react.dev/reference/react-dom/server/renderToPipeableStream)
+
+SSR 页面默认采用 `Cache-Control: no-store`，可由现有 HTTP 中间件预设。宿主为它生成的脚本添加 `nonce`。浏览器入口使用与服务端相同的 `layout(views)`，默认按 slot 顺序插入有 key 的 Suspense 边界。宿主和远程渲染器使用相同的开发或生产 Flight 模式。浏览器入口的 `signal` 可取消等待水合、页面更新和 Server Functions 调用。应用按自己的生命周期调用 `root.unmount()`。
+
+每份构建挂载时扫描和校验一次。宿主按实际请求加载构建的 SSR 客户端模块。宿主关闭时撤销路由并通知正在执行的页面和函数停止，连接和 Worker 由创建它们的 Fiber 管理。重新部署可以为新产物分配新构建 ID，同时显式注册仍有客户端引用的旧构建。
+
+水合入口先按文档基址检查初始 import map，通过后才解码 Flight、加载客户端构建、恢复脚本位置并挂载 React 根。校验失败时可以修正映射，再调用 `hydrateRscHostPage()`。客户端导航会在加载目标页面的构建前追加所需的映射。目标页面的 URL、相对模块键和 scope 按目标页面地址解析，裸模块名保持原名。相同 scope 内重复声明同一绑定会复用已有映射，改绑已有键会拒绝导航。新脚本沿用首份文档的 CSP nonce。应用应给独立构建使用各自的资源 scope，并把共享 React 指向同一份实例。浏览器已经解析的模块会沿用原结果，部署时须先登记新映射再首次加载对应模块。 [HTML 标准中的 import map 合并](https://html.spec.whatwg.org/multipage/webappapis.html#merge-existing-and-new-import-maps)
+
+## 切换页面与刷新区块
+
+| 浏览器调用 | 请求与页面行为 |
+| --- | --- |
+| `await root.navigate(url, { signal? }?)` | 一次同源 GET 请求目标页面。响应标明每段 Flight 属于哪个 slot，各区块独立解码。区块就绪时提交给 React，同时更新页面标题、语言和所属样式。 |
+| `await root.refreshSlot(index, url?, { signal? }?)` | 一次同源 GET，只渲染并更新指定位置的区块。索引从 0 开始，URL 默认取当前 RSC 页。显式 URL 可携带筛选参数，必须匹配同一页面配置和相同的区块数量。其他区块保留其视图与输入状态。 |
+
+应用路由器决定哪些链接调用这些方法，负责 `pushState`、后退与前进。两种调用都在当前文档上运行。首次加载的浏览器入口管理这份文档。不同页面有不同布局时，传入 `resolveLayout({ path, url, clientEntry })`，按服务端登记的路由和浏览器入口选择对应布局。省略时各页共用 `layout`。首次进入某页和站内切换到它应选出相同的布局。
+
+宿主在同一个页面 GET 路由上区分 HTML 和导航响应。导航的 `Accept` 与响应类型都是 `application/vnd.ainess.rsc-navigation.v1`。局部刷新额外携带 `X-Ainess-Rsc-Slot`。服务端每次调用应用的 `resolve(request, signal)` 获取当前身份下允许的区块、输入和上下文，只启动本次请求选中的渲染。导航响应使用 `Cache-Control: no-store`，用二进制帧交错发送各区块的原始 Flight，每个数据帧最多 64 KiB。首帧元数据最多 1 MiB。首访的内联 Flight 预算只用于 HTML。
+
+从 A 页切换到 B 页时，`refreshSlot()` 作用于当前展示的页面。
+
+- B 尚未展示时，刷新 A 的区块会取消这次导航，页面继续显示 A。
+- B 的第一个区块就绪并交给 React 后，可以立即刷新 B 的任一区块。其他区块继续接收整页数据。成功刷新的区块保留局部结果，即使该区块的整页数据随后才到达。
+- 局部刷新失败时，只恢复这个区块先前刷新成功的结果。如果这个区块还没有成功刷新过，就显示整页导航为它提供的最新视图。不同区块可以同时刷新，同一区块的后一次刷新取代前一次。
+- 如果 B 的导航在完成前失败、取消或被下一次导航取代，宿主撤回 B 已展示的内容，并取消 B 上仍在进行的局部刷新。
+
+导航和局部刷新各有自己的 Promise。各自的响应接收完整、对应的根视图已交给 React，即可完成，各自的传输失败或取消会拒绝相应的 Promise。React 自行调度 DOM 提交和区块内部的 Suspense。已卸载的组件重新挂载时遵循 React 的状态规则。
+
+服务端每个区块最多同时读取一块上游数据，就绪的区块轮流发送。浏览器持续读取各路 Flight。如果客户端暂停读取，有限的缓冲区填满后，同一 HTTP 响应会跟随接收端的速度减速。连接断开或操作取消会释放本次渲染。
+
+目标页面可补充新的 import map 条目或作用域。共享依赖在当前文档里的同一映射须保持兼容。浏览器会保留已注册的映射，新映射须在首次加载相应模块前生效。宿主按区块顺序排列自己的样式表，多个区块共享的 URL 只保留一次。站内切换后的 CSS 层叠顺序与直接打开目标页一致。需要每次区块挂载都执行的初始化逻辑放在客户端组件的 effect 中。 [浏览器入口与路由调用示例](https://github.com/cevio/ainess/blob/main/skills/ainess/references/rsc-host.md#接入浏览器路由)
+
+## 使用示例
+
+先用 [`@ainess/rsc-build`](https://github.com/cevio/ainess/blob/main/packages/rsc-build/README.md) 构建应用模块，再将 `mountRscHost()` 放进依赖 `http` 的 Cordis 插件。浏览器入口和共享 React 模块由应用的静态资源服务提供。 [安装、启动和清理示例](https://github.com/cevio/ainess/blob/main/skills/ainess/references/rsc-host.md) · [完整浏览器装配](https://github.com/cevio/ainess/blob/main/packages/rsc-host/test/browser.integration.js)
+
+## 验证
+
+- 构建工作区后运行 `node --test 'packages/rsc-host/test/*.test.js'`。
+- 运行 `pnpm --filter @ainess/rsc-host test:integration` 测试真实 Chromium。可通过 `AINESS_TEST_CHROMIUM_EXECUTABLE` 指定浏览器路径，使用 `NODE_ENV=production` 验证生产 Flight 模式。

@@ -4,8 +4,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { createMicroClient } from '@ainess/micro'
-import { loadMicroControllers } from '@ainess/micro/controllers'
+import { createMicroClient, micro } from '@ainess/micro'
+import { loadMicroControllers, microControllers } from '@ainess/micro/controllers'
 import { registry, RegistryClient } from '@ainess/registry-client'
 import { RegistryServer } from '@ainess/registry-server'
 import { RpcMode, RpcServer } from '@ainess/rpc'
@@ -27,6 +27,86 @@ async function fixture(t, files) {
   }
   return directory
 }
+
+test('inline Micro controllers wait for their declared services and the Micro client', async (t) => {
+  const directory = await fixture(t, {
+    'echo.rpc.mjs': `export default ctx => {
+      if (ctx.greeting !== 'ready' || !ctx.micro) throw new Error('Missing injected controller dependency')
+      return { mode: 0, handle: ({ data }) => data }
+    }`,
+  })
+  t.mock.method(RegistryClient, 'connect', async () => ({
+    discovery: { async pick() { return null } },
+    async close() {},
+  }))
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const fiber = app.plugin(micro, {
+    registry: { host, port: 9900 },
+    services: ['discovery-name'],
+    controllers: { directory, prefix: 'method-prefix', inject: ['micro', 'greeting'] },
+  })
+  let ready = false
+  const starting = fiber.await().then(() => { ready = true })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(ready, false)
+  assert.equal(app.get('microControllers'), undefined)
+
+  app.provide('greeting', 'ready')
+  await starting
+  assert.deepEqual(app.microControllers.map(({ name }) => name), ['method-prefix.echo'])
+  await fiber.dispose()
+  assert.equal(app.get('microControllers'), undefined)
+})
+
+test('updates Micro while its inline directory is waiting for a service', { timeout: 5_000 }, async (t) => {
+  const directory = await fixture(t, { 'echo.rpc.mjs': 'throw new Error("Unexpected import")' })
+  const close = t.mock.fn(async () => {})
+  t.mock.method(RegistryClient, 'connect', async () => ({
+    discovery: { async pick() { return null } },
+    close,
+  }))
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const registry = { host, port: 9900 }
+  const fiber = app.plugin(micro, { registry, controllers: { directory, inject: ['greeting'] } })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(app.get('microControllers'), undefined)
+
+  await fiber.update({ registry }, true)
+  assert.ok(app.get('micro'))
+  assert.equal(close.mock.callCount(), 1)
+})
+
+test('publishes methods after controller dependencies are available and removes them on disposal', async (t) => {
+  const directory = await fixture(t, {
+    'echo.rpc.mjs': `export default ctx => {
+      if (ctx.greeting !== 'through Cordis') throw new Error('Missing injected greeting')
+      return { mode: 0, handle: ({ data }) => data }
+    }`,
+  })
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  let consumed = false
+  const consumer = app.plugin({
+    inject: ['microControllers'],
+    apply(ctx) {
+      assert.deepEqual(ctx.microControllers.map(({ name }) => name), ['demo.echo'])
+      consumed = true
+    },
+  })
+  const controllers = app.plugin(microControllers({ directory, prefix: 'demo', inject: ['greeting'] }))
+
+  assert.equal(app.get('microControllers'), undefined)
+  assert.equal(consumed, false)
+  app.provide('greeting', 'through Cordis')
+  await controllers.await()
+  await consumer.await()
+  assert.equal(consumed, true)
+
+  await controllers.dispose()
+  assert.equal(app.get('microControllers'), undefined)
+})
 
 test('loads Micro factories, serves all RPC modes over TCP, and unregisters and closes on disposal', {
   timeout: 5_000,

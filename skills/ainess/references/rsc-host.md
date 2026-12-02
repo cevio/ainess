@@ -1,0 +1,76 @@
+# @ainess/rsc-host
+
+需要在同一个 Ainess HTTP 应用里挂载独立构建、页面和 Server Functions 时，使用 `mountRscHost()`。它和 HTTP 监听器共用现有服务，通过应用提供的渲染器选择 Worker 或 Micro。 [包手册](https://github.com/cevio/ainess/blob/main/packages/rsc-host/README.md) · [构建模块](rsc-build.md)
+
+已由 HTTP Controller 注册页面 URL 时，使用 `mountRscHostRenderer()` 准备构建及资源，再从 Controller 调用 `await host.renderPage(request, content, { path, clientEntry, importMap, layout })`。应用卸载时等待 `host.close()`。使用 Controller TSX 时，网站插件会完成这组装配。 [Controller TSX 网站](rsc-client.md)
+
+## 装配应用插件
+
+先构建独立 RSC 产物。Worker 入口沿用 [运行时示例](rsc.md#用-http-和-worker-提供-flight)。宿主插件接收已经准备好的构建注册项、公开来源、编译后的浏览器入口和 import map。应用提供身份与授权规则。下面的示例仅允许来自指定来源的调用，并明确选择展示的构建和入口。
+
+```js
+import { mountRscHost } from '@ainess/rsc-host'
+
+/**
+ * @param {{
+ *   builds: readonly import('@ainess/rsc-host').RscHostBuild[],
+ *   slots: import('@ainess/rsc-host').RscHostPageContent['slots'],
+ *   origin: string,
+ *   clientEntry: string,
+ *   importMap?: import('@ainess/rsc-host').RscHostPage['importMap'],
+ * }} settings
+ */
+export function pages({ builds, slots, origin, clientEntry, importMap }) {
+  return {
+    inject: ['http'],
+    /** @param {import('@deepseek-ai/cordis').Context} ctx */
+    async apply(ctx) {
+      await ctx.effect(async () => {
+        const host = await mountRscHost(ctx.http, {
+          builds,
+          assetsPath: '/rsc-assets',
+          pages: [{ path: '/', clientEntry, importMap, resolve: () => ({ title: 'Catalog', slots }) }],
+          action: {
+            path: '/rsc-actions',
+            authorize(request) {
+              if (request.get('origin') !== origin) request.throw(403)
+              return null
+            },
+          },
+        })
+        return () => host.close()
+      })
+    },
+  }
+}
+```
+
+在应用入口按顺序启动 `http`、渲染器和页面插件，然后启动 `httpListener`。传给 `builds` 的每项包含 `{ directory, renderer, functions? }`。Worker 可提供 `renderer` 和 `worker.functions`。Micro 用 `createMicroRscRenderer()` 和 `createMicroRscFunctionInvoker()` 创建对应接口。`slots` 中的每项提供 `{ target: { moduleId, buildId, entryId }, input, context }`。应用卸载时关闭监听和宿主路由，再释放自己创建的 Worker 和 Micro 连接。 [框架生命周期](framework.md) · [运行时接入](rsc.md)
+
+## 接入浏览器路由
+
+将下面的应用入口构建成浏览器 ESM，并通过 `clientEntry` 配置其 URL。让入口和独立构建共享同一份 React。若浏览器入口部署在独立 CDN，构建索引的根相对 URL 仍以页面所在的站点为准。宿主在解码 Flight 和请求客户端模块前检查初始 import map，修正无效绑定后可在同一页面重新水合。应用路由器可以在链接点击时调用 `openPage`，在浏览器前进、后退时用 `root.navigate(location.href)` 恢复相应页面。组件可以调用 `root.refreshSlot(0)` 更新第一个区块。
+
+```js
+import { hydrateRscHostPage } from '@ainess/rsc-host/browser'
+
+export const root = await hydrateRscHostPage()
+
+/** @param {URL} url */
+export async function openPage(url) {
+  await root.navigate(url)
+  history.pushState(null, '', url)
+}
+```
+
+首访时各区块独立渲染，宿主先发 SSR 布局与陆续就绪的 HTML。页尾依次附上 import map、组件及 React reveal 脚本、内联 Flight 与水合入口。组件脚本按原顺序排列，`maxDeferredScriptBytes` 默认 4 MiB。首访默认允许总共 1 MiB 的原始内联 Flight，可用 `maxInlineFlightBytes` 调整。
+
+之后切换页面只发一次同源导航请求，在一个响应里流式传输各区块。刷新单个区块时只启动选中的渲染。每次请求都会重新执行服务端 `resolve`。多种布局可通过 `resolveLayout({ path, url, clientEntry })` 选择，首访与切换使用相同布局。
+
+从 A 切到 B 时，如果仍显示 A，调用 `root.refreshSlot(0)` 会取消去 B 的导航并刷新 A。B 的首个区块一旦展示，同一个调用就会立即刷新 B 的第一个区块。即使 B 的其他区块还在加载，刷新也可以完成。局部结果会保留在 B 上，随后到达的整页数据仍可更新其他区块。
+
+宿主按目标页的区块顺序读取各清单的 `styles`，同一 URL 只挂载一份样式表。省略 `styles` 或写 `[]` 表示该构建无需挂载样式，其他公开资源仍可按 URL 获取。两个区块对同一元素提供相同优先级的全局规则时，直接打开和站内切换会得到相同的样式。
+
+局部刷新失败时，只回退当前区块，优先显示它先前成功刷出的结果，其次显示该区块最新的整页视图。如果 B 的整页请求在完成前失败、取消或被取代，宿主撤回 B 的视图，并取消 B 上仍在进行的刷新。导航与刷新分别等待自己的请求完成。路由器可以给每次调用传入 `signal`，应用退出时调用 `root.unmount()`。 [双构建和两种传输的真实浏览器示例](https://github.com/cevio/ainess/blob/main/packages/rsc-host/test/browser.integration.js)
+
+组件内的交互初始化可用 effect，表单调用按引用所属构建分派。

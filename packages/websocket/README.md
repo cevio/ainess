@@ -69,11 +69,11 @@ const listener = app.plugin(httpListener, { host: '127.0.0.1', port: 0 })
 
 | 导入入口 | 接口 | 用法 |
 | --- | --- | --- |
-| `@ainess/websocket` | `websocket`、`WebSocketOptions`、`WebSocketService` | 安装 `websocket` 服务。消费插件声明 `inject: ['websocket']`。 |
+| `@ainess/websocket` | `websocket`、`WebSocketOptions`、`WebSocketService` | 安装 `websocket` 服务，可通过 `routes` 装配目录。消费插件声明 `inject: ['websocket']`。 |
 | `@ainess/websocket` | `websocketListener`、`WebSocketListenerOptions` | 使用 `{ host?, port, shutdownTimeoutMs? }` 挂载独立入口。`port: 0` 使用空闲端口，省略 `host` 时由 Node 选择绑定地址。`shutdownTimeoutMs` 默认 `30_000` 毫秒，接受 `0` 到 `2_147_483_647`。同一服务可装配一个独立监听器。 |
 | `@ainess/websocket` | `defineWebSocketEndpoint()`、`defineWebSocketMethod()` | 定义同一端点的命名方法、事件和中间件。通过 `WebSocketMethodMode` 声明数据流方向。 |
 | `@ainess/websocket/http` | `websocketHttp` | 安装共享端口适配器。Fiber 自动注入 `http` 和 `websocket`，在卸载时撤销 Upgrade 注册并清理该入口的连接。 |
-| `@ainess/websocket/loader` | `websocketRoutes()`、`loadWebSocketRoutes()` | 扫描 `.ws` 模块并按文件路径注册端点。 |
+| `@ainess/websocket/loader` | `websocketRoutes()`、`loadWebSocketRoutes()`、`WebSocketRouteDirectoryOptions`、`WebSocketRoutesOptions`、`WebSocketRouteModule` | 扫描 `.ws` 模块并按文件路径注册端点。 |
 
 `ctx.websocket.address()` 返回独立监听器的 `AddressInfo`，未绑定或已关闭时返回 `null`。共享端口由 `ctx.http.address()` 提供。`Fiber.await()` 等待端口绑定，绑定失败向调用方传出原始错误并清理该监听器。
 
@@ -110,7 +110,35 @@ const listener = app.plugin(httpListener, { host: '127.0.0.1', port: 0 })
 
 ## 按目录装配
 
-`@ainess/websocket/loader` 提供两个入口。`websocketRoutes({ directory, prefix?, extensions?, inject? })` 创建 Cordis 插件，自动注入 `websocket` 和 `inject` 指定的服务。`inject` 的每项须为非空服务名，重复名称会合并。已有消费插件可直接 `await loadWebSocketRoutes(ctx, { directory, prefix?, extensions? })`，并在自己的 `inject` 声明所需服务。Loader 在传入的 Context 中解析服务、监听服务撤销并注册路由，支持使用 Cordis 隔离作用域。
+把 `WebSocketRouteDirectoryOptions` 传给 `websocket` 的 `routes` 选项。`routes.inject` 声明工厂所需服务。插件等待这些服务和路由注册完成后才公开 `ctx.websocket`，装配错误通过 `Fiber.await()` 传播。直接使用 Cordis 时，把同一组选项传给 `ctx.plugin(websocket, options)`。启动期间调用 `Fiber.update()` 触发重启时，旧目录结束等待并按新配置启动。
+
+使用 `@ainess/framework` 时，将以下端点保存为 `ws/echo.ws.mjs`。
+
+```js
+/** @type {import('@ainess/websocket/loader').WebSocketRouteModule} */
+const echo = () => ({ onMessage: (connection, message) => connection.send(message) })
+export default echo
+```
+
+将下面的配置保存为 `ainess.config.mjs`。启动后可连接 `ws://127.0.0.1:3002/ws/echo`，发送消息并收到回显。停机时框架先排空入口，再卸载路由和服务。
+
+```js
+import { defineApp, use } from '@ainess/framework'
+import { websocket, websocketListener } from '@ainess/websocket'
+
+export default defineApp({
+  plugins: {
+    websocket: use(websocket, {
+      routes: { directory: new URL('./ws/', import.meta.url), prefix: '/ws' },
+    }),
+  },
+  entries: {
+    websocket: use(websocketListener, { host: '127.0.0.1', port: 3002 }),
+  },
+})
+```
+
+对已安装的 WebSocket 服务，可以从 `@ainess/websocket/loader` 导入 `websocketRoutes({ directory, prefix?, extensions?, inject? })` 并独立挂载。插件自动注入 `websocket` 和 `inject` 指定的服务。`inject` 的每项须为非空服务名，重复名称会合并。已有消费插件可直接 `await loadWebSocketRoutes(ctx, { directory, prefix?, extensions? })`，并在自己的 `inject` 声明所需服务。Loader 在传入的 Context 中解析服务、监听服务撤销并注册路由，支持 Cordis 隔离作用域。
 
 `directory` 为路径或文件 URL，默认扩展名是 `.js` 和 `.mjs`，文件后缀固定为 `.ws`。TypeScript 源码通常编译到对应的 `.ws.js`，原生环境可用 `extensions` 替换扩展名列表。模块默认导出同步 `WebSocketRouteModule<State>`，接收注册方 `ctx` 并返回一个路由。工厂返回 Promise 或其他带有可调用 `then` 的值时，Loader 报告启动错误。
 
