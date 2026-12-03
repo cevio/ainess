@@ -1,6 +1,6 @@
 # @ainess/micro
 
-`microListener` 和程序化 `listenMicro(options)` 支持省略 `host` 与 `port`。端口在绑定时由系统分配，主机优先使用 Registry 连接的非环回本端 IPv4。Registry 在本机环回或通过 IPv6 访问时，通过 `internal-ip` 和本机网卡补充选址。 [监听与登记](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#启动业务监听器) · [远端配置示例](config-center-client.md#运行-micro-和配置中心)
+`microListener` 和程序化 `listenMicro(options)` 依次使用显式 `host`、非空的 `MICRO_HOST`、自动选择的本机 IPv4。自动选址优先使用 Registry 连接的非环回本端 IPv4。Registry 在本机环回或通过 IPv6 访问时，通过 `internal-ip` 和本机网卡补充选址。省略 `port` 或传入 `0` 时由系统分配端口。 [监听与登记](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#启动业务监听器) · [远端配置示例](config-center-client.md#运行-micro-和配置中心)
 
 在 Cordis 中用 `micro` 配置 `registry: { host, port }`，它提供 `ctx.micro` 与 `ctx.registryClient`。业务插件声明 `inject: ['micro']`，从 `ctx.micro` 调用 `request(service, method, data?, options?)` 或 `stream(service, method, data?, options?)`。同服务的首次并发调用共享选址，同地址共享拨号和可用连接。Micro 按需建立业务连接，RPC 用字节窗口调度同一连接上的请求。建连失败时使用 `exclude` 再选一次。Micro 通过 `pick(query, options?)` 的 `options.signal` 传递共享选址取消。应用自行管理发现对象时，调用 `createMicroClient({ discovery })` 并在停机时等待 `close()`。 [Micro 手册](https://github.com/cevio/ainess/blob/main/packages/micro/README.md)
 
@@ -18,7 +18,7 @@ Micro 默认按服务和地址记录业务熔断。打开熔断后跳过该实�
 
 ## 启动业务监听器
 
-在 Framework 的 `plugins` 中用 `micro` 配置 Registry、`controllers` 和 `services`。在 `entries` 中用 `micro: use(microListener, { host: '127.0.0.1', port: 3001 })` 启动监听并登记。登记使用 `micro.services` 的服务 ID 和实际绑定端口，可用 `advertiseHost` 指定可拨号的主机。`onPeer` 和 `keepAliveInitialDelayMs` 沿用 RPC 的选项。设 `registry.listen: true` 可让 `micro` 在同一进程启动 Registry，省略时连接配置中的实例。 [选项和生命周期](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#启动业务监听器)
+在 Framework 的 `plugins` 中用 `micro` 配置 Registry、`controllers` 和 `services`。在 `entries` 中用 `micro: use(microListener, { host: '127.0.0.1', port: 3001 })` 启动监听并登记。通配监听在绑定前选定用于登记的本机 IPv4。登记使用 `micro.services` 的服务 ID、绑定前确定的主机和实际绑定端口。`onPeer` 和 `keepAliveInitialDelayMs` 沿用 RPC 的选项。设 `registry.listen: true` 可让 `micro` 在同一进程启动 Registry，省略时连接配置中的实例。 [选项和生命周期](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#启动业务监听器)
 
 ## 通过 Micro 调用已登记服务
 

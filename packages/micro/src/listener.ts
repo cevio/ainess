@@ -1,4 +1,4 @@
-import { BlockList, isIPv4 } from 'node:net'
+import { BlockList, isIPv4, isIPv6 } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import type { RegistrationRequest, RegistryClient } from '@ainess/registry-client'
 import { RpcError, RpcServer, type RpcAddress, type RpcServerOptions } from '@ainess/rpc'
@@ -8,12 +8,13 @@ import { watchStartupInterruption } from './startup.js'
 
 const benchmarking = new BlockList()
 benchmarking.addSubnet('198.18.0.0', 15)
+const ipv6Wildcard = new BlockList()
+ipv6Wildcard.addAddress('::', 'ipv6')
 
 export interface MicroServerOptions extends Omit<RpcServerOptions, 'host' | 'port'> {
   host?: string
   port?: number
   services: RegistrationRequest['services']
-  advertiseHost?: string
   registry: Pick<RegistryClient, 'discovery' | 'localAddress'>
 }
 
@@ -49,11 +50,14 @@ function checkStartup(signal?: AbortSignal): void {
 }
 
 export async function listenMicro(
-  { host, port = 0, services, advertiseHost, registry, signal, ...options }: MicroServerOptions,
+  { host, port = 0, services, registry, signal, ...options }: MicroServerOptions,
 ): Promise<MicroServer> {
   checkStartup(signal)
   const { discovery, localAddress } = registry
-  const bindHost = host ?? await localIPv4(localAddress)
+  const bindHost = host ?? (process.env.MICRO_HOST?.trim() || await localIPv4(localAddress))
+  const wildcard = bindHost === '' || bindHost === '0.0.0.0'
+    || (isIPv6(bindHost) && ipv6Wildcard.check(bindHost, 'ipv6'))
+  const registrationHost = wildcard ? await localIPv4(localAddress) : bindHost
   checkStartup(signal)
   const server = await RpcServer.listen({ ...options, host: bindHost, port, signal })
   let registration: RegistrationRequest | undefined
@@ -70,8 +74,7 @@ export async function listenMicro(
   try {
     checkStartup(signal)
     const address = server.address
-    const wildcard = address.host === '0.0.0.0' || address.host === '::'
-    const endpoint = { host: advertiseHost ?? (wildcard ? await localIPv4(localAddress) : address.host), port: address.port }
+    const endpoint = { host: registrationHost, port: address.port }
     checkStartup(signal)
     const { registered } = await discovery.register({ ...endpoint, services })
     registration = { ...endpoint, services: registered }

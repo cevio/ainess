@@ -109,7 +109,7 @@ const configCenterCommand = program.command('config-center')
   })
   .option('--registry-host <host>', 'Registry address', parseHost, '127.0.0.1')
   .option('--port <port>', 'TCP listen port (defaults to an available port)', parsePort)
-  .option('--host <host>', 'TCP listen address (defaults to a local IPv4 address)', parseHost)
+  .option('--host <host>', 'TCP listen address (defaults to MICRO_HOST or a local IPv4 address)', parseHost)
 requireOptionValue(configCenterCommand, new Option('--directory <path>', 'YAML config directory (defaults to ~/.registry/configs)'))
   .action(startConfigCenter)
 

@@ -46,7 +46,7 @@ Registry 就绪后运行以下命令。`--registry-host` 默认 `127.0.0.1`，`-
 pnpm exec ainess config-center --registry-port 9900 --directory ./configs
 ```
 
-省略服务的 `--host` 或 `--port` 时使用 Micro 的本机 IPv4 和系统分配端口。命令在登记成功后打印实际监听地址，收到 `SIGINT` 或 `SIGTERM` 时等待服务注销并关闭。 [Server 接口与目录规则](../config-center-server/README.md)
+配置中心的监听主机依次取 `--host`、`MICRO_HOST`、Micro 自动选择的本机 IPv4。省略 `--port` 或传入 `0` 时由系统分配端口。命令在登记成功后打印实际监听地址，收到 `SIGINT` 或 `SIGTERM` 时等待服务注销并关闭。 [Server 接口与目录规则](../config-center-server/README.md)
 
 ## 等待、失败与退出
 

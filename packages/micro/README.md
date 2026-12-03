@@ -191,9 +191,13 @@ Loader 在装配阶段扫描目录并检查本批名称，名称冲突时报告�
 
 在 Framework 的 `entries` 中配置 `micro: use(microListener, { host: '127.0.0.1', port: 3001 })`，登记所需的服务 ID 在 `micro.services` 中声明。直接使用 Cordis 时，可在 `micro` 就绪后调用 `await ctx.plugin(microListener, options).await()`。自行装配 Registry 和目录插件时，可在 `MicroListenerOptions.services` 提供服务 ID。监听器优先读取 `micro.services`，缺少服务 ID 配置时在绑定前报告错误。
 
-`MicroListenerOptions.host` 与 `port` 均可省略。省略端口或显式传入 `0` 时，系统在绑定时分配空闲端口，登记使用实际绑定端口。省略主机时优先使用 Registry 控制连接采用的非环回本端 IPv4。当 Registry 通过环回或 IPv6 访问时，用 `internal-ip` 辅助选址，并在回退时过滤 `198.18.0.0/15`。只有环回接口时使用 `127.0.0.1`。存在多网卡歧义时显式指定 `host`。 [系统分配端口](https://nodejs.org/api/net.html#serverlistenport-host-backlog-callback) · [internal-ip](https://github.com/sindresorhus/internal-ip)
+监听主机依次取显式 `host`、去除首尾空白后非空的 `MICRO_HOST` 环境变量、自动选择的本机 IPv4。自动选址优先使用 Registry 控制连接采用的非环回本端 IPv4。当 Registry 通过环回或 IPv6 访问时，用 `internal-ip` 辅助选址，并在回退时过滤 `198.18.0.0/15`。只有环回接口时使用 `127.0.0.1`。存在多网卡歧义时可指定 `host` 或 `MICRO_HOST`。 [internal-ip](https://github.com/sindresorhus/internal-ip)
 
-`onPeer` 与 `keepAliveInitialDelayMs` 沿用 `RpcServerOptions`。通配监听地址使用选出的具体本机地址登记。现有 `advertiseHost` 可在网络部署有独立可达主机名时指定登记主机。 [RPC 监听选项](../rpc/README.md)
+省略 `port` 或显式传入 `0` 时，系统在绑定时分配空闲端口。配置 `0.0.0.0` 或 `::` 时，在绑定前选定用于登记的本机 IPv4。Registry 使用绑定前确定的主机和实际绑定端口，配置的主机名按原名称登记。 [系统分配端口](https://nodejs.org/api/net.html#serverlistenport-host-backlog-callback)
+
+`onPeer` 与 `keepAliveInitialDelayMs` 沿用 `RpcServerOptions`。 [RPC 监听选项](../rpc/README.md)
+
+Micro 1.3 移除了 `advertiseHost`。从 1.2 升级时，通过 `host` 或 `MICRO_HOST` 配置服务监听与登记地址。
 
 程序化服务可直接调用 `listenMicro(options)`。`MicroServerOptions` 在监听选项之外接受 `registry: RegistryClient`（需要其 `discovery` 和 `localAddress`）、`services`、`methods?` 和用于启动取消的 `signal?`。返回的 `MicroServer` 提供实际 `address` 和幂等 `close()`。关闭时先注销，再关闭 RPC，调用方最后关闭 Registry 控制连接。 [配置中心程序化装配](../config-center-server/README.md#启动)
 

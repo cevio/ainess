@@ -33,6 +33,15 @@ async function provideRegistry(t, app, overrides = {}, localAddress) {
   await app.plugin(registry, { address: { host: '127.0.0.1', port: 9900 } }).await()
 }
 
+const originalMicroHost = process.env.MICRO_HOST
+test.beforeEach(() => {
+  delete process.env.MICRO_HOST
+})
+test.after(() => {
+  if (originalMicroHost === undefined) delete process.env.MICRO_HOST
+  else process.env.MICRO_HOST = originalMicroHost
+})
+
 test('waits for the registry confirmation and unregisters before closing the listener', async (t) => {
   const app = new Context()
   const events = new EventEmitter()
@@ -100,9 +109,10 @@ test('reports a bind error through Fiber.await()', async (t) => {
   await assert.rejects(app.plugin(microListener, listenerOptions).await(), (reason) => reason === error)
 })
 
-test('uses a local IPv4 and registers the actual assigned port with no listener address', async (t) => {
+test('uses a local IPv4 and registers the assigned port when MICRO_HOST is blank', async (t) => {
   const app = new Context()
   t.after(() => app.fiber.dispose())
+  process.env.MICRO_HOST = '  '
   const register = t.mock.fn(async (/** @type {import('@ainess/registry-client').RegistrationRequest} */ request) => {
     assert.ok(isIPv4(request.host))
     assert.equal(request.port, 30071)
@@ -120,6 +130,73 @@ test('uses a local IPv4 and registers the actual assigned port with no listener 
   assert.deepEqual(register.mock.calls[0].arguments, [{
     host: listen.mock.calls[0].arguments[0].host, port: 30071, services: ['demo'],
   }])
+})
+
+test('registers the startup host and prefers an explicit host over MICRO_HOST', async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  process.env.MICRO_HOST = ' localhost '
+  /** @type {import('@ainess/registry-client').RegistrationRequest[]} */
+  const registrations = []
+  const listen = t.mock.method(RpcServer, 'listen', async (/** @type {RpcServerOptions} */ { host, port }) => ({
+    address: { host: host === 'localhost' ? '::1' : host, port: port || 30071 },
+    async close() {},
+  }))
+  await provideRegistry(t, app, {
+    async register(request) {
+      registrations.push(request)
+      return { registered: [...request.services] }
+    },
+  }, '100.64.0.42')
+  app.provide('microControllers', methods)
+
+  const listener = app.plugin(microListener, { services: ['demo'] })
+  await listener.await()
+  assert.equal(listen.mock.calls[0].arguments[0].host, 'localhost')
+  assert.equal(listen.mock.calls[0].arguments[0].port, 0)
+  await listener.dispose()
+
+  await app.plugin(microListener, listenerOptions).await()
+  assert.equal(listen.mock.calls[1].arguments[0].host, address.host)
+  assert.equal(listen.mock.calls[1].arguments[0].port, address.port)
+  assert.deepEqual(registrations, [
+    { host: 'localhost', port: 30071, services: ['demo'] },
+    listenerOptions,
+  ])
+})
+
+test('selects the registration IPv4 once before binding each wildcard host', async (t) => {
+  const app = new Context()
+  const interfaces = t.mock.method(os, 'networkInterfaces', () => ({}))
+  syncBuiltinESMExports()
+  t.after(async () => {
+    interfaces.mock.restore()
+    syncBuiltinESMExports()
+    await app.fiber.dispose()
+  })
+  /** @type {number[]} */
+  const scansAtBind = []
+  const boundPort = 30074
+  t.mock.method(RpcServer, 'listen', async (/** @type {RpcServerOptions} */ { host }) => {
+    scansAtBind.push(interfaces.mock.callCount())
+    return { address: { host: host === '0.0.0.0' ? host : '::', port: boundPort }, async close() {} }
+  })
+  await provideRegistry(t, app, {
+    async register(request) {
+      assert.deepEqual(request, { host: '127.0.0.1', port: boundPort, services: ['demo'] })
+      return { registered: [...request.services] }
+    },
+  }, '127.0.0.1')
+  app.provide('microControllers', methods)
+
+  for (const host of ['0.0.0.0', '::', '0:0:0:0:0:0:0:0', '']) {
+    const options = { host, port: 0, services: ['demo'], advertiseHost: 'legacy.invalid' }
+    const listener = app.plugin(microListener, options)
+    await listener.await()
+    await listener.dispose()
+  }
+  assert.deepEqual(scansAtBind, [1, 2, 3, 4])
+  assert.equal(interfaces.mock.callCount(), 4)
 })
 
 test('prefers the network interface used to reach Registry over other interfaces', async (t) => {

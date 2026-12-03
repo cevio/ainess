@@ -41,7 +41,7 @@ try {
     }],
   })
   publisher = await RegistryClient.connect(address)
-  await publisher.discovery.register({ ...provider.address, services: ['orders'] })
+  await publisher.discovery.register({ host, port: provider.address.port, services: ['orders'] })
 
   consumer = await defineApp({ plugins: { registry: use(registry, { address }) } }).start()
   const endpoint = await consumer.ctx.registryClient.discovery.pick({ service: 'orders' })

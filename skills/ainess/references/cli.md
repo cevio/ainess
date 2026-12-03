@@ -33,4 +33,4 @@ CLI 在绑定后打印实际地址，例如 `Registry listening on tcp://127.0.0
 pnpm exec ainess config-center --registry-port 9900 --directory ./configs
 ```
 
-`--registry-host` 默认 `127.0.0.1`。省略 `--directory` 时 Server 使用 `~/.registry/configs`。服务的 `--host` 和 `--port` 可分别指定，默认使用 Micro 自动选址和系统分配端口。收到退出信号后由 Server 注销并关闭。 [Server 接入](config-center-server.md)
+`--registry-host` 默认 `127.0.0.1`。省略 `--directory` 时 Server 使用 `~/.registry/configs`。服务监听主机依次取 `--host`、`MICRO_HOST`、Micro 自动选择的本机 IPv4。省略 `--port` 或传入 `0` 时由系统分配端口。收到退出信号后由 Server 注销并关闭。 [Server 接入](config-center-server.md)

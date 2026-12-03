@@ -44,6 +44,7 @@ test('CLI displays program and subcommand help', { timeout: 5000 }, async () => 
 
   const configHelp = await exec(process.execPath, [cli, 'config-center', '--help'], execOptions)
   assert.match(configHelp.stdout, /^Usage: ainess config-center\b/m)
+  assert.match(configHelp.stdout, /MICRO_HOST/)
   assert.match(configHelp.stdout, /--port <port>/)
   assert.match(configHelp.stdout, /--directory <path>/)
   assert.equal(configHelp.stderr, '')
@@ -70,9 +71,10 @@ test('CLI rejects an omitted or invalid Registry address before listening', { ti
  * @param {import('node:test').TestContext} t
  * @param {string} directory
  * @param {string[]} args
+ * @param {NodeJS.ProcessEnv} [env]
  */
-function spawnService(t, directory, args) {
-  const child = spawn(process.execPath, args, { cwd: directory, stdio: ['ignore', 'pipe', 'pipe'] })
+function spawnService(t, directory, args, env) {
+  const child = spawn(process.execPath, args, { cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe'] })
   const closed = once(child, 'close')
   const output = createInterface({ input: child.stdout })
   let errors = ''
@@ -98,7 +100,9 @@ test('Registry CLI serves discovery, reports port conflicts, and releases its po
   const directory = await mkdtemp(join(tmpdir(), 'ainess-cli-registry-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
 
-  const local = spawnService(t, directory, [cli, 'registry', '--port', '0'])
+  const local = spawnService(t, directory, [cli, 'registry', '--port', '0'], {
+    ...process.env, MICRO_HOST: '0.0.0.0',
+  })
   const line = await local.firstLine
   const bound = /^Registry listening on tcp:\/\/127\.0\.0\.1:([1-9]\d*)$/.exec(line)
   assert.ok(bound, line)
@@ -137,7 +141,7 @@ test('Registry CLI cancels a pending bind on SIGTERM', { timeout: 5_000 }, async
   assert.deepEqual(await registry.closed, [0, null])
 })
 
-test('Config center CLI serves a selected YAML directory and stops on SIGTERM', { timeout: 5000 }, async (t) => {
+test('Config center CLI binds MICRO_HOST, serves YAML, and stops on SIGTERM', { timeout: 5000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'ainess-cli-config-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   await writeFile(join(directory, 'shared.config.yaml'), 'limits: { qps: 120 }\n')
@@ -149,11 +153,11 @@ test('Config center CLI serves a selected YAML directory and stops on SIGTERM', 
   })
   const child = spawnService(t, tmpdir(), [
     cli, 'config-center', '--registry-port', String(registry.address.port), '--directory', directory,
-  ])
+  ], { ...process.env, MICRO_HOST: '127.0.0.1', MICRO_PORT: String(registry.address.port) })
   const line = await child.firstLine
-  const bound = /^Config center listening on tcp:\/\/([\d.]+):([1-9]\d*)$/.exec(line)
+  const bound = /^Config center listening on tcp:\/\/127\.0\.0\.1:([1-9]\d*)$/.exec(line)
   assert.ok(bound, line)
-  const address = { host: bound[1], port: Number(bound[2]) }
+  const address = { host: '127.0.0.1', port: Number(bound[1]) }
   assert.deepEqual(await registryClient.discovery.pick({ service: 'config-center' }), address)
 
   const { RpcPeer } = await import('@ainess/rpc')

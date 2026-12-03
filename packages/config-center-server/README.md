@@ -35,7 +35,8 @@ try {
 | 选项 | 契约 |
 | --- | --- |
 | `registry` | 必填的 Registry 拨号地址 `{ host, port }`。 |
-| `host`、`port` | 可分别配置监听地址与端口。省略时使用 Micro 的 IPv4 选址和自动分配端口。 |
+| `host` | 监听主机。省略时先读取 `MICRO_HOST`，为空时由 Micro 自动选择本机 IPv4。 |
+| `port` | 监听端口。省略或传入 `0` 时由系统分配。 |
 | `directory` | YAML 目录，默认 `~/.registry/configs`。相对路径基于当前工作目录。 |
 | `debounceMs` | 文件事件合并和删除确认的时间，默认 `75` 毫秒。 |
 | `rescanIntervalMs` | 全目录对账间隔，默认 `5000` 毫秒。 |
