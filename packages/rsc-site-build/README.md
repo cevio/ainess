@@ -62,6 +62,8 @@ export default controller
 
 页面根也可以通过模块重新导出。渲染器加载发布产物时会校验实际导出值，接受 `memo()` 等可渲染的组件包装，遇到客户端引用、Server Function 引用或非组件值时会报告导出位置并拒绝就绪。
 
+Controller 可以用 `Parameters<typeof ProductDetail>[0]` 等类型从页面组件推断 props。编译器在改写页面调用后移除只用于类型的页面导入，开启 `verbatimModuleSyntax` 时也一样。仍被 Controller 用作运行时值的页面导入会保留。
+
 ## 验证
 
 ```sh

@@ -2,7 +2,7 @@
 
 应用通过 `RscRenderer` 调用 `{ moduleId, buildId, entryId }` 指定的渲染入口，结果包含二进制 `flight` 流和 `close()`。用 [`@ainess/rsc-build`](rsc-build.md) 构建命名 React 入口。客户端引用按模块和构建版本解析，独立构建可以由同一宿主组合。 [运行时手册](https://github.com/cevio/ainess/blob/main/packages/rsc/README.md)
 
-同一进程装配不可变产物时，可用 `openRscArtifact(directory)` 一次验件，再将句柄传给 `startRscArtifactWorker()`；用 `getRscBuildAssets(artifact, assetBase)` 取得浏览器入口、SSR 索引和有序样式 URL。自定义 Worker 入口可通过 `loadRscRenderer(directory)` 独立验件。
+在同一个 `@ainess/rsc` 模块实例装配不可变产物时，可用 `openRscArtifact(directory)` 一次验件，将句柄传给 `startRscArtifactWorker()` 和 `getRscBuildAssets(artifact, assetBase)`。后者返回浏览器入口、SSR 索引和有序样式 URL。`isVerifiedRscArtifact(value)` 可检查此模块实例能否复用句柄。跨实例的接收方用 `openRscArtifact(directory)` 重新验件，自定义 Worker 入口也可用 `loadRscRenderer(directory)` 独立验件。
 
 ## 用 HTTP 和 Worker 提供 Flight
 

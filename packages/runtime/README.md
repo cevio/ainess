@@ -7,6 +7,7 @@
 - 主入口的 `hasStandardSchemaValidator(value)` 检查 `value['~standard'].validate` 是否可调用，返回布尔值。调用方决定 Schema 可选性以及验证错误的处理。
 - 主入口和 Node 专用的 `@ainess/runtime/abort` 均提供 `waitForSignal(task, signal?)`。传入已开始的 Promise 或 thenable。中止时以 `signal.reason` 拒绝等待，异步任务的结果或拒绝始终会被观察。Node 入口在其他监听调用 `stopImmediatePropagation()` 时也会收到中止。调用方需要在有副作用的工作开始前检查信号，并负责停止任务和清理迟到的资源。
 - `@ainess/runtime/cordis` 由应用提供 Cordis。它导出 `captureFiberScope(ctx)`、`watchStartupInterruption(ctx, cancel)`、`waitForFiberActivation(ctx, fiber)`，以及 `DependencyName` 和 `InjectedServices<Inject>` 类型。捕获的作用域用 `owns(fiber)` 判断当前 Fiber 或祖先，用 `isCurrent()` 检查原激活是否仍有效。监听函数返回清理回调。就绪等待在 Fiber 激活或被卸载时完成，启动错误原样传播。
+- `@ainess/runtime/cordis` 的 `normalizeInject(inject, label)` 返回独立的服务名数组，保留输入顺序和重复项。省略名单时返回空数组。非数组、空槽或非空字符串以外的项会抛出包含 `label` 的 `TypeError`。调用方添加自身要求的服务，并决定是否合并重复项。
 
 ```js
 import assert from 'node:assert/strict'
@@ -22,12 +23,12 @@ assert.equal(await waitForSignal(Promise.resolve('ready'), signal), 'ready')
 
 ```js
 import { Context } from '@deepseek-ai/cordis'
-import { waitForFiberActivation } from '@ainess/runtime/cordis'
+import { normalizeInject, waitForFiberActivation } from '@ainess/runtime/cordis'
 
 const app = new Context()
 try {
   const fiber = app.plugin({
-    inject: ['ready'],
+    inject: normalizeInject(['ready'], 'example inject'),
     apply(ctx) { console.log(ctx.get('ready')) },
   })
   await app.plugin(ctx => { ctx.provide('ready', true) }).await()

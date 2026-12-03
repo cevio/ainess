@@ -6,7 +6,11 @@ import { scanModelFiles, toJavaScriptPath } from './files.js'
 import { readGeneratedFile, writeGeneratedFile } from './generated-file.js'
 
 type RuntimeDirectory = ModelDirectoryConfig['loader']
-const manifestFilename = '.ainess-models.json'
+export type ManifestMode = 'production' | 'development'
+const manifestFiles = {
+  production: '.ainess-models.json',
+  development: '.ainess-models.dev.json',
+} satisfies Record<ManifestMode, string>
 const generator = '@ainess/model'
 const header = `{\n  "generatedBy": "${generator}",\n`
 
@@ -25,13 +29,13 @@ export function runtimeModelPaths(paths: readonly string[], { extensions }: Runt
   return [...sources.keys()].sort()
 }
 
-export function writeModelManifest(directory: string, paths: readonly string[]): Promise<void> {
+export function writeModelManifest(directory: string, mode: ManifestMode, paths: readonly string[]): Promise<void> {
   const content = JSON.stringify({ generatedBy: generator, files: paths }, null, 2) + '\n'
-  return writeGeneratedFile(join(directory, manifestFilename), content, header)
+  return writeGeneratedFile(join(directory, manifestFiles[mode]), content, header)
 }
 
-async function readModelManifest(directory: string): Promise<readonly string[] | undefined> {
-  const filename = join(directory, manifestFilename)
+async function readModelManifest(directory: string, mode: ManifestMode): Promise<readonly string[] | undefined> {
+  const filename = join(directory, manifestFiles[mode])
   const content = await readGeneratedFile(filename)
   if (content === undefined) return undefined
   try {
@@ -54,12 +58,13 @@ export async function resolveRuntimeDirectory(options: RuntimeDirectory): Promis
   return { ...options, directory }
 }
 
-export async function scanRuntimeModels(options: RuntimeDirectory, paths?: readonly string[]) {
-  if (!paths) {
-    options = await resolveRuntimeDirectory(options)
-    paths = await readModelManifest(options.directory)
-  }
-  if (!paths) return scanModelFiles(options)
+export async function scanConfiguredModels(options: RuntimeDirectory, mode: ManifestMode) {
+  const runtime = await resolveRuntimeDirectory(options)
+  const paths = await readModelManifest(runtime.directory, mode)
+  return paths ? scanRuntimeModels(runtime, paths) : scanModelFiles(runtime)
+}
+
+export async function scanRuntimeModels(options: RuntimeDirectory, paths: readonly string[]) {
   if (!paths.length) return []
   const files = await resolveModuleFiles({ ...options, suffix: 'model' }, paths)
   const indexed = new Map(files.map(file => [file.relativePath, file]))

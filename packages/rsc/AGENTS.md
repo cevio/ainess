@@ -2,7 +2,7 @@
 
 公开入口、生命周期和装配示例见[使用手册](README.md)。
 
-- 本地装配可用 `openRscArtifact()` 一次验证不可变产物，用同一进程内的句柄调用 `getRscBuildAssets()` 和 `startRscArtifactWorker()`。自定义 Worker 和按路径调用的独立入口各自验件。构建与验件共用普通文件遍历和字节摘要。包构建从工作区目录中解析到的实际 React 依赖生成公开 Flight 版本常量。
+- 本地装配可用 `openRscArtifact()` 一次验证不可变产物。由同一 `@ainess/rsc` 模块实例提供的 `getRscBuildAssets()` 和 `startRscArtifactWorker()` 接受该句柄，身份检查与 `isVerifiedRscArtifact()` 共用。自定义 Worker 和按路径调用的独立入口各自验件。构建与验件共用普通文件遍历和字节摘要。包构建从工作区目录中解析到的实际 React 依赖生成公开 Flight 版本常量。
 
 - 渲染契约收发框架无关的命名入口、应用输入和请求上下文。运行时按模块、构建和入口匹配，渲染流为单次消费的字节序列。Worker 和 Micro 随渲染请求透传宿主给定的 React ID 前缀。`close()` 负责清理本次调用。
 - 构建清单和校验规则归 `/manifest` 和 `/artifact`。装载时验证预期运行时组合、完整文件和 SHA-256，然后在部署方管理的不可变目录中解析实际入口。

@@ -8,9 +8,9 @@
 | --- | --- |
 | `@ainess/rsc` | `createRscRenderer({ manifest, render })` 将应用的渲染函数绑定到已装载的构建和入口集合。`RscFunctionInvoker` 定义函数调用契约。`formatRscFunctionReference()` 与 `parseRscFunctionReference()` 处理构建限定的函数引用。 |
 | `@ainess/rsc/manifest` | `isRscIdentifier(value)` 判断标识是否合法。标识长 1–128 个字符，由 ASCII 字母、数字、点、下划线和连字符组成，首字符须为字母或数字。`parseRscManifest(value)` 解析并冻结清单。`assertRscCompatibility(actual, expected)` 检查 Flight 格式及 React、React DOM、Flight 库的精确版本。`RSC_MANIFEST` 和 `RSC_FLIGHT_RUNTIME` 是已支持的清单文件名和运行时组合。 |
-| `@ainess/rsc/artifact` | `openRscArtifact(directory, { signal }?)` 逐文件校验清单、大小及 SHA-256，返回冻结的 `VerifiedRscArtifact`，含规范化 `root` 与 `manifest`。它可在同一进程内传给接受该句柄的入口。独立验件 `verifyRscArtifact(directory, { signal }?)` 返回清单。 |
+| `@ainess/rsc/artifact` | `openRscArtifact(directory, { signal }?)` 逐文件校验清单、大小及 SHA-256，返回冻结的 `VerifiedRscArtifact`，含规范化 `root` 与 `manifest`。`isVerifiedRscArtifact(value)` 判断句柄是否由当前模块实例生成。独立验件 `verifyRscArtifact(directory, { signal }?)` 返回清单。 |
 | `@ainess/rsc/modules` | `loadRscRenderer(directory, { signal }?)` 验证产物并导入服务端入口，返回渲染器、`manifest` 和可选的 `functions` 调用器。`loadRscSsrBuild(directory, { signal }?)` 返回经过校验的 SSR 引用加载配置，纯服务端构建可能返回 `undefined`。`getRscBuildAssets(artifact, assetBase)` 校验运行时兼容性，按宿主提供的资源基址生成可选 `ssrBuild`、可选 `browserBuild` 和有序 `styles` URL。 |
-| `@ainess/rsc/worker` | `startRscWorker(entry, options?)` 等待 Worker 就绪并返回 `render()`、`close()` 和可选的 `functions`。自定义 Worker 入口调用 `serveRscWorker(renderer, { dispose?, functions? })`。`startRscArtifactWorker(artifact, { signal?, execArgv?, shutdownTimeoutMs? }?)` 从本进程的已验证产物启动独立的 React Server Component Worker，返回同一组接口。 |
+| `@ainess/rsc/worker` | `startRscWorker(entry, options?)` 等待 Worker 就绪并返回 `render()`、`close()` 和可选的 `functions`。自定义 Worker 入口调用 `serveRscWorker(renderer, { dispose?, functions? })`。`startRscArtifactWorker(artifact, { signal?, execArgv?, shutdownTimeoutMs? }?)` 接收同一包实例的已验证句柄，启动独立的 React Server Component Worker，返回同一组接口。 |
 | `@ainess/rsc/http` | `createRscFlightHandler(renderer, resolveRequest)` 接收渲染请求。`createRscFunctionHandler(invoker, { authorize, maxRequestBytes? })` 接收函数调用。`createRscAssetHandler(directory, manifest)` 读取已验证构建中的公开文件。 |
 | `@ainess/rsc/html` | `createRscHtmlOrderTransform({ maxDeferredScriptBytes?, preserveScriptPositions? }?)` 为完整文档后置脚本。`createRscHtmlScriptCollector({ placeholder, maxDeferredScriptBytes? })` 提供片段正文流和脚本数组。`createRscHtmlScriptMarkers()` 为片段生成配对的位置标记。`isRscDeferredScriptLimit(value)` 检查可选的脚本字节预算。 |
 | `@ainess/rsc/html/browser` | `await restoreRscHtmlScripts(element, signal?)` 在水合前将标记对应的原始脚本节点还原到指定元素内。 |
@@ -20,7 +20,7 @@
 | `@ainess/rsc/flight/browser` | `createRscBrowserDecoder(loadModule, { mode?, functions? }?)` 返回读取 Web `ReadableStream` 的解码函数。`mode` 默认 `production`，需与提供方的 React 编码模式对应。`createRscHttpFunctionTransport(endpoint, options?)` 生成浏览器 POST 传输。 |
 | `@ainess/rsc/flight/modules` | `createRscClientModuleLoader(builds)` 按模块、构建和引用查找应用已经批准的客户端索引。每项构建提供 `moduleId`、`buildId` 和返回客户端索引模块的 `load()`。 |
 
-产物目录由可信部署方提供，装载后保持不可变。已验证句柄应在同一次装配中直接传递，复制或反序列化的对象无法用作句柄。自定义 Worker 与独立部署可按目录自行校验。`assertVerifiedRscArtifact()` 用于在同一进程检查句柄身份。构建工具可用 `walkRscArtifactFiles(root, signal?)` 枚举暂存目录中的普通文件相对路径，用 `readRscArtifactFile(root, path, { signal?, sizeLimit? }?)` 读取可信路径并计算 `{ size, sha256 }`。超过可选大小限制时停止读取并抛错。
+产物目录由可信部署方提供，装载后保持不可变。`getRscBuildAssets()` 和 `startRscArtifactWorker()` 只接受其解析到的同一个 `@ainess/rsc` 模块实例生成的原始句柄。`assertVerifiedRscArtifact(artifact)` 对其它值抛出 `TypeError`。应用经多份安装装配时，可以在接收方使用 `openRscArtifact(directory)` 重新验件。自定义 Worker 可用 `loadRscRenderer(directory)` 独立验件。构建工具可用 `walkRscArtifactFiles(root, signal?)` 枚举暂存目录中的普通文件相对路径，用 `readRscArtifactFile(root, path, { signal?, sizeLimit? }?)` 读取可信路径并计算 `{ size, sha256 }`。超过可选大小限制时停止读取并抛错。
 
 生产运行环境是 Node `^22.13.0 || >=24.11.0`。本版 Flight 使用 React、React DOM 和 `react-server-dom-webpack` `19.3.1`。SSR 产物通过应用的依赖解析与宿主使用同一份 React，浏览器也解析到宿主共用的 React 实例。`/http` 使用 `@ainess/http`，`/micro` 使用 `@ainess/micro` 和 `@ainess/rpc`。
 

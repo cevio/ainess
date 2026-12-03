@@ -1,6 +1,6 @@
 import { isPromise } from 'node:util/types'
 import { importModules, parseFileRoute, scanModules, type FileRouteOptions, type LoadModulesOptions } from '@ainess/loader'
-import { captureFiberScope, watchStartupInterruption } from '@ainess/runtime/cordis'
+import { captureFiberScope, normalizeInject, watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import type { HttpMethod, HttpRouteMiddleware } from './index.js'
 import { registerRoute } from './route.js'
@@ -22,12 +22,8 @@ export interface HttpControllerDirectoryOptions extends HttpControllersOptions {
   inject?: readonly string[]
 }
 
-export function httpControllers({ inject = [], ...options }: HttpControllerDirectoryOptions) {
-  if (!Array.isArray(inject)) throw new TypeError('Controller inject must be an array of service names')
-  const dependencies: string[] = ['http', ...inject]
-  if (dependencies.some(name => typeof name !== 'string' || !name)) {
-    throw new TypeError('Controller inject entries must be non-empty service names')
-  }
+export function httpControllers({ inject, ...options }: HttpControllerDirectoryOptions) {
+  const dependencies = ['http', ...normalizeInject(inject, 'Controller inject')]
   return {
     name: 'http-controllers',
     inject: dependencies,

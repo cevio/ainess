@@ -1,5 +1,5 @@
-import { watchStartupInterruption } from '@ainess/runtime/cordis'
-import type { Context } from '@deepseek-ai/cordis'
+import { captureFiberScope, watchStartupInterruption } from '@ainess/runtime/cordis'
+import type { Context, FiberState } from '@deepseek-ai/cordis'
 import { Cluster, Redis, type ClusterNode, type ClusterOptions, type RedisOptions } from 'ioredis'
 
 export type IoredisOptions =
@@ -12,6 +12,8 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+const active: FiberState.ACTIVE = 2
+
 function pauseStartupRetry(client: Context['ioredis']): () => void {
   if (client instanceof Cluster) {
     const retry = client.options.clusterRetryStrategy
@@ -22,6 +24,34 @@ function pauseStartupRetry(client: Context['ioredis']): () => void {
   const retry = client.options.retryStrategy
   client.options.retryStrategy = null
   return () => { client.options.retryStrategy = retry }
+}
+
+async function disconnectRedis(client: Redis): Promise<void> {
+  client.disconnect()
+  // ioredis 5 stops the retry timer but leaves pending commands queued in this state.
+  if (client.status !== 'reconnecting') return
+  const { options } = client
+  const sentinelOptions = options.sentinels?.length
+    ? {
+      connectTimeout: options.connectTimeout,
+      sentinelCommandTimeout: options.sentinelCommandTimeout,
+      sentinelRetryStrategy: options.sentinelRetryStrategy,
+    }
+    : undefined
+  if (sentinelOptions) {
+    // Sentinel may begin discovery before the connector observes cancellation.
+    options.connectTimeout = 100
+    options.sentinelCommandTimeout = 100
+    options.sentinelRetryStrategy = () => null
+  }
+  try {
+    const cancelled = client.connect().catch(() => {})
+    // Close the connector before it can reach ready and resend the queue.
+    client.disconnect()
+    await cancelled
+  } finally {
+    if (sentinelOptions) Object.assign(options, sentinelOptions)
+  }
 }
 
 export async function ioredis(ctx: Context, options: IoredisOptions = {}): Promise<void> {
@@ -43,14 +73,21 @@ export async function ioredis(ctx: Context, options: IoredisOptions = {}): Promi
     const disconnect = () => {
       if (!closing && (client instanceof Cluster || client.status !== 'end')) {
         const connections = client instanceof Cluster ? client.nodes() : [client]
-        closing = Promise.all(connections.map(({ stream }) => {
+        const socketsClosed = Promise.all(connections.map(({ stream }) => {
           if (!stream || stream.destroyed) return
           return new Promise<void>((resolve) => stream.once('close', () => resolve()))
         }))
+        closing = socketsClosed
         if (client instanceof Cluster) {
           // A pending readiness check can emit ready even after the node pool has closed.
           client.once('ready', () => client.disconnect())
-          client.disconnect()
+          if (client.status === 'reconnecting') {
+            // With no nodes left, quit finalizes the offline queue on both supported major versions.
+            const ended = new Promise<void>((resolve) => client.once('end', resolve))
+            closing = Promise.all([closing, client.quit(), ended])
+          } else {
+            client.disconnect()
+          }
           if (client.options.slotsRefreshInterval) {
             // An in-flight refresh can rearm its timer. With the pool closed, an idle refresh completes synchronously.
             let waitingForRefresh = false
@@ -60,7 +97,7 @@ export async function ioredis(ctx: Context, options: IoredisOptions = {}): Promi
             waitingForRefresh = true
           }
         } else {
-          client.disconnect()
+          closing = Promise.all([closing, disconnectRedis(client)])
         }
       }
       return closing
@@ -94,6 +131,23 @@ export async function ioredis(ctx: Context, options: IoredisOptions = {}): Promi
       if (stopClusterStartup) client.off('end', stopClusterStartup)
       restoreRetry()
     }
-    return disconnect
+    if (interrupted || ctx.fiber.uid === null) return disconnect
+
+    const scope = captureFiberScope(ctx)
+    let draining = false
+    const closeIfOffline = () => {
+      if (draining && client.status !== 'ready') void disconnect()?.catch(() => {})
+    }
+    // Cordis announces retirement before waiting for the dependent effects.
+    ctx.on('internal/status', (fiber, previous) => {
+      if (previous !== active || !scope.owns(fiber)) return
+      draining = true
+      closeIfOffline()
+    })
+    client.on('close', closeIfOffline)
+    return async () => {
+      client.off('close', closeIfOffline)
+      await disconnect()
+    }
   })
 }

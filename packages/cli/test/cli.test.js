@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -16,6 +16,12 @@ const cli = ['--', fileURLToPath(new URL('../dist/cli.js', import.meta.url))]
 const cwd = new URL('./fixtures/', import.meta.url)
 const exec = promisify(execFile)
 const execOptions = { cwd, timeout: 3000 }
+
+test('standalone CLI does not require an application framework dependency', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(manifest.dependencies?.['@ainess/framework'], undefined)
+  assert.equal(manifest.peerDependencies?.['@ainess/framework'], undefined)
+})
 
 test('CLI displays program and subcommand help', { timeout: 5000 }, async () => {
   const help = await exec(process.execPath, [...cli, '--help'], execOptions)

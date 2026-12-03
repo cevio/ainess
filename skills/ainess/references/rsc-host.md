@@ -4,7 +4,7 @@
 
 已由 HTTP Controller 注册页面 URL 时，使用 `mountRscHostRenderer()` 准备构建及资源，再从 Controller 调用 `await host.renderPage(request, content, { path, clientEntry, importMap, layout })`。应用卸载时等待 `host.close()`。使用 Controller TSX 时，网站插件会完成这组装配。 [Controller TSX 网站](rsc-client.md)
 
-如果该进程已调用 `openRscArtifact()`，可将同一份已验证句柄作为 `builds[].artifact`，对应 `directory` 传 `artifact.root`。
+同一 `@ainess/rsc` 模块实例生成的句柄可作为 `builds[].artifact`，对应 `directory` 传 `artifact.root`。省略句柄或宿主解析到另一份安装时，宿主按配置的 `directory` 重新验件。
 
 组件脚本预算 `maxDeferredScriptBytes` 默认每页 4 MiB。传入的值须为正安全整数，挂载时会检查该配置。
 

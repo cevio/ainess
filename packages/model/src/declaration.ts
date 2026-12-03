@@ -1,4 +1,5 @@
-import { dirname, isAbsolute, relative, sep } from 'node:path'
+import { createHash } from 'node:crypto'
+import { isAbsolute, relative, sep } from 'node:path'
 import type { ModuleFile } from '@ainess/loader'
 import { toJavaScriptPath } from './files.js'
 import { writeGeneratedFile } from './generated-file.js'
@@ -12,14 +13,17 @@ function toModuleSpecifier(directory: string, filename: string): string {
   return specifier.startsWith('../') ? specifier : `./${specifier}`
 }
 
-export async function writeModelDeclaration(target: string, files: readonly ModuleFile[]): Promise<string> {
-  const targetDirectory = dirname(target)
+export async function writeModelDeclaration(
+  target: string, referenceDirectory: string, files: readonly ModuleFile[], runtimePaths: readonly string[],
+): Promise<string> {
   const definitions = files.map(({ absolutePath }) => {
-    const specifier = JSON.stringify(toModuleSpecifier(targetDirectory, absolutePath))
+    const specifier = JSON.stringify(toModuleSpecifier(referenceDirectory, absolutePath))
     return `  | TypedModel<typeof import(${specifier})>`
   }).join('\n')
 
-  const declaration = `${header}import type {
+  const selection = createHash('sha256').update(JSON.stringify(runtimePaths)).digest('hex')
+  const declaration = `${header}// Model artifact selection ${selection}
+import type {
   InferModel,
   ModelDefinition,
   ModelOperationDefinition,

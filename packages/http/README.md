@@ -100,7 +100,7 @@ await app.plugin(http, {
 
 | `@ainess/http/controllers` 接口 | 用法 |
 | --- | --- |
-| `httpControllers(options: HttpControllerDirectoryOptions)` | 返回 Cordis 插件，自动注入 `http`。用 `options.inject` 的非空服务名字符串数组声明工厂所需的其他服务，默认 `[]`。创建插件时验证列表。 |
+| `httpControllers(options: HttpControllerDirectoryOptions)` | 返回 Cordis 插件，自动注入 `http`。`options.inject` 默认 `[]`，创建插件时检查数组的每个位置是否为非空服务名，遇到空槽时抛出 `TypeError`。 |
 | `loadHttpControllers(ctx, options: HttpControllersOptions): Promise<void>` | 在已有插件的 `apply()` 中返回或等待此任务。该插件同时声明 `http` 和工厂所需服务。 |
 | `HttpControllerModule`、`HttpControllerDefinition` | 为模块默认工厂和单条方法定义提供类型。 |
 

@@ -77,7 +77,7 @@ const sampleFiles = {
     'scripts/build-rsc.mjs', 'tsconfig.rsc.json', 'pnpm-workspace.yaml'],
   next: ['src/app/page.tsx', 'src/app/layout.tsx', 'next.config.mjs', 'tsconfig.next.json', 'next-type-references.d.ts',
     'scripts/build-next.mjs', 'scripts/prepare-next.mjs'],
-  micro: ['src/controllers/echo.rpc.ts', 'scripts/rpc-echo.mjs'],
+  micro: ['micro-service.json', 'src/controllers/echo.rpc.ts', 'scripts/rpc-echo.mjs'],
   websocket: ['src/controllers/echo.ws.ts'],
 }
 
@@ -163,6 +163,11 @@ for (let mask = 1; mask < (1 << features.length); mask += 1) {
       assert.match(manifest.scripts.dev, /^node scripts\/build\.mjs --dev.* --$/)
     }
     assert.equal(Boolean(manifest.scripts['check:rpc']), micro)
+    assert.equal(manifest.imports?.['#micro-service'], micro ? './micro-service.json' : undefined)
+    if (micro) {
+      const identity = JSON.parse(await readFile(join(directory, 'micro-service.json'), 'utf8'))
+      assert.deepEqual(identity, { name: 'test-app' })
+    }
     assert.ok(tsconfig.include.includes('src/models/**/*.ts'))
     assert.equal(tsconfig.include.includes('src/controllers/**/*.controller.ts'), http && !rsc)
     assert.equal(tsconfig.include.includes('src/controllers/**/*.rpc.ts'), micro)

@@ -10,7 +10,7 @@ const parsePort = String.raw`function port(name: string, fallback: number): numb
   return parsed
 }`
 
-export function renderAppConfig(name: string, selected: Selection): string {
+export function renderAppConfig(selected: Selection): string {
   const http = selected.has('http')
   const rsc = selected.has('rsc')
   const next = selected.has('next')
@@ -55,14 +55,15 @@ export function renderAppConfig(name: string, selected: Selection): string {
     plugins.push(`rsc: use(rscClient({ directory: publication${inject} })),`)
   }
   if (micro) {
-    imports.push("import { micro, microListener } from '@ainess/micro'")
+    imports.push("import { micro, microListener } from '@ainess/micro'",
+      "import microService from '#micro-service' with { type: 'json' }")
     plugins.push(`micro: use(micro, {
   registry: {
     host: process.env.REGISTRY_HOST ?? '127.0.0.1',
     port: port('REGISTRY_PORT', 9900),
     listen: process.env.REGISTRY_LISTEN !== 'false',
   },
-  services: ['${name}'],
+  services: [microService.name],
   controllers: { directory: controllers },
 }),`)
     entries.push(`micro: use(microListener, {

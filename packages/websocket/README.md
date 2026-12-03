@@ -150,7 +150,7 @@ export default defineApp({
 })
 ```
 
-对已安装的 WebSocket 服务，可以从 `@ainess/websocket/loader` 导入 `websocketRoutes({ directory, prefix?, extensions?, inject? })` 并独立挂载。插件自动注入 `websocket` 和 `inject` 指定的服务。`inject` 的每项须为非空服务名，重复名称会合并。已有消费插件可直接 `await loadWebSocketRoutes(ctx, { directory, prefix?, extensions? })`，并在自己的 `inject` 声明所需服务。Loader 在传入的 Context 中解析服务、监听服务撤销并注册路由，支持 Cordis 隔离作用域。
+对已安装的 WebSocket 服务，可以从 `@ainess/websocket/loader` 导入 `websocketRoutes({ directory, prefix?, extensions?, inject? })` 并独立挂载。插件自动注入 `websocket` 和 `inject` 指定的服务。`inject` 的每个位置须为非空服务名，包含空槽时抛出 `TypeError`，重复名称会合并。已有消费插件可直接 `await loadWebSocketRoutes(ctx, { directory, prefix?, extensions? })`，并在自己的 `inject` 声明所需服务。Loader 在传入的 Context 中解析服务、监听服务撤销并注册路由，支持 Cordis 隔离作用域。
 
 `directory` 为路径或文件 URL，默认扩展名是 `.js` 和 `.mjs`，文件后缀固定为 `.ws`。TypeScript 源码通常编译到对应的 `.ws.js`，原生环境可用 `extensions` 替换扩展名列表。模块默认导出同步 `WebSocketRouteModule<State>`，接收注册方 `ctx` 并返回一个路由。工厂返回 Promise 或其他带有可调用 `then` 的值时，Loader 报告启动错误。
 

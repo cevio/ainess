@@ -39,7 +39,7 @@ const redisCluster = use(ioredis, {
 })
 ```
 
-用 Sentinel 时传原生 `sentinels` 与 `name`。Cluster 的节点级选项放到 `clusterOptions.redisOptions`，多键操作先确认槽位约束。工作区的 TypeORM 1.1.3 与 ioredis 同用时选择 ioredis 5.11.1 起的 5.x。对每个已配置的服务复用一个托管提供者，关闭时依赖方先完成清理。
+用 Sentinel 时传原生 `sentinels` 与 `name`。Cluster 的节点级选项放到 `clusterOptions.redisOptions`，多键操作先确认槽位约束。工作区的 TypeORM 1.1.3 与 ioredis 同用时选择 ioredis 5.11.1 起的 5.x。对每个已配置的服务复用一个托管提供者。提供者或应用退出时，就绪的连接供依赖方先清理。连接离线时，提供者提前结束排队命令和重连。
 
 ioredis 5.11.1 的 Cluster 启用 `stringNumbers` 时可能漏载槽位，同时开启 `enableAutoPipelining` 会导致访问缺失槽位的命令报错。 [客户端选项兼容说明](https://github.com/cevio/ainess/blob/main/packages/ioredis/README.md#租约锁限流和幂等)
 

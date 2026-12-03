@@ -7,6 +7,21 @@ const unloading: FiberState.UNLOADING = 5
 
 export type DependencyName = keyof Context & string
 
+export function normalizeInject<Name extends string>(inject: readonly Name[] | undefined, label: string): Name[]
+export function normalizeInject(inject: unknown, label: string): string[]
+export function normalizeInject(inject: unknown, label: string): string[] {
+  if (inject === undefined) return []
+  const invalid = () => new TypeError(`${label} must be an array of non-empty service names`)
+  if (!Array.isArray(inject)) throw invalid()
+  const names: string[] = []
+  for (let index = 0; index < inject.length; index++) {
+    const name = inject[index]
+    if (!Object.hasOwn(inject, index) || typeof name !== 'string' || !name) throw invalid()
+    names.push(name)
+  }
+  return names
+}
+
 type IncludesDependency<Inject extends readonly DependencyName[], Name extends DependencyName> =
   Inject extends readonly [infer First, ...infer Rest extends readonly DependencyName[]]
     ? [First] extends [Name] ? true : IncludesDependency<Rest, Name>

@@ -1,4 +1,5 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
+import { addAbortListener } from 'node:events'
 import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
@@ -9,50 +10,104 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const dist = join(root, 'dist')
 const require = createRequire(import.meta.url)
 
+class BuildInterrupted extends Error {
+  constructor(signal) {
+    super(`Build interrupted by ${signal}`)
+    this.signal = signal
+  }
+}
+
+function signalExitCode(signal) {
+  return signal === 'SIGINT' ? 130 : 143
+}
+
 async function command(packageName, name) {
   const manifest = require.resolve(packageName + '/package.json')
   const { bin } = JSON.parse(await readFile(manifest, 'utf8'))
   return join(dirname(manifest), typeof bin === 'string' ? bin : bin[name])
 }
 
-function run(file, args, env) {
-  execFileSync(process.execPath, [file, ...args], { cwd: root, env, stdio: 'inherit' })
+async function runProcess(file, args, env, signal, compiler = false) {
+  signal?.throwIfAborted()
+  const group = compiler && Boolean(signal) && process.platform !== 'win32'
+  const child = spawn(process.execPath, [file, ...args], { cwd: root, env, stdio: 'inherit', detached: group })
+  let failure
+  child.on('error', error => { failure ??= error })
+  const closed = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })))
+
+  const stop = name => {
+    try {
+      if (group && child.pid) process.kill(-child.pid, name)
+      else child.kill(name)
+    } catch (error) {
+      if (error.code !== 'ESRCH') failure ??= error
+    }
+  }
+  let forceStop
+  const abort = signal && addAbortListener(signal, () => {
+    const reason = signal.reason
+    stop(reason instanceof BuildInterrupted ? reason.signal : 'SIGTERM')
+    if (compiler) forceStop = setTimeout(() => stop('SIGKILL'), 5_000).unref()
+  })
+  try {
+    const result = await closed
+    // A compiler may exit before its workers. Stop any remaining members before cleaning the release.
+    if (group && signal.aborted) stop('SIGKILL')
+    if (failure) throw failure
+    return result
+  } finally {
+    clearTimeout(forceStop)
+    abort?.[Symbol.dispose]()
+  }
 }
 
-async function compileServer(release, env) {
+async function runCompiler(file, args, env, signal) {
+  const { code, signal: stoppedBy } = await runProcess(file, args, env, signal, true)
+  signal?.throwIfAborted()
+  if (code !== 0) {
+    const detail = stoppedBy ? `received ${stoppedBy}` : `exited with code ${code}`
+    throw Object.assign(new Error(`Compiler ${basename(file)} ${detail}`), { status: code, signal: stoppedBy })
+  }
+}
+
+async function compileServer(release, env, signal) {
   const output = join(release, 'server')
-  run(await command('typescript', 'tsc'), ['-p', 'tsconfig.json', '--outDir', output], env)
+  await runCompiler(await command('typescript', 'tsc'), ['-p', 'tsconfig.json', '--outDir', output], env, signal)
   await access(join(output, 'ainess.config.js'))
   await Promise.all(['controllers', 'models'].map(directory => mkdir(join(output, directory), { recursive: true })))
 }
 
-async function compileNext(project, env) {
+async function compileNext(project, env, signal) {
   const next = await command('next', 'next')
-  run(next, ['build', project], env)
+  await runCompiler(next, ['build', project], env, signal)
   await access(join(project, '.next', 'BUILD_ID'))
   await access(join(project, 'next-env.d.ts'))
 }
 
-async function compileRsc(release, env) {
-  run(await command('typescript', 'tsc'), ['-p', 'tsconfig.rsc.json'], env)
-  run(join(root, 'scripts', 'build-rsc.mjs'), [release], env)
+async function compileRsc(release, env, signal) {
+  await runCompiler(await command('typescript', 'tsc'), ['-p', 'tsconfig.rsc.json'], env, signal)
+  await runCompiler(join(root, 'scripts', 'build-rsc.mjs'), [release], env, signal)
 }
 
-export async function build({ development = false, rsc = false, next = false, part } = {}) {
+export async function build({ development = false, rsc = false, next = false, part, signal } = {}) {
   const mode = development ? 'development' : 'production'
   const env = { ...process.env, NODE_ENV: mode }
   const parent = join(dist, part ? 'artifacts' : 'releases')
+  signal?.throwIfAborted()
   await mkdir(parent, { recursive: true })
   const release = await mkdtemp(join(parent, 'build-'))
   try {
-    if (!part || part === 'server') await compileServer(release, env)
+    signal?.throwIfAborted()
+    if (!part || part === 'server') await compileServer(release, env, signal)
     if (part === 'next' || next) {
+      signal?.throwIfAborted()
       const { prepareNextProject } = await import('./prepare-next.mjs')
       const nextDev = development && part !== 'next'
       const project = await prepareNextProject(root, release, nextDev)
-      if (!nextDev) await compileNext(project, env)
+      if (!nextDev) await compileNext(project, env, signal)
     }
-    if (part === 'rsc' || rsc) await compileRsc(release, env)
+    if (part === 'rsc' || rsc) await compileRsc(release, env, signal)
+    signal?.throwIfAborted()
     if (part) {
       process.stdout.write('Built ' + part + ' in ' + release + '\n')
     } else if (!development) {
@@ -61,6 +116,7 @@ export async function build({ development = false, rsc = false, next = false, pa
       const types = next ? '/// <reference path="' + directory + '/next/next-env.d.ts" />\n' : ''
       const configuration = "export { default } from '" + directory + "/server/ainess.config.js'\n"
       await writeFile(entry, types + configuration, { flag: 'wx' })
+      signal?.throwIfAborted()
       await rename(entry, join(dist, 'ainess.config.js'))
     }
     return join(release, 'server', 'ainess.config.js')
@@ -74,24 +130,28 @@ export async function build({ development = false, rsc = false, next = false, pa
   }
 }
 
-async function startDevelopment(entry, args, next) {
+async function startDevelopment(entry, args, next, signal) {
   const ainess = fileURLToPath(import.meta.resolve('@ainess/app-start/bin'))
   const env = { ...process.env, NODE_ENV: 'development' }
   if (next) {
     const release = dirname(dirname(entry))
     env.AINESS_NEXT_DIST_DIR = relative(root, join(release, 'next', '.next')).split(sep).join('/')
   }
-  const child = spawn(process.execPath, [ainess, '--config-file', entry, ...args], {
-    cwd: root, env, stdio: 'inherit',
-  })
-  const stop = signal => child.kill(signal)
+  const { code, signal: stoppedBy } = await runProcess(ainess, ['--config-file', entry, ...args], env, signal)
+  process.exitCode = code ?? signalExitCode(stoppedBy)
+}
+
+export async function runBuild(options, args = []) {
+  const cancellation = new AbortController()
+  const stop = signal => cancellation.abort(new BuildInterrupted(signal))
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
   try {
-    process.exitCode = await new Promise((done, fail) => {
-      child.once('error', fail)
-      child.once('close', (code, signal) => done(code ?? (signal === 'SIGINT' ? 130 : 143)))
-    })
+    const entry = await build({ ...options, signal: cancellation.signal })
+    if (options.development && !options.part) await startDevelopment(entry, args, options.next, cancellation.signal)
+  } catch (error) {
+    if (!(error instanceof BuildInterrupted)) throw error
+    process.exitCode = signalExitCode(error.signal)
   } finally {
     process.off('SIGINT', stop)
     process.off('SIGTERM', stop)
@@ -104,6 +164,5 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     options: { dev: { type: 'boolean' }, rsc: { type: 'boolean' }, next: { type: 'boolean' } },
   })
   if (!dev && positionals.length) throw new TypeError('Unexpected build arguments')
-  const entry = await build({ development: dev, rsc, next })
-  if (dev) await startDevelopment(entry, positionals, next)
+  await runBuild({ development: dev, rsc, next }, positionals)
 }

@@ -26,9 +26,9 @@ export default defineApp({
 })
 ```
 
-`rscClient(options)` 返回名为 `rsc-client` 的 Cordis 插件并依赖 `http`。应用可以通过 `inject` 为 Controller 工厂声明其它服务。网站插件在就绪前加载浏览器和公开资源，等待本地 Worker，然后调用既有 HTTP Controller 加载器。同批编译目录由这个插件一次性安装。根应用通过 `start()` 等待就绪，通过 `stop()` 排空监听并释放网站拥有的资源。
+`rscClient(options)` 返回名为 `rsc-client` 的 Cordis 插件并依赖 `http`。应用可以通过 `inject` 为 Controller 工厂声明其他服务。名单省略时为空，提供名单时每个位置须为非空服务名，配置错误在创建插件时以 `TypeError` 报告。网站插件在就绪前加载浏览器和公开资源，等待本地 Worker，然后调用既有 HTTP Controller 加载器。同批编译目录由这个插件一次性安装。根应用通过 `start()` 等待就绪，通过 `stop()` 排空监听并释放网站拥有的资源。
 
-启动时校验一次站点的本地 RSC 产物，将同一个已验证句柄交给 HTTP 宿主和默认渲染 Worker。Controller 文件路径投影与静态资源 URL 匹配由 HTTP 提供。`web-manifest.json` 的 `pages[].path` 记录构建时的路由投影，访问 URL 由运行时装配的 Controller 注册。
+启动时校验站点的本地 RSC 产物，将句柄交给 HTTP 宿主和默认渲染 Worker。解析到同一个 `@ainess/rsc` 模块实例时复用一次验件结果。HTTP 宿主解析到另一实例时按目录重新验件。Controller 文件路径投影与静态资源 URL 匹配由 HTTP 提供。`web-manifest.json` 的 `pages[].path` 记录构建时的路由投影，访问 URL 由运行时装配的 Controller 注册。
 
 `httpListener` 可以接入 `httpNext({ routing: 'koa-first', ...options })`。已注册的 RSC 页面由 Controller 处理，未命中的请求可以交给 Next。 [同端口示例](../framework/README.md#在同一端口接入-rsc)
 

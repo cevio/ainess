@@ -137,7 +137,7 @@ await app.plugin(models, { directory: new URL('./models/', import.meta.url) }).a
 
 | 入口 | 使用场景 |
 | --- | --- |
-| `ModelLoaderOptions` | 主入口和 `@ainess/model/loader` 均导出此类型。接受 `{ directory, extensions?, allowMissing? }` 或 `{ config }`。路径可以是字符串或 `file:` URL。 |
+| `ModelLoaderOptions` | 主入口和 `@ainess/model/loader` 均导出此类型。接受 `{ directory, extensions?, allowMissing? }` 或 `{ config, mode? }`。路径可以是字符串或 `file:` URL。`mode` 默认 `production`，开发监听使用 `development`。 |
 | `@ainess/model/loader` 的 `modelDirectory` | 给已有的 `models` 注册器独立挂载目录。插件注入 `models` 并等待加载完成。 |
 | `@ainess/model/loader` 的 `loadModels(ctx, options)` | 在已注入 `models` 的装配插件中等待它。返回 `Promise<readonly ModelRegistration<string>[]>`，可用注册句柄单独卸载领域。 |
 
@@ -167,8 +167,9 @@ await app.plugin(models, { directory: new URL('./models/', import.meta.url) }).a
 
 `@ainess/model/typegen` 提供两个异步钩子，均以配置的字符串路径或 `file:` URL 为参数。
 
-- `prepareModelBuild(config)` 从源码路径生成声明，返回异步发布函数。生成过程使用静态类型引用。编译成功后，发布函数会检查预期的 Model 产物都存在、声明与准备时一致，再写入 `.ainess-models.json`。检查失败时保留现有清单，补齐缺失产物后可重试发布。声明和清单使用同一次源码扫描的结果。
-- `watchModelTypes(config, reportError?)` 监听 Model 文件变动，返回前写入首份声明和运行清单。后续生成串行执行，错误默认交给 `console.error`。错误回调抛出或拒绝时通过 Node.js 警告报告，后续生成继续。它返回异步关闭函数，应在开发进程或插件退出时等待。应用负责源码编译、提供清单所指产物和安排运行时重启。
+- `prepareModelBuild(config)` 从源码路径生成声明，返回异步发布函数。生成过程使用静态类型引用并记录运行时产物路径的摘要。编译成功后，发布函数检查预期产物和声明，随后原子提交 `.ainess-models.json`。同一声明路径上的生成、代次校验和提交通过文件锁跨进程协调。检查失败时保留现有清单，补齐缺失产物后可重试发布。应用为并行编译选择独立的输出目录，以隔离编译器写入的文件。
+- `watchModelTypes(config, reportError?)` 监听 Model 文件变动，返回前写入首份声明和 `.ainess-models.dev.json`。开发进程用 `await app.plugin(models, { config, mode: 'development' }).await()` 读取开发清单。从此前共用清单的版本升级时，开发调用添加该模式，生产发布重新运行构建钩子生成生产清单。后续生成串行执行，错误默认交给 `console.error`。错误回调抛出或拒绝时通过 Node.js 警告报告，后续生成继续。退出时等待返回的关闭函数。应用负责源码编译、提供清单所指产物和安排运行时重启。
+- Model 源目录是符号链接时，监听器识别当前目标中的文件变动和配置路径上的链接替换。目标位于源码根之外时，会额外监听真实目录及其父目录。目标消失后更新清单，目标重建后自动恢复监听。切换目标或关闭监听时释放旧目标的监听。声明中的模块路径仍以配置中的源码路径为准。
 
 对于快速开始的示例，删除 `src/app.ts` 中的手动 `ModelTypes` 扩展及其专用导入，把安装和手动注册步骤替换为 `await app.plugin(models, { config: new URL('../ainess.models.json', import.meta.url) }).await()`。在应用根目录保存以下 `build.mjs`，执行 `node build.mjs`，再执行 `node dist/app.js`。
 
@@ -182,7 +183,7 @@ execFileSync('pnpm', ['exec', 'tsc', '-p', 'tsconfig.json'], { cwd: project, std
 await publish()
 ```
 
-部署时同时带上 JSON 配置和完整的编译目录，包括 `dist/models/.ainess-models.json`。发布校验和配置式 loader 都只检查清单选中的产物及其上级路径，核对路径的实际拼写。一次发布或加载共用解析到的真实目录，便于应用以符号链接切换发布。清单所列文件缺失或不符合加载规则时，错误包含该相对路径。清单尚不存在时按运行时目录扫描。TypeScript 的 `.ts`、`.mts`、`.cts` 优先映射到允许的 `.js`、`.mjs`、`.cjs`。对于 `.cts` Model，用 `export =` 导出定义，使加载器收到原生 CommonJS 对象。两个源文件映射到同一个产物路径时会报告冲突并保留既有声明与清单。生成文件使用原子替换，遇到同名手写文件会报错。
+部署时同时带上 JSON 配置和完整的编译目录，包括 `dist/models/.ainess-models.json`。发布校验和配置式 loader 都只检查清单选中的产物及其上级路径，核对路径的实际拼写。一次发布或加载共用解析到的真实目录，便于应用以符号链接切换发布。清单所列文件缺失或不符合加载规则时，错误包含该相对路径。当前模式的清单尚不存在时按运行时目录扫描。TypeScript 的 `.ts`、`.mts`、`.cts` 优先映射到允许的 `.js`、`.mjs`、`.cjs`。对于 `.cts` Model，用 `export =` 导出定义，使加载器收到原生 CommonJS 对象。两个源文件映射到同一个产物路径时会报告冲突并保留既有声明与清单。生成文件使用原子替换，遇到同名手写文件会报错。
 
 ## 验证
 

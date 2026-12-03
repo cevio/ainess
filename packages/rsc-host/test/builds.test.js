@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import test from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { http, httpListener } from '@ainess/http'
-import { openRscArtifact } from '@ainess/rsc/artifact'
+import { isVerifiedRscArtifact, openRscArtifact } from '@ainess/rsc/artifact'
 import { RSC_FLIGHT_RUNTIME, RSC_MANIFEST } from '@ainess/rsc/manifest'
+import { mountRscHostRenderer } from '@ainess/rsc-host'
 import { Context } from '@deepseek-ai/cordis'
 import { prepareRscHostBuilds } from '../dist/builds.js'
 
@@ -126,15 +128,58 @@ test('requires a verified compatible artifact and rejects duplicate registered i
   await assert.rejects(prepareRscHostBuilds([first], prefix), /missing.*server\.mjs/)
 })
 
-test('a preverified artifact is bound to its deployment directory and cannot be replaced by a copy', async t => {
+test('a local preverified artifact is reused and bound to its deployment directory', async t => {
   const first = await artifact(t, 'first')
   const second = await artifact(t, 'second')
   const verified = await openRscArtifact(first.directory)
   const registered = { ...first, directory: verified.root, artifact: verified }
   const builds = await prepareRscHostBuilds([registered], prefix)
   assert.equal(builds.lookup({ moduleId: 'catalog', buildId: 'first' })?.manifest, verified.manifest)
-  await assert.rejects(prepareRscHostBuilds([{ ...registered, artifact: { ...verified } }], prefix), /openRscArtifact/)
+  const copy = { ...registered, artifact: { ...verified } }
+  const rechecked = await prepareRscHostBuilds([copy], prefix)
+  const manifest = rechecked.lookup({ moduleId: 'catalog', buildId: 'first' })?.manifest
+  assert.deepEqual(manifest, verified.manifest)
+  assert.notEqual(manifest, verified.manifest)
+  await assert.rejects(prepareRscHostBuilds([{ ...copy, directory: join(second.directory, 'missing') }], prefix),
+    { code: 'ENOENT' })
   await assert.rejects(prepareRscHostBuilds([{ ...registered, directory: second.directory }], prefix), /directory.*match/)
+})
+
+test('the Host verifies its directory when a handle comes from another installation', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ainess-rsc-installation-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const packageDirectory = join(root, 'node_modules', '@ainess', 'rsc')
+  await mkdir(packageDirectory, { recursive: true })
+  const original = new URL('../', import.meta.resolve('@ainess/rsc/artifact'))
+  await cp(new URL('package.json', original), join(packageDirectory, 'package.json'))
+  await cp(new URL('dist/', original), join(packageDirectory, 'dist'), { recursive: true })
+  const alternate = /** @type {typeof import('@ainess/rsc/artifact')} */ (
+    await import(pathToFileURL(join(packageDirectory, 'dist', 'artifact.js')).href)
+  )
+  assert.notEqual(alternate.openRscArtifact, openRscArtifact)
+  const first = await artifact(t, 'first')
+  const second = await artifact(t, 'second')
+  const foreign = await alternate.openRscArtifact(first.directory)
+  assert.equal(alternate.isVerifiedRscArtifact(foreign), true)
+  assert.equal(isVerifiedRscArtifact(foreign), false)
+
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http).await()
+  const host = await mountRscHostRenderer(app.http, {
+    assetsPath: prefix,
+    builds: [{ ...first, artifact: foreign }, { ...second, artifact: foreign }],
+  })
+  t.after(() => host.close())
+  await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+  const address = app.http.address()
+  assert.ok(address)
+  const origin = `http://127.0.0.1:${address.port}`
+  for (const buildId of ['first', 'second']) {
+    const response = await fetch(`${origin}${prefix}/catalog/${buildId}/${encodedStyle}`)
+    assert.equal(response.status, 200)
+    assert.equal(await response.text(), `/* ${buildId} */`)
+  }
 })
 
 test('supports render-only builds and keeps declared functions unavailable without a registered provider', async t => {

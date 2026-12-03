@@ -26,11 +26,11 @@ description: 按包选择、接入和验证 Ainess。用于生成项目、装配
 | [@ainess/websocket](references/websocket.md) | 按目录装配名为 `.ws` 的端点，在独立或共享端口提供方法、事件和流。 |
 | [@ainess/websocket-client](references/websocket-client.md) | 从浏览器或 Node.js 调用 WebSocket 方法、接收流、收发事件和自动重连。 |
 | [@ainess/websocket-shared](references/websocket-shared.md) | 使用两端共用的 WebSocket 模式、消息和流类型。 |
-| [@ainess/model](references/model.md) | 定义和注入领域方法，用 `models` 装配目录，生成类型与运行清单。 |
+| [@ainess/model](references/model.md) | 定义和注入领域方法，用 `models` 装配目录，生成类型并分别管理开发和生产清单。 |
 | [@ainess/typeorm](references/typeorm.md) | 通过 Cordis 提供原生 TypeORM 数据源，复用仓储和事务。 |
 | [@ainess/ioredis](references/ioredis.md) | 通过 Cordis 复用 Redis 单节点、Sentinel 或 Cluster 客户端，并提供租约锁、限流、幂等与读穿缓存。 |
 | [@ainess/loader](references/loader.md) | 为目录插件复用文件扫描、默认导出解码和文件路由。 |
-| [@ainess/runtime](references/runtime.md) | 复用退避、计时边界、可取消等待和 Cordis Fiber 装配。 |
+| [@ainess/runtime](references/runtime.md) | 复用退避、计时边界、可取消等待及 Cordis 注入校验和 Fiber 装配。 |
 | [@ainess/rpc](references/rpc.md) | 在已知地址上建立可双向调用的 TCP 连接，发送单响应或流式 RPC。 |
 | [@ainess/registry-server](references/registry-server.md) | 监听注册中心端口，按连接管理服务登记并提供轮询选址。 |
 | [@ainess/registry-client](references/registry-client.md) | 登记、查询和选择服务地址，断线重连时恢复登记。 |

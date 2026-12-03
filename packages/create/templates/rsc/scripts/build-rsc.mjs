@@ -1,7 +1,7 @@
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildWeb } from '@ainess/rsc-site-build'
-import { build } from './build.mjs'
+import { runBuild } from './build.mjs'
 
 const release = process.argv[2]
 if (release) {
@@ -15,5 +15,5 @@ if (release) {
     buildId: basename(release),
   })
 } else {
-  await build({ part: 'rsc', development: process.env.NODE_ENV === 'development' })
+  await runBuild({ part: 'rsc', development: process.env.NODE_ENV === 'development' })
 }

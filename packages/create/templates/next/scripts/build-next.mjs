@@ -1,3 +1,3 @@
-import { build } from './build.mjs'
+import { runBuild } from './build.mjs'
 
-await build({ part: 'next' })
+await runBuild({ part: 'next' })

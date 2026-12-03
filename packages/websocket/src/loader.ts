@@ -1,6 +1,6 @@
 import { isPromise } from 'node:util/types'
 import { importModules, parseFileRoute, scanModules, type LoadModulesOptions, type ModuleFile } from '@ainess/loader'
-import { captureFiberScope } from '@ainess/runtime/cordis'
+import { captureFiberScope, normalizeInject } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import { registerRoute } from './route.js'
 import type { WebSocketRoute } from './types.js'
@@ -15,11 +15,8 @@ export interface WebSocketRouteDirectoryOptions extends WebSocketRoutesOptions {
   inject?: readonly string[]
 }
 
-export function websocketRoutes({ inject = [], ...options }: WebSocketRouteDirectoryOptions) {
-  const names: string[] | undefined = Array.isArray(inject) ? ['websocket', ...inject] : undefined
-  if (!names || names.some(name => typeof name !== 'string' || !name)) {
-    throw new TypeError('WebSocket route inject must be an array of non-empty service names')
-  }
+export function websocketRoutes({ inject, ...options }: WebSocketRouteDirectoryOptions) {
+  const names = ['websocket', ...normalizeInject(inject, 'WebSocket route inject')]
   return {
     name: 'websocket-routes',
     inject: [...new Set(names)],

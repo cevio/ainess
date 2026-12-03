@@ -18,6 +18,10 @@ test('exports a Cordis plugin named rsc-client', () => {
   assert.equal(rscClient({ directory: './release' }).name, 'rsc-client')
 })
 
+test('rejects empty Controller injection slots before creating a Cordis plugin', () => {
+  assert.throws(() => rscClient({ directory: './release', inject: new Array(1) }), TypeError)
+})
+
 test('rejects a Controller which did not go through the website build', async () => {
   const request = /** @type {Parameters<typeof renderPage>[0]} */ ({})
   await assert.rejects(renderPage(request, createElement('main')), /buildWeb/)

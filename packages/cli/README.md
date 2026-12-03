@@ -4,7 +4,7 @@
 
 ## 快速开始
 
-应用安装 `@ainess/cli`、`@ainess/framework`、`@deepseek-ai/cordis` 和 `@ainess/http`。将框架手册中的 HTTP 配置保存为应用根目录的 `ainess.config.mjs`。用下面的命令启动，访问 `http://127.0.0.1:3000/health` 应得到 `{"ok":true}`。用 `Ctrl+C` 停止应用。 [示例配置](../framework/README.md#快速开始)
+应用自行声明配置使用的 Framework 和插件依赖。下面的示例安装 `@ainess/cli`、`@ainess/framework`、`@deepseek-ai/cordis` 和 `@ainess/http`。将框架手册中的 HTTP 配置保存为应用根目录的 `ainess.config.mjs`。用下面的命令启动，访问 `http://127.0.0.1:3000/health` 应得到 `{"ok":true}`。用 `Ctrl+C` 停止应用。 [示例配置](../framework/README.md#快速开始)
 
 ```sh
 pnpm exec ainess start
@@ -34,7 +34,7 @@ pnpm exec -- ainess start --config-file ./dist/ainess.config.js --env-file .env
 
 ## 启动注册中心
 
-安装 CLI 后，可在没有应用配置的目录中运行。
+安装 `@ainess/cli` 后，可在没有应用配置的目录中运行。注册中心和配置中心命令都可以在仅安装 CLI 的独立项目中使用。
 
 ```sh
 pnpm exec ainess registry --port 9900

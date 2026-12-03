@@ -1,6 +1,6 @@
 import { defineApp, use } from '@ainess/framework'
 import { micro } from '@ainess/micro'
-import project from '../package.json' with { type: 'json' }
+import microService from '#micro-service' with { type: 'json' }
 
 const client = defineApp({
   plugins: {
@@ -16,7 +16,7 @@ const signal = AbortSignal.timeout(5_000)
 const running = await client.start({ signal })
 try {
   const input = new TextEncoder().encode(process.argv[2] ?? 'hello')
-  const output = await running.ctx.micro.request(project.name, 'echo', input, { signal })
+  const output = await running.ctx.micro.request(microService.name, 'echo', input, { signal })
   console.log(new TextDecoder().decode(output))
 } finally {
   await running.stop()

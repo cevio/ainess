@@ -16,7 +16,7 @@
 
 | 选项 | 契约 |
 | --- | --- |
-| `builds` | 以 `{ directory, renderer, functions?, artifact? }` 注册不可变产物。可传同一进程的 `openRscArtifact()` 句柄，并以 `artifact.root` 作为 `directory`。宿主从实际清单读取模块、构建、入口和函数 ID。同一个模块可以同时注册多个不同的构建。渲染器实现 `RscRenderer`，函数调用器实现 `RscFunctionInvoker`。 |
+| `builds` | 以 `{ directory, renderer, functions?, artifact? }` 注册不可变产物。宿主可复用同一 `@ainess/rsc` 模块实例生成的句柄，此时 `directory` 需匹配 `artifact.root`。省略句柄或传入宿主无法识别的句柄时，宿主使用配置的 `directory` 重新验件。宿主从实际清单读取模块、构建、入口和函数 ID。同一个模块可以同时注册多个不同的构建。渲染器实现 `RscRenderer`，函数调用器实现 `RscFunctionInvoker`。 |
 | `assetsPath` | 公开资源的根相对路径，如 `/rsc-assets`。占用其下的 GET 和 HEAD，按版本提供清单中的公开文件。路径使用字母、数字、点、下划线、连字符和 `~`，每段有实际名称。 |
 | `pages` | 每页指定 `path`、浏览器入口 `clientEntry` 和 `resolve(request, signal)`。该回调返回 `{ slots, title?, lang?, nonce? }`。每个 slot 指定 `{ target: { moduleId, buildId, entryId }, input, context }`。宿主按 slot 的位置为每次渲染分配独立的 React ID 前缀。可选 `importMap` 解析浏览器裸模块名，可选 `layout(views)` 渲染有序的 slot。 |
 | `action` | 可选 `{ path, authorize, maxRequestBytes? }`。在这条 POST 路由上，宿主先调用 `authorize(request, target)`，再读取参数并分派到匹配的模块、构建和函数。回调返回服务端上下文，也可抛出 HTTP 错误。请求参数默认至多 64 KiB。 |

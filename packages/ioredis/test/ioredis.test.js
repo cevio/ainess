@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { ioredis } from '@ainess/ioredis'
+import { caches } from '@ainess/ioredis/cache'
 import { Context } from '@deepseek-ai/cordis'
 import { Redis } from 'ioredis'
 import { testRedisCaches } from './cache-primitives.js'
@@ -15,6 +17,147 @@ import { testRedisPrimitives, testRedisStringNumbers } from './primitives.js'
 
 const hasRedisServer = process.platform !== 'win32'
   && spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
+
+/** @param {string} directory @param {string} socket */
+async function startRedis(directory, socket) {
+  const server = spawn('redis-server', [
+    '--port', '0', '--unixsocket', socket, '--save', '', '--appendonly', 'no',
+  ], { cwd: directory, stdio: ['ignore', 'pipe', 'inherit'] })
+  const exited = new Promise((resolve) => server.once('close', resolve))
+  await once(server, 'spawn')
+  for await (const line of createInterface({ input: server.stdout })) {
+    if (/ready to accept connections/i.test(line)) {
+      return async () => {
+        server.kill()
+        await exited
+      }
+    }
+  }
+  throw new Error('redis-server exited before it was ready')
+}
+
+test('provider disposal cancels queued cache work without waiting for Redis to reconnect', {
+  skip: !hasRedisServer && 'redis-server with Unix socket support is unavailable',
+  timeout: 10_000,
+}, async (t) => {
+  const app = new Context()
+  const directory = await mkdtemp(join(tmpdir(), 'ainess-redis-cache-queue-'))
+  const socket = join(directory, 'redis.sock')
+  let stopRedis = await startRedis(directory, socket)
+  t.after(async () => {
+    await stopRedis()
+    await rm(directory, { recursive: true, force: true })
+  })
+  const provider = await app.plugin(ioredis, {
+    path: socket, maxRetriesPerRequest: null, retryStrategy: () => 500,
+  }).await()
+  const redis = app.ioredis
+  assert.ok(redis instanceof Redis)
+  t.after(async () => {
+    redis.disconnect()
+    await app.fiber.dispose()
+  })
+
+  const file = join(directory, 'queue.cache.mjs')
+  await writeFile(file, `
+    import { defineCache } from ${JSON.stringify(import.meta.resolve('@ainess/ioredis/cache'))}
+    export default defineCache('queued', {
+      key: id => id, ttlMs: 60_000, load: () => 'preserved',
+    })
+  `)
+  /** @type {{ default: import('@ainess/ioredis/cache').CacheDefinition<'queued', string, string> }} */
+  const { default: definition } = await import(pathToFileURL(file).href)
+  await app.plugin(caches, { directory }).await()
+  const handle = app.caches.resolve(definition)
+  assert.equal(await handle.refresh('one'), 'preserved')
+  const [key] = await redis.keys('cache:v1:*')
+  assert.ok(key)
+  await redis.save()
+
+  const reconnecting = once(redis, 'reconnecting')
+  await stopRedis()
+  await reconnecting
+  const reading = handle.get('one').catch(error => error)
+  const invalidating = handle.invalidate('one').catch(error => error)
+  const timeout = AbortSignal.timeout(750)
+  try {
+    await Promise.race([
+      provider.dispose(),
+      once(timeout, 'abort').then(() => { throw new Error('Provider disposal waited for Redis to reconnect') }),
+    ])
+    assert.ok(await reading instanceof Error)
+    assert.ok(await invalidating instanceof Error)
+    assert.equal(redis.status, 'end')
+    assert.equal(app.get('ioredis', false), undefined)
+
+    stopRedis = await startRedis(directory, socket)
+    const fresh = new Redis({ path: socket })
+    try {
+      assert.equal(await fresh.get(key), '1:"preserved"')
+      assert.deepEqual(await fresh.keys('lock:cache:*'), [])
+    } finally {
+      fresh.disconnect()
+    }
+  } finally {
+    redis.disconnect()
+  }
+})
+
+test('root disposal closes Redis if the connection drops during dependent cleanup', {
+  skip: !hasRedisServer && 'redis-server with Unix socket support is unavailable',
+  timeout: 10_000,
+}, async (t) => {
+  const app = new Context()
+  const directory = await mkdtemp(join(tmpdir(), 'ainess-redis-drain-'))
+  const socket = join(directory, 'redis.sock')
+  const stopRedis = await startRedis(directory, socket)
+  await app.plugin(ioredis, { path: socket, maxRetriesPerRequest: null, retryStrategy: () => 500 }).await()
+  const redis = app.ioredis
+  assert.ok(redis instanceof Redis)
+  t.after(async () => {
+    redis.disconnect()
+    await app.fiber.dispose()
+    await stopRedis()
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  const cleanupStarted = new EventTarget()
+  let finish = () => {}
+  const gate = new Promise(resolve => { finish = () => resolve(undefined) })
+  const cleanup = { result: /** @type {unknown} */ (undefined) }
+  await app.plugin({
+    inject: ['ioredis'],
+    apply(ctx) {
+      ctx.effect(() => async () => {
+        cleanupStarted.dispatchEvent(new Event('start'))
+        await gate
+        cleanup.result = await ctx.ioredis.set('cleanup', 'complete').catch(error => error)
+      })
+    },
+  }).await()
+
+  const started = once(cleanupStarted, 'start', { signal: t.signal })
+  const stopping = app.fiber.dispose()
+  try {
+    await started
+    assert.equal(await redis.ping(), 'PONG')
+    const disconnected = once(redis, 'close', { signal: t.signal })
+    await stopRedis()
+    await disconnected
+    finish()
+    const timeout = AbortSignal.timeout(750)
+    await Promise.race([
+      stopping,
+      once(timeout, 'abort').then(() => { throw new Error('Root disposal waited for Redis to reconnect') }),
+    ])
+    assert.ok(cleanup.result instanceof Error)
+    assert.equal(redis.status, 'end')
+  } finally {
+    finish()
+    redis.disconnect()
+    await stopping
+  }
+})
 
 test('cache definitions and factories validate lease durations before using Redis', async (t) => {
   const { createRedisCache, defineCache } = await import('@ainess/ioredis/cache')
@@ -90,30 +233,16 @@ test('Redis is ready before injection, can reconnect, and closes after consumer 
   const app = new Context()
   const directory = await mkdtemp(join(tmpdir(), 'ainess-redis-'))
   const socket = join(directory, 'redis.sock')
-  const server = spawn('redis-server', [
-    '--port', '0', '--unixsocket', socket, '--save', '', '--appendonly', 'no',
-  ], { cwd: directory, stdio: ['ignore', 'pipe', 'inherit'] })
-  const exited = new Promise((resolve) => server.once('close', resolve))
+  const stopRedis = await startRedis(directory, socket)
 
   t.after(async () => {
     try {
       await app.fiber.dispose()
     } finally {
-      server.kill()
-      await exited
+      await stopRedis()
       await rm(directory, { recursive: true, force: true })
     }
   })
-
-  await once(server, 'spawn')
-  let serverReady = false
-  for await (const line of createInterface({ input: server.stdout })) {
-    if (/ready to accept connections/i.test(line)) {
-      serverReady = true
-      break
-    }
-  }
-  assert.ok(serverReady, 'redis-server exited before it was ready')
 
   /** @type {string | null} */
   let valueAtStartup = null

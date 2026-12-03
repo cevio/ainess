@@ -10,7 +10,7 @@ import { openRscArtifact } from '@ainess/rsc/artifact'
 import { startRscArtifactWorker } from '@ainess/rsc/worker'
 import { mountRscHostRenderer, type RscHostActions, type RscHostRenderer } from '@ainess/rsc-host'
 import { waitForSignal } from '@ainess/runtime/abort'
-import { watchStartupInterruption } from '@ainess/runtime/cordis'
+import { normalizeInject, watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import { createElement, type ComponentType, type ReactElement, type ReactNode } from 'react'
 import { isValidElementType } from 'react-is'
@@ -127,11 +127,7 @@ function createPageRenderer(
 
 /** Install the build, public files and compiled controllers using the existing HTTP service. */
 export function rscClient(options: WebOptions) {
-  const inject = options.inject ?? []
-  if (!Array.isArray(inject) || inject.some(name => typeof name !== 'string' || !name)) {
-    throw new TypeError('Web Controller inject must be an array of service names')
-  }
-  const required: string[] = ['http', ...inject]
+  const required = ['http', ...normalizeInject(options.inject, 'Web Controller inject')]
   return {
     name: 'rsc-client',
     inject: required,

@@ -105,7 +105,7 @@ export async function createProject(options: CreateProjectOptions): Promise<Crea
 
   const files = new Map<string, Buffer | string>(Object.entries({
     ...await renderProjectFiles(name, selected, registry),
-    [join('src', 'ainess.config.ts')]: renderAppConfig(name, selected),
+    [join('src', 'ainess.config.ts')]: renderAppConfig(selected),
   }))
   for (const template of ['base', ...selected]) {
     await collectTemplate(files, template, join(templatesDirectory, template))

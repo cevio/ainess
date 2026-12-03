@@ -53,7 +53,7 @@ await app.plugin(ioredis, {
 - 在同一 Cordis 隔离作用域内由一个 Fiber 提供 `ioredis`。消费插件声明 `inject: ['ioredis']` 并复用客户端执行命令，避免按请求创建连接。需要订阅或长期阻塞命令时，为它们使用专用连接，并由创建者负责清理。 [ioredis Pub/Sub](https://github.com/redis/ioredis/blob/v5.11.1/README.md#pubsub)
 - 插件设置 `lazyConnect: true` 后主动调用 `connect()`，首次连接成功后消费者才激活。启动期间暂停客户端的 `retryStrategy` 或 `clusterRetryStrategy`，首次失败通过 `Fiber.await()` 报告，失败的连接和服务注册由提供者回收。
 - 首次连接结束后恢复原生重连策略。应用在重连期间按 ioredis 的命令队列、超时和失败策略处理中途断线。服务的初次激活与之后单条命令的成功是两个独立条件。 [ioredis 重连与连接事件](https://github.com/redis/ioredis/blob/v6.1.0/README.md#auto-reconnect)
-- 卸载时依赖方先清理，提供者再断开客户端、等待命令连接关闭。卸载或替换仍在启动的提供者或上层插件会中断旧握手。集群的迟到就绪和槽位刷新也由插件处理。消费者通过 Fiber 或应用的 `stop()` 触发托管连接清理。
+- 卸载提供者或应用时，就绪的 Redis 连接仍供依赖方清理，之后由提供者断开并等待连接关闭。连接已离线或在清理中断开时，提供者提前结束原生队列与重连，排队的命令会失败。已交付到 Redis 的命令仍可能已执行。卸载或替换仍在启动的提供者或上层插件会中断旧握手。集群的迟到就绪和槽位刷新也由插件处理。
 
 ## 租约锁、限流和幂等
 
@@ -189,13 +189,13 @@ try {
 
 ### 按目录装配缓存
 
-每个缓存模块默认导出 `defineCache(name, options)` 返回的 `CacheDefinition<Name, Params, Value>`。定义名是非空且不含点号的服务名，`namespace` 默认取定义名，`inject` 列出回源依赖的 Cordis 服务。目录定义的回源函数签名是 `load(params, dependencies, signal)`，`dependencies` 从 `inject` 推导。
+每个缓存模块默认导出 `defineCache(name, options)` 返回的 `CacheDefinition<Name, Params, Value>`。定义名是非空且不含点号的服务名，`namespace` 默认取定义名。`inject` 列出回源依赖的 Cordis 服务，数组的每个位置须为非空服务名。目录定义的回源函数签名是 `load(params, dependencies, signal)`，`dependencies` 从 `inject` 推导。
 
 在 Framework 的 `plugins` 中配置 `use(ioredis, options)`、业务查询服务和 `use(caches, { directory })`。启动时 `caches` 通过 `@ainess/loader` 扫描并导入缓存定义，默认读取 `*.cache.js` 和 `*.cache.mjs`。`CacheDirectoryOptions.directory` 指向已存在的目录，接受工作目录相对路径、绝对路径或文件 URL，`extensions` 可替换默认扩展名列表。用 `new URL('./caches/', import.meta.url)` 可以从配置文件的位置定位编译后的目录。 [可运行的 Framework 目录示例](../../skills/ainess/references/ioredis.md#按目录装配并调用缓存)
 
 目录装配先校验定义和名称冲突，再装配各定义的 `caches.<name>` 服务，并以 `caches` 提供 `CacheRegistry`。用原生 Cordis 安装时，`await app.plugin(caches, options).await()` 等待目录装配。每个缓存独立等待自己的业务依赖。消费插件从目录导入同一个定义，在 `inject` 中声明 `['caches', definition.serviceKey]`，再用 `ctx.caches.resolve(definition)` 取得带类型的句柄。解析未就绪或不属于当前目录装配的定义会抛出错误。调用 `read(params)` 且缓存未命中时，才执行对应的 `load`。在独立的 Cordis 作用域装配多套目录时，将 `caches` 和相应的 `caches.<name>` 服务一起隔离。Redis 键仍由客户端前缀和缓存命名空间等配置决定。
 
-导入或注册定义失败时，启动错误报告来源文件并撤销本批注册。目录卸载或依赖失效时，相应缓存句柄停止接收新操作，向运行中的回源发出取消信号，并等待已接收的操作结束。缓存数据由 Redis TTL 回收，连接由 `ioredis` 插件管理。 [模块扫描与导入](../loader/README.md)
+导入或注册定义失败时，启动错误报告来源文件并撤销本批注册。目录卸载或依赖失效时，相应缓存句柄停止接收新操作，向运行中的回源发出取消信号，结束等待中的租约重试，并等待当前操作结束。单独卸载目录时，在用的共享客户端继续按原生策略处理已提交的命令，包括断线时的离线队列。缓存数据由 Redis TTL 回收，连接由 `ioredis` 插件管理。 [模块扫描与导入](../loader/README.md)
 
 ## 验证
 

@@ -1,5 +1,6 @@
-import { captureFiberScope } from '@ainess/runtime/cordis'
-import type { DependencyName as Dependency, InjectedServices } from '@ainess/runtime/cordis'
+import {
+  captureFiberScope, normalizeInject, type DependencyName as Dependency, type InjectedServices,
+} from '@ainess/runtime/cordis'
 import { importModules, scanModules, type LoadModulesOptions } from '@ainess/loader'
 import type { Context, Fiber, FiberState } from '@deepseek-ai/cordis'
 import { prepareRedisCache, type RedisCache, type RedisCacheOptions } from './cache-store.js'
@@ -49,11 +50,7 @@ export function defineCache<const Name extends string, Params, Value, const Inje
     throw new TypeError('Cache name must be a non-empty service name without dots')
   }
   if (typeof load !== 'function') throw new TypeError('Cache load must be a function')
-  if (inject !== undefined && !Array.isArray(inject)) throw new TypeError('Cache inject must be an array of service names')
-  const names: readonly Dependency[] = [...new Set(inject ?? [])]
-  if (names.some(name => typeof name !== 'string' || !name)) {
-    throw new TypeError('Cache inject entries must be non-empty service names')
-  }
+  const names = [...new Set(normalizeInject<Inject[number]>(inject, 'Cache inject'))]
   const prepare = prepareRedisCache({ ...options, namespace })
   const definition = Object.freeze({ name, serviceKey: `caches.${name}` }) as CacheDefinition<Name, Params, Value>
   definitions.set(definition, {
@@ -67,7 +64,7 @@ export function defineCache<const Name extends string, Params, Value, const Inje
         const result = await load(params, dependencies, signal)
         signal.throwIfAborted()
         return result
-      })
+      }, lifetime)
     },
   })
   return definition

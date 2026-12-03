@@ -1,5 +1,5 @@
 import { hasStandardSchemaValidator } from '@ainess/runtime'
-import type { DependencyName as Dependency, InjectedServices } from '@ainess/runtime/cordis'
+import { normalizeInject, type DependencyName as Dependency, type InjectedServices } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 
@@ -40,13 +40,7 @@ export function defineModelOperation<
   if (!hasStandardSchemaValidator(schema)) {
     throw new TypeError('Model operation schema must provide Standard Schema validation')
   }
-  if (options.inject !== undefined && !Array.isArray(options.inject)) {
-    throw new TypeError('Model operation inject must be an array of service names')
-  }
-  const inject = [...(options.inject ?? [])]
-  if (inject.some(name => typeof name !== 'string' || !name)) {
-    throw new TypeError('Model operation inject entries must be non-empty service names')
-  }
+  const inject = normalizeInject<Inject[number]>(options.inject, 'Model operation inject')
 
   return {
     inject,

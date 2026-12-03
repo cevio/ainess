@@ -25,4 +25,6 @@ console.log(manifest.pages)
 
 `root` 默认是当前目录，`controllers` 默认为 `src/controllers`，`publicDir` 默认为 `public`，`layout` 需要默认导出接收 `children` 的客户端兼容组件。Controller 中直接使用导入绑定调用 `renderPage(request, <Page />)`。同一次 Controller 编译共享解析到同一页面文件的源码检查，并按各调用的位置报告错误。
 
+Controller 可以用 `Parameters<typeof Page>[0]` 从页面组件推断 props。改写页面调用后，只用于类型的页面导入会移除，仍被用作运行时值的导入会保留。
+
 输出目录必须是新路径，父目录应已存在。构建失败或调用者通过 `signal` 取消时会清理本次暂存目录。浏览器样式和资源正常发布；需要从 Node 动态读取旧版私有 SSR CSS 产物时传 `retainSsrCssAssets: true`。 [独立 RSC 构建](rsc-build.md)

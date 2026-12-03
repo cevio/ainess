@@ -355,6 +355,10 @@ if (process.env.AINESS_CREATOR_TEST_PID && process.argv[1]?.endsWith(starter)) {
   await pnpm(tools, ['install', '--no-frozen-lockfile'])
   const { stdout: fullHelp } = await pnpm(tools, ['exec', 'ainess', '--help'])
   for (const name of ['start', 'registry', 'config-center']) assert.match(fullHelp, new RegExp('^\\s+' + name + '\\b', 'm'))
+  const { stdout: toolGraph } = await pnpm(tools, ['list', '--prod', '--depth', 'Infinity', '--json'])
+  /** @type {InstalledPackage[]} */
+  const toolPackages = JSON.parse(toolGraph)
+  assert.deepEqual(toolPackages.flatMap(app => installedPaths(app, /^@ainess\/framework$/)), [])
   const { stdout: rscHelp } = await pnpm(tools, ['exec', 'ainess-rsc', '--help'])
   assert.match(rscHelp, /ainess-rsc build <config-file>/)
   assert.match(rscHelp, /ainess-rsc verify <artifact-directory>/)
@@ -369,6 +373,12 @@ if (process.env.AINESS_CREATOR_TEST_PID && process.argv[1]?.endsWith(starter)) {
         npm_config_registry: registry,
       })
       await access(join(cwd, '.gitignore'))
+      if (templates.join(',') === 'micro') {
+        const manifestFile = join(cwd, 'package.json')
+        const manifest = JSON.parse(await readFile(manifestFile, 'utf8'))
+        manifest.name = 'renamed-micro-package'
+        await writeFile(manifestFile, JSON.stringify(manifest, null, 2) + '\n')
+      }
       await writeFile(join(cwd, '.npmrc'), npmrc)
       await pnpm(cwd, ['install', '--no-frozen-lockfile'])
       if (templates.join(',') === 'next') {

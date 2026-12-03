@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import files, { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { models } from '@ainess/model'
 import * as typegen from '@ainess/model/typegen'
+import { Context } from '@deepseek-ai/cordis'
 
 const exec = promisify(execFile)
 const tsc = fileURLToPath(new URL('./bin/tsc', import.meta.resolve('typescript/package.json')))
@@ -277,6 +280,109 @@ test('a superseded build cannot replace the manifest for the current declaration
   assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')).files, ['second.model.js'])
 })
 
+test('the declaration generation distinguishes different runtime extensions for the same source', async t => {
+  const project = await mkdtemp(fileURLToPath(new URL('.typegen-', import.meta.url)))
+  t.after(() => rm(project, { recursive: true, force: true }))
+  const config = join(project, 'ainess.models.json')
+  const source = join(project, 'src/models')
+  const runtime = join(project, 'dist/models')
+  await mkdir(source, { recursive: true })
+  await mkdir(runtime, { recursive: true })
+  await writeFile(config, '{}')
+  await writeFile(join(source, 'example.model.ts'), '')
+  await writeFile(join(runtime, 'example.model.js'), '')
+  await writeFile(join(runtime, 'example.model.ts'), '')
+  const publishOld = await prepareModelBuild(config)
+  await writeFile(config, JSON.stringify({ runtimeExtensions: ['.ts'] }))
+  await (await prepareModelBuild(config))()
+  await assert.rejects(publishOld, /Model declaration .*changed after preparing/)
+  const manifest = await readFile(join(runtime, '.ainess-models.json'), 'utf8')
+  assert.deepEqual(JSON.parse(manifest).files, ['example.model.ts'])
+})
+
+test('concurrent processes coordinate declaration generation and manifest publication', { timeout: 8_000 }, async t => {
+  const project = await realpath(await mkdtemp(fileURLToPath(new URL('.typegen-', import.meta.url))))
+  t.after(() => rm(project, { recursive: true, force: true }))
+  const config = join(project, 'ainess.models.json')
+  const source = join(project, 'src/models')
+  const runtime = join(project, 'dist/models')
+  const manifest = join(runtime, '.ainess-models.json')
+  await mkdir(source, { recursive: true })
+  await mkdir(runtime, { recursive: true })
+  await writeFile(config, '{}')
+  await writeFile(join(source, 'old.model.ts'), '')
+  await writeFile(join(runtime, 'old.model.js'), '')
+  const publishOld = await prepareModelBuild(config)
+  const gate = new EventEmitter()
+  const writingManifest = once(gate, 'writing')
+  const continuePublication = once(gate, 'continue')
+  const originalRename = files.rename
+  const observer = t.mock.method(files, 'rename', async (/** @type {string} */ from, /** @type {string} */ to) => {
+    if (to === manifest) {
+      gate.emit('writing')
+      await continuePublication
+    }
+    await originalRename(from, to)
+  })
+  syncBuiltinESMExports()
+  const older = publishOld()
+  try {
+    await Promise.race([writingManifest, older])
+    await originalRename(join(source, 'old.model.ts'), join(source, 'new.model.ts'))
+    await writeFile(join(runtime, 'new.model.js'), '')
+    const newer = exec(process.execPath, ['--input-type=module', '-e', `
+      import { prepareModelBuild } from ${JSON.stringify(import.meta.resolve('@ainess/model/typegen'))}
+      await (await prepareModelBuild(process.argv[1]))()
+    `, config])
+    try {
+      await Promise.race([newer, delay(700)])
+    } finally {
+      gate.emit('continue')
+      await Promise.all([older, newer])
+    }
+    assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')).files, ['new.model.js'])
+  } finally {
+    gate.emit('continue')
+    await older.catch(() => {})
+    observer.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test('watching Model sources preserves the deployable manifest until a build publishes', async t => {
+  const project = await mkdtemp(fileURLToPath(new URL('.typegen-', import.meta.url)))
+  t.after(() => rm(project, { recursive: true, force: true }))
+  const config = join(project, 'ainess.models.json')
+  const source = join(project, 'src/models')
+  const runtime = join(project, 'dist/models')
+  const manifest = join(runtime, '.ainess-models.json')
+  await mkdir(source, { recursive: true })
+  await mkdir(runtime, { recursive: true })
+  await writeFile(config, '{}')
+  await writeFile(join(source, 'old.model.ts'), '')
+  await writeFile(join(runtime, 'old.model.js'), `import { defineModel } from '@ainess/model'
+    export default defineModel('old', {})`)
+  await (await prepareModelBuild(config))()
+  await rename(join(source, 'old.model.ts'), join(source, 'new.model.ts'))
+
+  const stop = await watchModelTypes(config)
+  const production = new Context()
+  const development = new Context()
+  t.after(async () => {
+    await stop()
+    await Promise.all([production.fiber.dispose(), development.fiber.dispose()])
+  })
+  assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')).files, ['old.model.js'])
+  await production.plugin(models, { config }).await()
+  assert.ok(production.get('models.old'))
+
+  await writeFile(join(runtime, 'new.model.js'), `import { defineModel } from '@ainess/model'
+    export default defineModel('new', {})`)
+  await development.plugin(models, { config, mode: 'development' }).await()
+  assert.ok(development.get('models.new'))
+  assert.equal(development.get('models.old'), undefined)
+})
+
 test('the dev hook tracks Model changes until its cleanup function runs', { timeout: 12000 }, async (t) => {
   const project = await mkdtemp(fileURLToPath(new URL('.typegen-', import.meta.url)))
   t.after(() => rm(project, { recursive: true, force: true }))
@@ -324,7 +430,7 @@ test('the dev hook tracks Model changes until its cleanup function runs', { time
   }
   assert.deepEqual(errors, [])
   const declaration = await readFile(output, 'utf8')
-  const manifest = await readFile(join(project, 'dist', 'models', '.ainess-models.json'), 'utf8')
+  const manifest = await readFile(join(project, 'dist', 'models', '.ainess-models.dev.json'), 'utf8')
   assert.deepEqual(JSON.parse(manifest).files, ['products.model.mjs'])
   await rm(join(directory, 'products.model.mts'))
   await delay(150)
@@ -336,7 +442,7 @@ test('the next Model update succeeds when the error reporter throws', { timeout:
   t.after(() => rm(project, { recursive: true, force: true }))
   const config = join(project, 'ainess.models.json')
   const directory = join(project, 'src', 'models')
-  const manifest = join(project, 'dist', 'models', '.ainess-models.json')
+  const manifest = join(project, 'dist', 'models', '.ainess-models.dev.json')
   const original = join(directory, 'orders.model.ts')
   const conflicting = join(directory, 'orders.model.js')
   await mkdir(directory, { recursive: true })
@@ -371,6 +477,99 @@ test('the next Model update succeeds when the error reporter throws', { timeout:
     const [warning] = emitWarning.mock.calls[0].arguments
     assert.ok(warning instanceof AggregateError)
     assert.deepEqual(warning.errors, [error, reportingFailure])
+  } finally {
+    await stop()
+  }
+})
+
+test('a symlinked Model declaration does not keep retriggering its watcher', { timeout: 6_000 }, async t => {
+  const project = await mkdtemp(fileURLToPath(new URL('.typegen-', import.meta.url)))
+  t.after(() => rm(project, { recursive: true, force: true }))
+  const config = join(project, 'ainess.models.json')
+  const source = join(project, 'src', 'models')
+  const manifest = join(project, 'dist', 'models', '.ainess-models.dev.json')
+  await mkdir(source, { recursive: true })
+  await files.symlink(source, join(project, 'src', 'types'), 'junction')
+  await writeFile(config, JSON.stringify({ declaration: 'types/models.generated.d.ts' }))
+  await writeFile(join(source, 'first.model.ts'), 'export default {}')
+
+  const { default: lockfile } = await import('proper-lockfile')
+  const acquire = t.mock.method(lockfile, 'lock')
+  /** @type {unknown[]} */
+  const errors = []
+  const stop = await watchModelTypes(config, error => errors.push(error))
+  try {
+    const initial = acquire.mock.callCount()
+    assert.ok(initial >= 1)
+    await delay(425)
+    const idle = acquire.mock.callCount()
+    assert.ok(idle <= initial + 2, `The idle watcher acquired the declaration lock ${idle} times`)
+
+    await writeFile(join(source, 'second.model.ts'), 'export default {}')
+    const signal = AbortSignal.timeout(3_000)
+    while (!JSON.parse(await readFile(manifest, 'utf8')).files.includes('second.model.js')) {
+      await delay(25, undefined, { signal })
+    }
+    assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')).files, ['first.model.js', 'second.model.js'])
+    const updated = acquire.mock.callCount()
+    assert.ok(updated > idle)
+    await delay(425)
+    const idleAfterUpdate = acquire.mock.callCount()
+    assert.ok(idleAfterUpdate <= updated + 2, `The completed update retriggered the watcher ${idleAfterUpdate - updated} times`)
+    assert.deepEqual(errors, [])
+  } finally {
+    await stop()
+  }
+})
+
+test('Model watch follows a symlink through retargeting and recreation of its external target', {
+  timeout: 8_000,
+}, async t => {
+  const project = await mkdtemp(fileURLToPath(new URL('.typegen-', import.meta.url)))
+  t.after(() => rm(project, { recursive: true, force: true }))
+  const config = join(project, 'ainess.models.json')
+  const source = join(project, 'src')
+  const alias = join(source, 'models')
+  const first = join(source, 'features')
+  const second = join(project, 'shared')
+  const manifest = join(project, 'dist', 'models', '.ainess-models.dev.json')
+  for (const directory of [first, second]) await mkdir(directory, { recursive: true })
+  await writeFile(config, '{}')
+  await files.symlink(first, alias, 'junction')
+  await writeFile(join(first, 'first.model.ts'), 'export default {}')
+  await writeFile(join(second, 'second.model.ts'), 'export default {}')
+  const errors = /** @type {unknown[]} */ ([])
+  const stop = await watchModelTypes(config, error => errors.push(error))
+  /** @param {string[]} paths */
+  async function expectFiles(paths) {
+    const signal = AbortSignal.timeout(1_500)
+    let current = JSON.parse(await readFile(manifest, 'utf8')).files
+    while (!signal.aborted && JSON.stringify(current) !== JSON.stringify(paths)) {
+      await delay(25)
+      current = JSON.parse(await readFile(manifest, 'utf8')).files
+    }
+    assert.deepEqual(current, paths)
+  }
+  try {
+    await expectFiles(['first.model.js'])
+    await writeFile(join(first, 'inside.model.ts'), 'export default {}')
+    await expectFiles(['first.model.js', 'inside.model.js'])
+
+    await rm(alias)
+    await files.symlink(second, alias, 'junction')
+    await expectFiles(['second.model.js'])
+    await writeFile(join(second, 'outside.model.ts'), 'export default {}')
+    await expectFiles(['outside.model.js', 'second.model.js'])
+    const output = await readFile(join(source, 'models.generated.d.ts'), 'utf8')
+    assert.match(output, /\.\/models\/outside\.model\.js/)
+    assert.doesNotMatch(output, /inside\.model\.js/)
+
+    await rename(second, join(project, 'retired'))
+    await expectFiles([])
+    await mkdir(second)
+    await writeFile(join(second, 'restored.model.ts'), 'export default {}')
+    await expectFiles(['restored.model.js'])
+    assert.deepEqual(errors, [])
   } finally {
     await stop()
   }

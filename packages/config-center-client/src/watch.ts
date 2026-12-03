@@ -2,6 +2,7 @@ import { addAbortListener } from 'node:events'
 import { isDeepStrictEqual } from 'node:util'
 import { RpcError } from '@ainess/rpc'
 import type { ConfigSnapshot } from './protocol.js'
+import { ownParsedSnapshot, type ParsedSnapshot } from './snapshot.js'
 import { retryable, type configWatchSource } from './watch-source.js'
 
 export interface WatchedConfig<T> {
@@ -16,22 +17,26 @@ interface WatchOptions<T> {
   report: (error: unknown) => void
 }
 
-function notify<T>(listener: (value: Readonly<T>) => void, value: Readonly<T>, report: WatchOptions<T>['report']): void {
+function notify<T>(
+  listener: (value: Readonly<T>) => void,
+  value: ParsedSnapshot<T>,
+  report: WatchOptions<T>['report'],
+): void {
   try {
-    void Promise.resolve(listener(value)).catch(report)
+    void Promise.resolve(listener(value.read())).catch(report)
   } catch (error) {
     report(error)
   }
 }
 
-function parseCandidate<T>(parse: WatchOptions<T>['parse'], snapshot: ConfigSnapshot): Readonly<T> {
+function parseCandidate<T>(parse: WatchOptions<T>['parse'], snapshot: ConfigSnapshot): ParsedSnapshot<T> {
   const value = parse(snapshot)
   if (value !== null && (typeof value === 'object' || typeof value === 'function')
     && typeof (value as { then?: unknown }).then === 'function') {
     void Promise.resolve(value).catch(() => {})
     throw new TypeError('Configuration parser must return synchronously')
   }
-  return Object.freeze(value)
+  return ownParsedSnapshot(value)
 }
 
 export function startWatch<T>(
@@ -39,7 +44,7 @@ export function startWatch<T>(
 ) {
   const { signal } = lifecycle
   const listeners = new Set<(value: Readonly<T>) => void>()
-  let latest: Readonly<T>
+  let latest: ParsedSnapshot<T>
   let binding: WatchedConfig<T> | undefined
   let resolveReady!: (value: WatchedConfig<T>) => void
   let rejectReady!: (reason: unknown) => void
@@ -53,10 +58,10 @@ export function startWatch<T>(
 
   const accept = (snapshot: ConfigSnapshot) => {
     if (signal.aborted) return
-    let value: Readonly<T>
+    let value: ParsedSnapshot<T>
     try {
       value = parseCandidate(options.parse, snapshot)
-      if (binding && isDeepStrictEqual(value, latest)) return
+      if (binding && isDeepStrictEqual(value.value, latest.value)) return
     } catch (error) {
       if (binding) options.report(error)
       else rejectReady(new TypeError('Invalid initial configuration snapshot', { cause: error }))
@@ -67,8 +72,8 @@ export function startWatch<T>(
       for (const listener of Array.from(listeners)) notify(listener, value, options.report)
     } else {
       binding = Object.freeze({
-        initial: value,
-        latest: () => latest,
+        get initial() { return value.read() },
+        latest: () => latest.read(),
         onChange(listener: (value: Readonly<T>) => void) {
           signal.throwIfAborted()
           listeners.add(listener)

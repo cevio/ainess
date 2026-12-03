@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import type { HttpRouteMiddleware } from '@ainess/http'
 import { RscFunctionError, RscRenderError, type RscFunctionInvoker, type RscRenderer } from '@ainess/rsc'
-import { assertVerifiedRscArtifact, openRscArtifact, type VerifiedRscArtifact } from '@ainess/rsc/artifact'
+import { isVerifiedRscArtifact, openRscArtifact, type VerifiedRscArtifact } from '@ainess/rsc/artifact'
 import { createRscClientModuleLoader, type RscClientBuild } from '@ainess/rsc/flight/modules'
 import { createRscAssetHandler } from '@ainess/rsc/http'
 import { isRscIdentifier, type RscManifest } from '@ainess/rsc/manifest'
@@ -111,11 +111,11 @@ async function loadBuild(build: RscHostBuild, assetsPath: string, signal?: Abort
   if (typeof renderer?.render !== 'function' || (functions !== undefined && typeof functions?.invoke !== 'function')) {
     throw new TypeError('RSC host build requires a renderer and accepts an optional function invoker')
   }
-  if (verified !== undefined) {
-    assertVerifiedRscArtifact(verified)
-    if (resolve(directory) !== verified.root) throw new TypeError('RSC host build directory does not match its artifact')
+  const local = isVerifiedRscArtifact(verified) ? verified : undefined
+  if (local && resolve(directory) !== local.root) {
+    throw new TypeError('RSC host build directory does not match its artifact')
   }
-  const artifact = verified ?? await openRscArtifact(directory, { signal })
+  const artifact = local ?? await openRscArtifact(directory, { signal })
   const { root, manifest } = artifact
   const { entries } = manifest
   const prefix = `${assetsPath}/${buildKey(manifest)}`

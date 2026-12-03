@@ -68,6 +68,14 @@ export default defineApp({
 - `readConfigValue(snapshot, namespace, path)` 在本地投影中按命名空间和路径段取值，也支持取已订阅父对象或数组内的子项。缺失返回 `undefined`，YAML 空值保留为 `null`。主入口还导出 `ConfigPath`、`ConfigSnapshot`、`ConfigSubscription`、`ConfigValue` 和 `WatchConfigOptions`。
 - `@ainess/config-center-client/protocol` 从 [配置中心共享协议](../config-center-shared/README.md) 重导出 `configWatchMethod`、`configCenterServiceId`、`ConfigWatchRequest`、`ConfigMessage` 与对应版本和值类型，供 Server 或自定义端点复用。`encodeConfigWatchRequest()` 和 `decodeConfigWatchRequest()` 编解码单帧请求。`encodeConfigMessage()`、`configMessageFrames()` 和 `decodeConfigMessages()` 编解码带长度前缀的流式消息，单条消息限 8 MiB。路径比较、取值和文件映射校验也使用该入口的共享函数。
 
+### 解析结果的快照
+
+客户端持有自己的解析结果用于变更比较。普通对象、空原型记录和数组的数据属性递归复制并冻结。同一份由这些容器和基本值组成的快照可重复读取，返回同一个对象。
+
+当解析结果包含 `Date`、`Map`、`Set`、`ArrayBuffer`、`SharedArrayBuffer`、标准类型化数组、`DataView` 或 Node.js `Buffer` 时，每次访问 `initial`、调用 `latest()` 或送达单个监听器都生成独立副本。副本保留这些类型、集合成员、二进制数据和快照内的引用关系。修改副本中的可变数据不会影响比较、其他读者或后续通知。
+
+标准二进制值的副本保留底层字节和当前视图范围。需要一同发布自定义元数据时，可以将它和二进制值放在同一个普通记录里。访问器保留原有求值行为。函数、自定义类实例（包括内置类型的子类）以及其他未列出的对象保留原引用。若需要隔离这些值持有的可变状态，可在 `parse` 中将它们转换为上述数据类型。
+
 ## 生命周期
 
 同一根 Context 内，相同显式地址或同一 Registry 实例、相同规范化订阅和相同 `idleTimeoutMs` 的视图共用一条配置 TCP 连接和 Watch。准备请求时生成的已校验订阅用于本地投影，对应的字节用于匹配共享流和发送。订阅列表可包含多份配置。每个视图独立应用 `parse`、`initialTimeoutMs` 与 `onError`，其首份快照校验失败时拒绝该视图激活。工作中的流断开或空闲超时后，以带抖动的退避重连。Registry 模式每次重新选址，重订阅用新快照完整替换投影，包括补齐删除。

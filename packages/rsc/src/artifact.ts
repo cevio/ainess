@@ -12,8 +12,13 @@ export interface VerifiedRscArtifact {
 
 const verifiedArtifacts = new WeakSet<VerifiedRscArtifact>()
 
+/** Checks whether this module instance opened the immutable artifact. */
+export function isVerifiedRscArtifact(value: unknown): value is VerifiedRscArtifact {
+  return typeof value === 'object' && value !== null && verifiedArtifacts.has(value as VerifiedRscArtifact)
+}
+
 export function assertVerifiedRscArtifact(artifact: VerifiedRscArtifact): void {
-  if (!verifiedArtifacts.has(artifact)) throw new TypeError('Expected an artifact from openRscArtifact()')
+  if (!isVerifiedRscArtifact(artifact)) throw new TypeError('Expected an artifact from openRscArtifact()')
 }
 
 export async function readRscArtifactFile(

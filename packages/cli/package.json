@@ -1,6 +1,6 @@
 {
   "name": "@ainess/cli",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "publishConfig": {
     "access": "public"
   },
@@ -17,9 +17,6 @@
     "@ainess/config-center-server": "workspace:*",
     "@ainess/registry-server": "workspace:*",
     "commander": "15.1.0"
-  },
-  "peerDependencies": {
-    "@ainess/framework": "workspace:^"
   },
   "devDependencies": {
     "@ainess/config-center-client": "workspace:*",

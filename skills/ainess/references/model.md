@@ -79,6 +79,6 @@ await publish()
 
 运行 `node build.mjs`。编译成功后，发布函数核对清单所列 Model 产物和当前声明再写入清单。给 `models` 传入指向同一配置的 `{ config }`。例如入口位于 `dist/greeting.js` 时，用 `new URL('../ainess.models.json', import.meta.url)`。部署时带上配置、编译产物及 `dist/models/.ainess-models.json`，以便运行时直接加载清单所列文件。
 
-开发流程可用 `watchModelTypes(config, reportError)` 更新声明和清单，退出时等待返回的关闭函数。错误回调失败时由 Node.js 发出警告，后续生成继续。应用的编译工具和进程管理器负责更新运行产物和重启。 [完整 TypeScript 示例](https://github.com/cevio/ainess/blob/main/packages/model/README.md#快速开始)
+开发流程可用 `watchModelTypes(config, reportError)` 更新声明和 `.ainess-models.dev.json`，并在开发应用使用 `use(models, { config, mode: 'development' })`。监听跟随 Model 源目录的符号链接目标，并在外部目标重建时自动恢复。退出时等待返回的关闭函数。错误回调失败时由 Node.js 发出警告，后续生成继续。应用的编译工具和进程管理器负责更新运行产物和重启。生产清单由 `prepareModelBuild()` 的返回函数校验并发布。 [完整 TypeScript 示例](https://github.com/cevio/ainess/blob/main/packages/model/README.md#快速开始)
 
 确保每个 Model 源文件对应唯一的运行时产物路径。比如默认配置下，同目录的 `notes.model.ts` 和 `notes.model.js` 都会映射到 `notes.model.js`，准备构建时会报冲突。

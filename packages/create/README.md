@@ -30,7 +30,11 @@ pnpm start
 
 HTTP 可设 `HTTP_HOST`、`HTTP_PORT`。独立 WebSocket 可设 `WEBSOCKET_HOST`、`WEBSOCKET_PORT`。Micro 可设 `MICRO_HOST`、`MICRO_PORT`，默认在 `127.0.0.1:3001` 监听，并启动端口 `9900` 的本地 Registry。连接独立 Registry 时设置 `REGISTRY_LISTEN=false`、`REGISTRY_HOST` 和 `REGISTRY_PORT`。
 
+Micro 的注册和 `pnpm check:rpc` 共用项目根目录的 `micro-service.json`，初始服务名为创建时的项目名。修改 `package.json` 的 `name` 后继续使用原服务名。要更换注册名，编辑 `micro-service.json` 后重启服务。只部署构建产物时，将这个文件和 `package.json` 一同部署。
+
 `pnpm build` 为本次应用构建分配新的 `dist/releases/build-*`，生成服务端及所选的 RSC、Next.js 产物。全部成功后原子更新 `dist/ainess.config.js`。每个应用入口从自己的发布目录装配组件，构建失败会清理本次目录并保留上次发布。并发成功的构建各自完成，最后更新入口的一次供下次启动使用。删除 Controller 或 Model 后重建，新启动的应用从新目录加载。已经启动的进程持有旧发布，等对应进程退出后可清理旧目录。用 `pnpm run -- start --env-file .env` 在导入配置前加载环境变量。 [启动选项](../app-start/README.md#启动应用)
+
+编译期间收到 `SIGINT` 或 `SIGTERM` 时，构建命令等待编译子进程停止，再清理本次尚未发布的目录。取消分别返回状态码 `130` 或 `143`。入口替换完成后，本次发布可用于启动。开发应用启动后，退出信号交给应用进程，由它等待插件清理。
 
 生产和单项 Next 构建使用本次构建目录下的 `next/` 作为项目目录。它复制 `public/`，并用 Next 的文件追踪复制 `next.config.mjs` 及可追踪的本地依赖。追踪范围取最近的工作区，独立项目使用应用父目录。应用根目录可以通过 `pnpm-workspace.yaml` 的 `packages` 或 `package.json` 的 `workspaces` 声明自身工作区。配置可以用相对路径引用该范围内的兄弟目录，发布副本保留文件之间的相对位置。配置通过文件相对路径计算的 `turbopack.root` 和 `outputFileTracingRoot` 对应原工作区中的目录。Next 从这份配置分别求值构建和生产启动阶段，生产重启继续使用同一发布的配置和静态文件。npm 依赖由应用的安装目录提供。Next 生成的 `next-env.d.ts` 和 `.next/` 也在本次目录中。应用根目录的 `tsconfig.next.json` 通过 `dist/ainess.config.js` 读取当前生产发布的 Next 路由类型，可用 `pnpm exec tsc -p tsconfig.next.json` 验证。
 
@@ -57,8 +61,8 @@ console.log(project.directory, project.templates)
 
 ```sh
 pnpm build
-node --test packages/create/test/create-project.test.js
+node --test packages/create/test/*.test.js
 pnpm --filter @ainess/create test:packed
 ```
 
-测试检查 31 种组合、版本回退、同时创建同一目标和 Commander 入口。打包测试在本地测试 registry 提供当前构建的应用启动与 CLI 等打包产物，再用打包的 creator 生成独立项目，验证五个单项、`rsc,next`、四项组合和全选。HTTP 项目清空安装目录后重新安装生产依赖，验证实际启动和依赖范围。测试覆盖构建失败回滚、单项构建、并发发布和独立开发入口，并向应用发送实际 HTTP、RPC 和 WebSocket 请求，检查正常退出和端口释放。
+测试检查 31 种组合、版本回退、同时创建同一目标、Commander 入口和编译中断清理。打包测试在本地测试 registry 提供当前构建的应用启动与 CLI 等打包产物，再用打包的 creator 生成独立项目，验证五个单项、`rsc,next`、四项组合和全选。HTTP 项目清空安装目录后重新安装生产依赖，验证实际启动和依赖范围。Micro 项目修改包名后通过 `pnpm check:rpc` 验证真实登记和回显。测试还覆盖构建失败回滚、单项构建、并发发布、开发入口、正常退出和端口释放。

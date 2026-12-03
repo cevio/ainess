@@ -200,14 +200,15 @@ export function createLeaseLock(
       }
     },
 
-    async withLease<T>(task: (lease: RedisLeaseScope) => T | Promise<T>): Promise<T> {
-      const { adapter, lock } = createLease(retryAttempts)
-      const handle = await lock.acquire()
+    async withLease<T>(task: (lease: RedisLeaseScope) => T | Promise<T>, lifetime?: AbortSignal): Promise<T> {
+      const { adapter, lock } = createLease(lifetime ? 0 : retryAttempts)
+      const handle = await acquireLeaseHandle(lock, retryAttempts, retryDelayMs, lifetime)
       // The extension helper expects an epoch timestamp. Preserve the monotonic age of the winning attempt.
       const acquiredAt = Date.now() - Math.ceil(performance.now() - adapter.acquisitionStartedAt)
       let signal: ExtendedAbortSignal | undefined
       const result = await executeWithSingleLockExtension(lock, { ...handle, acquiredAt }, ttlMs, async (leaseSignal) => {
         signal = leaseSignal
+        lifetime?.throwIfAborted()
         return task({
           signal: leaseSignal,
           fencingToken: adapter.fencingToken,
@@ -222,5 +223,26 @@ export function createLeaseLock(
       if (outcome && 'error' in outcome) throw outcome.error
       return result
     },
+  }
+}
+
+async function acquireLeaseHandle(
+  lock: ReturnType<typeof createLock>,
+  retryAttempts: number,
+  retryDelayMs: number,
+  lifetime?: AbortSignal,
+) {
+  if (!lifetime) return lock.acquire()
+  // Finish an already submitted acquisition. Cancel the retry delay before starting another.
+  for (let attempt = 0; ; attempt++) {
+    lifetime.throwIfAborted()
+    try {
+      return await lock.acquire()
+    } catch (error) {
+      lifetime.throwIfAborted()
+      if (!(error instanceof LockAcquisitionError)) throw error
+      if (attempt === retryAttempts) throw new LockAcquisitionError(error.key, attempt + 1, error.cause)
+      await delay(retryDelayMs, undefined, { signal: lifetime })
+    }
   }
 }

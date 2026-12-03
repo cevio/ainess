@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { defineApp, use } from '@ainess/framework'
-import { http } from '@ainess/http'
+import { http, httpListener } from '@ainess/http'
 import { openRscArtifact } from '@ainess/rsc/artifact'
 import { startRscArtifactWorker } from '@ainess/rsc/worker'
 import { rscClient } from '@ainess/rsc-client'
@@ -228,6 +228,61 @@ test('keeps page imports only when the emitted Controller uses their bindings', 
   assert.doesNotMatch(emitted, /unused page loaded in Controller/)
   assert.doesNotMatch(emitted, /unused namespace loaded in Controller/)
   assert.match(emitted, /used page loaded in Controller/)
+})
+
+test('keeps TypeScript page types out of Controller runtime imports', async t => {
+  const options = await project(t, {
+    'tsconfig.json': '{"compilerOptions":{"verbatimModuleSyntax":true}}',
+    'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import Home from '../pages/Home.js'
+      import * as Catalog from '../pages/Catalog.js'
+      export type { Home }
+      export default () => ({ method: 'GET', middlewares: [request => {
+        const title: Catalog.PageTitle = 'typed page'
+        const props = { title } satisfies Parameters<typeof Home>[0]
+        const details: Parameters<typeof Catalog.Details>[0] = props
+        if (request.query.details) return renderPage(request, <Catalog.Details {...details} />)
+        return renderPage(request, <Home {...props} />)
+      }] })`,
+    'src/controllers/live.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import Live from '../pages/Live.js'
+      export default () => ({ method: 'GET', middlewares: [request => {
+        const title = (Live as typeof Live).title
+        return renderPage(request, <Live title={title} />)
+      }] })`,
+    'src/pages/Home.tsx': `import React from 'react'
+      if ('useState' in React) throw new Error('Home must load only in the React server graph')
+      export default function Home({ title }: { title: string }) { return <h1>{title}</h1> }`,
+    'src/pages/Catalog.tsx': `import React from 'react'
+      if ('useState' in React) throw new Error('Catalog must load only in the React server graph')
+      export type PageTitle = string
+      export function Details({ title }: { title: PageTitle }) { return <h1>{title}</h1> }`,
+    'src/pages/Live.tsx': `export default function Live({ title }: { title: string }) { return <h1>{title}</h1> }
+      Live.title = 'runtime page import'`,
+    'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+  })
+  await buildWeb(options)
+  const compiled = join(options.outputDir, 'controllers')
+  assert.doesNotMatch(await readFile(join(compiled, 'index.controller.js'), 'utf8'), /must load only in the React server graph/)
+  assert.match(await readFile(join(compiled, 'live.controller.js'), 'utf8'), /runtime page import/)
+
+  const app = await defineApp({
+    plugins: { http: use(http), site: use(rscClient({ directory: options.outputDir })) },
+    entries: { listener: use(httpListener, { host: '127.0.0.1', port: 0 }) },
+  }).start()
+  t.after(() => app.stop())
+  const address = app.ctx.http.address()
+  assert.ok(address)
+  const origin = 'http://127.0.0.1:' + address.port
+  const pages = /** @type {const} */ ([
+    ['/', 'typed page'], ['/?details=1', 'typed page'], ['/live', 'runtime page import'],
+  ])
+  for (const [path, heading] of pages) {
+    /** @type {Response} */
+    const response = await fetch(origin + path)
+    assert.equal(response.status, 200)
+    assert.ok((await response.text()).includes(`<h1>${heading}</h1>`))
+  }
 })
 
 test('rejects a page shadowed by a hoisted declaration in its own function', async t => {

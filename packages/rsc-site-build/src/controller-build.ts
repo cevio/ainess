@@ -5,7 +5,7 @@ import { resolveHttpFileRoute } from '@ainess/http/controllers'
 import { scanModules } from '@ainess/loader'
 import type { RscModuleEntry } from '@ainess/rsc-build'
 import { build, type Loader, type PluginBuild } from 'esbuild'
-import { parseSync, Visitor, type BindingPattern, type ImportDeclaration, type JSXElement,
+import { parseSync, Visitor, visitorKeys, type BindingPattern, type ImportDeclaration, type JSXElement,
   type Node, type ParamPattern, type Program, type Span } from 'oxc-parser'
 
 type BuildIdentity = { readonly moduleId: string; readonly buildId: string }
@@ -230,6 +230,7 @@ function unusedPageImports(file: string, text: string, pageBindings: ReadonlySet
   const live = new Set<string>()
   const declarations = imports(program)
   const nonReferences = new WeakSet<Node>()
+  const erased = new WeakSet<Node>()
   let insideImport = false
   function markReference({ name, start }: { name: string, start: number }) {
     if (pageBindings.has(name) && !shadowed(name, start)) live.add(name)
@@ -240,27 +241,67 @@ function unusedPageImports(file: string, text: string, pageBindings: ReadonlySet
   function skipPropertyKey({ computed, key }: { computed: boolean, key: Node }) {
     if (!computed) skipIdentifier(key)
   }
+  // Use the parser's child keys to ignore an erased TypeScript subtree without hiding surrounding value expressions.
+  function skipType(node: Node | null | undefined) {
+    if (!node || erased.has(node)) return
+    erased.add(node)
+    const fields = node as unknown as Record<string, Node | (Node | null)[] | null | undefined>
+    for (const key of visitorKeys[node.type]) {
+      const child = fields[key]
+      if (Array.isArray(child)) child.forEach(skipType)
+      else skipType(child)
+    }
+  }
   new Visitor({
     ImportDeclaration() { insideImport = true },
     'ImportDeclaration:exit'() { insideImport = false },
     ExportNamedDeclaration(node) {
-      if (node.source) for (const { local } of node.specifiers) skipIdentifier(local)
+      if (node.source || node.exportKind === 'type') {
+        for (const { local } of node.specifiers) skipIdentifier(local)
+      }
     },
     ExportAllDeclaration({ exported }) { skipIdentifier(exported) },
-    ExportSpecifier({ exported }) { skipIdentifier(exported) },
+    ExportSpecifier({ exported, local, exportKind }) {
+      skipIdentifier(exported)
+      if (exportKind === 'type') skipIdentifier(local)
+    },
     MemberExpression({ computed, property }) { if (!computed) skipIdentifier(property) },
     MetaProperty({ meta, property }) {
       skipIdentifier(meta)
       skipIdentifier(property)
     },
     Property(node) { if (!node.shorthand) skipPropertyKey(node) },
-    PropertyDefinition: skipPropertyKey,
+    PropertyDefinition(node) {
+      if (node.declare) skipType(node)
+      else skipPropertyKey(node)
+    },
     MethodDefinition: skipPropertyKey,
     AccessorProperty: skipPropertyKey,
     BreakStatement({ label }) { skipIdentifier(label) },
     ContinueStatement({ label }) { skipIdentifier(label) },
     LabeledStatement({ label }) { skipIdentifier(label) },
-    Identifier(node) { if (!insideImport && !nonReferences.has(node)) markReference(node) },
+    TSTypeAnnotation: skipType,
+    TSTypeParameterDeclaration: skipType,
+    TSTypeParameterInstantiation: skipType,
+    TSTypeAliasDeclaration: skipType,
+    TSInterfaceDeclaration: skipType,
+    TSClassImplements: skipType,
+    TSDeclareFunction: skipType,
+    TSEmptyBodyFunctionExpression: skipType,
+    TSIndexSignature: skipType,
+    TSNamespaceExportDeclaration: skipType,
+    TSAbstractPropertyDefinition: skipType,
+    TSAbstractAccessorProperty: skipType,
+    TSAbstractMethodDefinition: skipType,
+    TSAsExpression({ typeAnnotation }) { skipType(typeAnnotation) },
+    TSSatisfiesExpression({ typeAnnotation }) { skipType(typeAnnotation) },
+    TSTypeAssertion({ typeAnnotation }) { skipType(typeAnnotation) },
+    ClassDeclaration(node) { if (node.declare) skipType(node) },
+    VariableDeclaration(node) { if (node.declare) skipType(node) },
+    TSEnumDeclaration(node) { if (node.declare) skipType(node) },
+    TSModuleDeclaration(node) { if (node.declare) skipType(node) },
+    TSImportEqualsDeclaration(node) { if (node.importKind === 'type') skipType(node) },
+    Identifier(node) { if (!insideImport && !nonReferences.has(node) && !erased.has(node)) markReference(node) },
     JSXOpeningElement({ name }) {
       if (name.type === 'JSXIdentifier' && isComponentName(name.name)) markReference(name)
     },

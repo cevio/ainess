@@ -1,6 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
+
+export async function resolveGeneratedFile(filename: string): Promise<string> {
+  const directory = dirname(filename)
+  await mkdir(directory, { recursive: true })
+  return join(await realpath(directory), basename(filename))
+}
+
+export function generatedFileLockPath(filename: string): string {
+  return `${filename}.lock`
+}
 
 export async function readGeneratedFile(filename: string): Promise<string | undefined> {
   return readFile(filename, 'utf8').catch((error: NodeJS.ErrnoException) => {

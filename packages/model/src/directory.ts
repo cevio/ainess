@@ -4,10 +4,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import { readModelConfig } from './config.js'
 import { isModelDefinition, type ModelDefinition, type ModelMethods } from './definition.js'
 import { scanModelFiles, type ModelFilesOptions } from './files.js'
-import { scanRuntimeModels } from './manifest.js'
+import { scanConfiguredModels, type ManifestMode } from './manifest.js'
 import type { ModelRegistration } from './registry.js'
 
-export type ModelLoaderOptions = ModelFilesOptions | { config: string | URL }
+export type ModelLoaderOptions = ModelFilesOptions | { config: string | URL; mode?: ManifestMode }
 
 export async function loadModelDirectory(
   ctx: Context,
@@ -33,8 +33,10 @@ export async function loadModelDirectory(
   let committed = false
 
   try {
+    const mode = 'config' in options && options.mode !== undefined ? options.mode : 'production'
+    if (mode !== 'production' && mode !== 'development') throw new TypeError('Invalid Model manifest mode')
     const files = 'config' in options
-      ? await scanRuntimeModels((await readModelConfig(options.config)).loader)
+      ? await scanConfiguredModels((await readModelConfig(options.config)).loader, mode)
       : await scanModelFiles(options)
     const decode = (value: unknown) => {
       if (!isModelDefinition(value)) throw new TypeError('The default export must be a result of defineModel()')

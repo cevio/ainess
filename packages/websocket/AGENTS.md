@@ -3,7 +3,7 @@
 公开类型、两个入口与运行示例见[使用手册](README.md)。
 
 - `websocket` 提供 Cordis 服务 `ctx.websocket`。消费插件声明 `inject: ['websocket']`，用 `route(path, endpoint)` 按原始路径注册端点。路径区分大小写并忽略查询字符串。注册归调用方 Fiber，注销时取消在途握手并关闭该路由在各入口上的连接。
-- `WebSocketOptions.routes` 配置 `.ws` 目录和工厂所需的服务。`websocket` 复用目录插件，等待依赖和路由注册完成后对外提供服务。目录装配错误经 `Fiber.await()` 传播，启动期卸载或配置更新触发的重启会取消旧目录装配。
+- `WebSocketOptions.routes` 配置 `.ws` 目录和工厂所需的服务。`websocket` 复用目录插件，由 `@ainess/runtime/cordis` 校验显式注入名单，等待依赖和路由注册完成后对外提供服务。目录装配错误经 `Fiber.await()` 传播，启动期卸载或配置更新触发的重启会取消旧目录装配。
 - 主入口导出 `websocketListener`。它用 Node 原生 HTTP Server 接收标准 WebSocket 握手并监听独立端口。应用等待监听 Fiber 的 `await()`，通过 `ctx.websocket.address()` 查询地址。传输使用 `ws`，公共帧使用 `@ainess/websocket-shared`，目录生命周期使用 `@ainess/runtime/cordis`，Cordis 由宿主提供。应用可用 Node.js 类型配置严格检查公开声明。
 - `@ainess/websocket/http` 导出 `websocketHttp`，它声明 `http` 和 `websocket` 两个注入。它在 HTTP 监听器上注册 Upgrade 处理器，匹配后由服务执行同一套握手。`@ainess/http` 由选择挂载的应用提供。端口、关闭期限和未命中回退由 HTTP 入口管理。
 - `authorize({ request, signal })` 在升级前执行，允许携带类型化状态，也可返回固定 HTTP 状态拒绝。握手超时、卸载和断连取消信号，异步完成的鉴权结果随已取消的握手作废。`ws` 管理 RFC 6455 校验、消息解析、帧写入和关闭握手。

@@ -2,7 +2,7 @@
 
 公开入口、宿主配置和验证方式见[使用手册](README.md)。
 
-- 使用 `getRscBuildAssets()` 生成浏览器入口、SSR 加载配置和有序样式。挂载可接受 `openRscArtifact()` 产生的同进程不可变句柄，按目录独立挂载时宿主完成验件。
+- 使用 `getRscBuildAssets()` 生成浏览器入口、SSR 加载配置和有序样式。挂载复用同一 `@ainess/rsc` 模块实例生成且与目录匹配的句柄。其他情况下由 Host 按配置的目录完成验件。
 
 - 宿主接收应用显式注册的独立构建。应用持有渲染器和函数调用器，选择页面内容、浏览器入口与授权规则。宿主拥有自己注册的 HTTP 路由和请求期间的流。
 - `mountRscHostRenderer()` 挂载公开资源和可选 Server Functions，Controller 调用 `renderPage(request, content, page)` 写入 HTML 或 Flight。应用负责页面路由和查询。与自动装配的 `mountRscHost()` 共用启动回滚、渲染、取消和清理。

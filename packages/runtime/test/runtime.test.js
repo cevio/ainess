@@ -4,6 +4,20 @@ import { Context } from '@deepseek-ai/cordis'
 import { backoffDelay } from '../dist/index.js'
 import { captureFiberScope, waitForFiberActivation } from '../dist/cordis.js'
 
+test('normalizes dense Cordis injection lists without sharing the caller array', async () => {
+  const { normalizeInject } = await import('@ainess/runtime/cordis')
+  const inject = ['models', 'db', 'models']
+  const result = normalizeInject(inject, 'test inject')
+  inject[0] = 'changed'
+  assert.deepEqual(result, ['models', 'db', 'models'])
+  assert.deepEqual(normalizeInject(undefined, 'test inject'), [])
+  for (const invalid of [null, 'db', ['', 'db'], new Array(1), [null]]) {
+    assert.throws(() => Reflect.apply(normalizeInject, undefined, [invalid, 'test inject']), {
+      name: 'TypeError', message: /test inject must be an array of non-empty service names/,
+    })
+  }
+})
+
 test('detects the Standard Schema validation capability without checking its metadata', async () => {
   const { hasStandardSchemaValidator } = await import('@ainess/runtime')
   const validate = () => ({ value: 'parsed' })

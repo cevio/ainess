@@ -52,7 +52,7 @@ return 1
 
 export function prepareRedisCache<Params, Value>(
   options: Omit<RedisCacheOptions<Params, Value>, 'load'>,
-): (redis: RedisClient, load: RedisCacheOptions<Params, Value>['load']) => RedisCache<Params, Value> {
+): (redis: RedisClient, load: RedisCacheOptions<Params, Value>['load'], lifetime?: AbortSignal) => RedisCache<Params, Value> {
   const { namespace, key, ttlMs, negativeTtlMs, codec, lock } = options
   const namespacePart = redisKeyPart(namespace, 'namespace')
   if (typeof key !== 'function') throw new TypeError('key must be a function')
@@ -90,11 +90,12 @@ export function prepareRedisCache<Params, Value>(
     return value
   }
 
-  return (redis, load) => {
+  return (redis, load, lifetime) => {
     const valueKeyFor = (tag: string) => `cache:v1:${tag}`
     const lockFor = (tag: string) => createLeaseLock(redis, `lock:cache:${tag}`, leaseOptions)
 
     async function commit(lease: RedisLeaseScope, valueKey: string, ...write: [] | [string, number]) {
+      lifetime?.throwIfAborted()
       if (lease.signal.aborted) throw new RedisLockOwnershipLostError(valueKey, lease.signal.reason)
       const reply = await redis.eval(commitCache, 2, lease.key, valueKey, lease.owner, ...write)
       if (redisIntegerReply(reply) !== 1) throw new RedisLockOwnershipLostError(valueKey)
@@ -122,15 +123,15 @@ export function prepareRedisCache<Params, Value>(
         return lockFor(tag).withLease(async (lease) => {
           const current = await getRedisPrimary(redis, valueKey)
           return current === null ? loadValue(params, valueKey, lease, false) : decode(current)
-        })
+        }, lifetime)
       },
       async refresh(params) {
         const tag = tagFor(params)
-        return lockFor(tag).withLease((lease) => loadValue(params, valueKeyFor(tag), lease, true))
+        return lockFor(tag).withLease((lease) => loadValue(params, valueKeyFor(tag), lease, true), lifetime)
       },
       async invalidate(params) {
         const tag = tagFor(params)
-        await lockFor(tag).withLease((lease) => commit(lease, valueKeyFor(tag)))
+        await lockFor(tag).withLease((lease) => commit(lease, valueKeyFor(tag)), lifetime)
       },
     }
   }

@@ -4,7 +4,7 @@
 
 ## 启动和停止
 
-在应用根目录保存配置示例中的 `ainess.config.mjs`，安装该示例的依赖和 `@ainess/cli`。配置文件默认导出框架应用定义。CLI 用宿主的 `@ainess/framework` 公开契约调用 `start({ signal })` 和 `stop()`。 [应用配置示例](framework.md#声明应用)
+在应用根目录保存配置示例中的 `ainess.config.mjs`。应用声明 `@ainess/cli` 和示例导入的 `@ainess/framework`、Cordis 及插件。配置文件默认导出框架应用定义，CLI 调用它的 `start({ signal })` 和返回实例的 `stop()`。 [应用配置示例](framework.md#声明应用)
 
 ```sh
 pnpm exec ainess start --help
@@ -17,7 +17,7 @@ pnpm exec ainess start
 
 ## 启动注册中心
 
-安装 `@ainess/cli` 后，在终端直接启动注册中心。
+独立运行注册中心或配置中心时，项目可以只安装 `@ainess/cli`。
 
 ```sh
 pnpm exec ainess registry --port 9900
