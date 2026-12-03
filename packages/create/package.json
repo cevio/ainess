@@ -1,0 +1,21 @@
+{
+  "name": "@ainess/create",
+  "version": "0.1.0",
+  "type": "module",
+  "engines": { "node": "^22.13.0 || >=24.11.0" },
+  "publishConfig": { "access": "public" },
+  "files": ["dist", "templates"],
+  "bin": { "create-ainess": "./dist/cli.js" },
+  "exports": {
+    ".": {
+      "types": "./dist/create-project.d.ts",
+      "default": "./dist/create-project.js"
+    }
+  },
+  "dependencies": { "commander": "15.1.0", "semver": "7.8.6" },
+  "devDependencies": { "@types/semver": "7.8.0" },
+  "scripts": {
+    "build": "tsc",
+    "test:packed": "node --test test/packed.integration.js"
+  }
+}

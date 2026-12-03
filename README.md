@@ -8,6 +8,7 @@ Ainess 是一个基于 `@deepseek-ai/cordis` 的 TypeScript ESM monorepo。Cordi
 | --- | --- |
 | [@ainess/framework](packages/framework/README.md) | 装配 Cordis 应用并管理启动、回滚与清理。 |
 | [@ainess/cli](packages/cli/README.md) | 通过 `ainess` 命令启动应用、注册中心或配置中心并处理退出信号。 |
+| [@ainess/create](packages/create/README.md) | 多选组合 HTTP、RSC、Next.js、Micro 和 WebSocket，生成带 Model 的应用。 |
 | [@ainess/http](packages/http/README.md) | 接入 Koa 中间件、路由、Controller 及监听器。 |
 | [@ainess/http-next](packages/http-next/README.md) | 通过同一监听器提供 Ainess API 和 Next.js 页面。 |
 | [@ainess/rsc](packages/rsc/README.md) | 加载独立的 React Server Components 构建，通过 Worker 或 Micro 流式渲染和调用 Server Functions。 |
@@ -31,6 +32,18 @@ Ainess 是一个基于 `@deepseek-ai/cordis` 的 TypeScript ESM monorepo。Cordi
 | [@ainess/config-center-client](packages/config-center-client/README.md) | 发现配置中心，订阅多份配置并在启动前注入校验后的视图。 |
 
 仓库内的 AI 开发入口见 [`llms.txt`](llms.txt)。
+
+## 创建应用
+
+```sh
+pnpm create @ainess my-app --template http,websocket
+cd my-app
+pnpm install
+pnpm build
+pnpm start
+```
+
+应用在端口 `3000` 提供 `/api/health` 和 `/ws/echo`，启动时装配 `src/models/` 编译出的 Model。 [模板和组合](packages/create/README.md)
 
 ## 本地验证
 
@@ -89,7 +102,7 @@ export default () => ({
 })
 ```
 
-在应用目录运行 `pnpm exec ainess start`，请求 `http://127.0.0.1:3000/api` 应得到 `{"ok":true}`。`--config` 可指定其他 ESM 配置文件，例如 `./dist/ainess.config.js`。运行 `pnpm exec ainess start --help` 查看启动选项。程序内可导入同一份配置，调用 `await app.start()`，并在结束时调用返回实例的 `await running.stop()`。 [CLI 手册](packages/cli/README.md)
+在应用目录运行 `pnpm exec -- ainess start`，请求 `http://127.0.0.1:3000/api` 应得到 `{"ok":true}`。用 `--config-file` 指定其他 ESM 配置文件，用 `--env-file` 在导入配置前加载环境变量。程序内可导入同一份配置，调用 `await app.start()`，并在结束时调用返回实例的 `await running.stop()`。 [CLI 手册](packages/cli/README.md)
 
 `use()` 使用原生 Cordis 插件及其配置。所有 `plugins` 激活后，应用才挂载 `entries`，并等待全部入口激活后报告启动成功。省略 `startupTimeoutMs` 时持续等待就绪。关闭时入口先排空，根 Context 再释放服务。 [应用装配与生命周期](packages/framework/README.md)
 

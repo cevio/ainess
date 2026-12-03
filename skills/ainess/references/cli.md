@@ -11,9 +11,9 @@ pnpm exec ainess start --help
 pnpm exec ainess start
 ```
 
-另开终端请求 `http://127.0.0.1:3000/health` 应得到 `{"ok":true}`。按 `Ctrl+C` 后，CLI 等待框架排空监听器并清理根服务。使用非默认文件时，例如把配置存为 `local.mjs`，运行 `pnpm exec ainess start --config ./local.mjs`。相对路径从工作目录解析，文件内的相对导入遵循 ESM 规则。
+另开终端请求 `http://127.0.0.1:3000/health` 应得到 `{"ok":true}`。按 `Ctrl+C` 后，CLI 等待框架排空监听器并清理根服务。用 `pnpm exec -- ainess start --config-file ./local.mjs --env-file .env` 指定配置和环境文件。CLI 先把环境文件载入 `process.env`，再导入配置模块。相对路径从工作目录解析，文件内的相对导入遵循 ESM 规则。
 
-参数校验发生在加载配置之前，应用配置负责启动期限。命令参数、配置加载或应用生命周期出错时，CLI 报告错误和非零退出状态。通过进程信号正常停止时会先刷新标准输出和标准错误。
+参数校验发生在加载配置之前，应用配置负责启动期限。命令参数、环境文件、配置加载或应用生命周期出错时，CLI 报告错误和非零退出状态。通过进程信号正常停止时会先刷新标准输出和标准错误。
 
 ## 启动注册中心
 

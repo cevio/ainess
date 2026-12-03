@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { inspect } from 'node:util'
@@ -16,8 +16,9 @@ async function loadApp(location: string): Promise<AppDefinition> {
   }
 }
 
-async function start({ config }: { config: string }): Promise<void> {
-  const location = resolve(config)
+async function start({ configFile, envFile }: { configFile: string, envFile?: string }): Promise<void> {
+  if (envFile !== undefined) process.loadEnvFile(resolve(envFile))
+  const location = resolve(configFile)
   const startup = new AbortController()
   const shutdown = new Promise<void>((resolve) => {
     startup.signal.addEventListener('abort', () => resolve(), { once: true })
@@ -76,8 +77,9 @@ function requireOptionValue(command: Command, option: Option): Command {
 
 const startCommand = program.command('start')
   .description('Start an Ainess application')
-requireOptionValue(startCommand, new Option('--config <file>', 'Path to the ESM application config')
+requireOptionValue(startCommand, new Option('--config-file <file>', 'Path to the ESM application config')
   .default('ainess.config.mjs'))
+requireOptionValue(startCommand, new Option('--env-file <file>', 'Load environment variables before importing the app config'))
   .action(start)
 
 function parsePort(value: string): number {

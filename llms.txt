@@ -11,7 +11,8 @@
 ## 包文档
 
 - [@ainess/framework 配置对象与配置工厂、Cordis 插件与入口装配、启动回滚和清理](packages/framework/README.md)
-- [@ainess/cli ainess 命令、ESM 应用启动、注册中心、配置中心和进程信号](packages/cli/README.md)
+- [@ainess/cli ainess 命令、环境文件和 ESM 应用启动、注册中心、配置中心及进程信号](packages/cli/README.md)
+- [@ainess/create 组合 HTTP、RSC、Next.js、Micro 与 WebSocket，生成带 Model 的项目](packages/create/README.md)
 - [@ainess/http Koa 中间件、HTTP 路由、插件内 Controller 目录装配和请求取消](packages/http/README.md)
 - [@ainess/http-next 同一监听器上的 Ainess API、Next.js 和开发态重启](packages/http-next/README.md)
 - [@ainess/rsc 独立 React Server Components 构建加载与 Server Functions，通过 Worker 和 Micro 输出 Flight](packages/rsc/README.md)
@@ -36,6 +37,7 @@
 
 ## 组合示例
 
+- [创建共用端口的 HTTP 和 WebSocket 项目](README.md#创建应用)
 - [使用应用配置装配 HTTP 和 Controller 并启动监听器](README.md#通过配置启动)
 - [通过同一端口提供 Ainess API 和 Next.js 页面](skills/ainess/references/http-next.md)
 - [通过函数构建命名 RSC 入口](skills/ainess/references/rsc-build.md#构建一个命名入口)

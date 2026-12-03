@@ -1,6 +1,6 @@
 ---
 name: ainess
-description: 按包选择、接入和验证 Ainess。用于装配 Cordis 应用、通过 CLI 启停、接入 HTTP、Next.js、React Server Components 构建与运行、WebSocket 服务端与重连客户端、Model、TypeORM、Redis、TCP RPC、Registry 服务发现、Micro 和 YAML 配置中心，以及复用目录加载能力。
+description: 按包选择、接入和验证 Ainess。用于生成项目、装配 Cordis 应用、通过 CLI 启停、接入 HTTP、Next.js、React Server Components 构建与运行、WebSocket 服务端与重连客户端、Model、TypeORM、Redis、TCP RPC、Registry 服务发现、Micro 和 YAML 配置中心，以及复用目录加载能力。
 ---
 
 # 使用 Ainess
@@ -13,6 +13,7 @@ description: 按包选择、接入和验证 Ainess。用于装配 Cordis 应用�
 | --- | --- |
 | [@ainess/framework](references/framework.md) | 装配 Cordis 应用，按组等待插件和入口就绪，管理启动失败和停机。 |
 | [@ainess/cli](references/cli.md) | 用 `ainess` 启动配置应用、TCP 注册中心或 YAML 配置中心。 |
+| [@ainess/create](references/create.md) | 生成带 Model 的新项目，多选 HTTP、RSC、Next.js、Micro 和 WebSocket。 |
 | [@ainess/http](references/http.md) | 装配 Koa 中间件、Controller、HTTP 监听器和请求取消。 |
 | [@ainess/http-next](references/http-next.md) | 在同一 HTTP 监听器上提供 Ainess API 和 Next.js。 |
 | [@ainess/rsc](references/rsc.md) | 加载独立构建，处理 RSC 渲染和 Server Functions，通过 Worker 或 Micro 输出 Flight。 |
@@ -37,6 +38,7 @@ description: 按包选择、接入和验证 Ainess。用于装配 Cordis 应用�
 
 ## 组合使用
 
+- 新建项目时用 `pnpm create @ainess my-app --template http,websocket` 生成共享 HTTP 端口的 API 和 WebSocket。 [项目生成与目录](references/create.md)
 - 框架先激活 `plugins`，再启动 `entries`。数据库、Model 和 Controller 目录在 `plugins` 装配，监听器在 `entries` 启动。进程入口可用 CLI 启停。 [应用装配](references/framework.md) · [启动命令](references/cli.md)
 - Controller 在请求边界校验输入，Model 方法通过自己的 `inject` 取得 TypeORM 等依赖。需要在同一端口服务页面时，再为 `httpListener` 装配 Next.js。 [HTTP、Model 和 TypeORM](references/http.md#运行-httpmodel-和-typeorm) · [Next.js](references/http-next.md)
 - 用 `defineCache` 声明键、TTL 与回源依赖，用 `caches` 插件装配目录。消费者注入特定缓存的服务键，再通过 `ctx.caches.resolve(definition)` 调用。 [Redis 缓存装配示例](references/ioredis.md#按目录装配并调用缓存)
