@@ -2,10 +2,11 @@ import { addAbortListener } from 'node:events'
 import { addAbortSignal, Readable, type Transform } from 'node:stream'
 import type { RscRenderStream } from '@ainess/rsc'
 import { createRscHtmlScriptCollector, createRscHtmlScriptMarkers } from '@ainess/rsc/html'
+import { waitForSignal } from '@ainess/runtime/abort'
 import { createElement, use, type ReactNode } from 'react'
 import { renderToPipeableStream } from 'react-dom/server'
 import {
-  composePage, hostImportMapId, hostStyleAttribute, pagePayloadId, pageRootId, waitForSignal,
+  composePage, hostImportMapId, hostStyleAttribute, pagePayloadId, pageRootId,
   type RscHostBrowserBuild, type RscHostLayout, type RscHostPagePayload,
 } from './page-shape.js'
 

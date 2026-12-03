@@ -39,6 +39,30 @@ export default defineApp({
 
 `app.start()` 等待 Registry 连接、业务监听和服务登记。启动后可用 `running.ctx.micro.request('demo', 'demo.echo', new TextEncoder().encode('hello'))` 发起调用，最后等待 `running.stop()`。连接独立 Registry 时，把 `registry` 的 `host`、`port` 配为该实例的地址并省略 `listen`。 [独立 Registry 装配](../../skills/ainess/references/micro.md#通过-micro-调用已登记服务)
 
+## 复用 Registry
+
+应用已经安装 Registry 插件时，用 `microWithRegistry()` 注入同一作用域的 `registryClient`。以下配置复用一个 Registry 控制连接，并用前面示例的 `rpc/echo.rpc.mjs` 提供业务方法。
+
+```js
+import { defineApp, use } from '@ainess/framework'
+import { microListener, microWithRegistry } from '@ainess/micro'
+import { registry } from '@ainess/registry-client'
+
+const host = '127.0.0.1'
+export default defineApp({
+  plugins: {
+    micro: use(microWithRegistry({
+      services: ['demo'],
+      controllers: { directory: new URL('./rpc/', import.meta.url), prefix: 'demo' },
+    })),
+    registry: use(registry, { address: { host, port: 9900 } }),
+  },
+  entries: { micro: use(microListener, { host, port: 3001 }) },
+})
+```
+
+Registry 插件可以晚于 Micro 安装。Micro 等待注入就绪，经 `Fiber.await()` 传播启动错误。单独卸载 Micro 会清理业务客户端和它安装的目录及服务 ID，Registry 控制连接由提供者管理。Registry 撤销时，Cordis 撤销依赖它的 Micro 实例。
+
 ## 自定义服务发现
 
 在应用中运行 `pnpm add @ainess/micro @ainess/rpc @deepseek-ai/cordis@4.1.0`。下例通过固定的发现地址发起两个业务调用，可保存为 `micro.mjs` 后运行。
@@ -90,12 +114,13 @@ try {
 
 ## 公开接口
 
-从 `@ainess/micro` 导入 `createMicroClient`、`micro`、`microListener`、`MicroPluginOptions`、`MicroRegistryOptions`、`MicroListenerOptions`、`MicroClient`、`MicroOptions`、`MicroStreamOptions`、`MicroCircuitBreakerOptions`、`MicroDiscovery` 和 `MicroTimingEvent`。发现对象实现 `pick({ service, exclude? }, options?)`，输入包含服务名和可选的只读地址数组，返回 `Promise<RpcAddress | null>`。符合条件的地址用 `{ host, port }` 表示。无候选实例时返回 `null`。Micro 传入可选的 `options.signal`，发现端可用它在查询超时或客户端关闭时取消查询。Registry 客户端会把信号传给实际的 RPC。
+从 `@ainess/micro` 导入 `createMicroClient`、`micro`、`microWithRegistry`、`microListener`、`MicroPluginOptions`、`MicroWithRegistryOptions`、`MicroRegistryOptions`、`MicroListenerOptions`、`MicroClient`、`MicroOptions`、`MicroStreamOptions`、`MicroCircuitBreakerOptions`、`MicroDiscovery` 和 `MicroTimingEvent`。发现对象实现 `pick({ service, exclude? }, options?)`，输入包含服务名和可选的只读地址数组，返回 `Promise<RpcAddress | null>`。符合条件的地址用 `{ host, port }` 表示。无候选实例时返回 `null`。Micro 传入可选的 `options.signal`，发现端可用它在查询超时或客户端关闭时取消查询。Registry 客户端会把信号传给实际的 RPC。
 
 | 接口 | 契约 |
 | --- | --- |
 | `createMicroClient(options)` | 创建 `MicroClient`。首次业务调用时按需选址和拨号。 |
 | `micro(ctx, options)` | Cordis 插件。`MicroPluginOptions` 接受 `registry`、可选的 `controllers` 和 `services`，并支持 `MicroOptions` 的其他客户端选项。启动时提供 `ctx.registryClient` 和 `ctx.micro`。 |
+| `microWithRegistry(options?)` | 返回注入既有 `registryClient` 的 Cordis 插件。`MicroWithRegistryOptions` 支持相同的客户端、`controllers` 和 `services` 选项。省略选项时仅提供使用默认设置的 `ctx.micro`。 |
 | `microListener` | Cordis 入口插件。绑定 TCP 端口并向 Registry 登记配置的服务，卸载时先注销再关闭监听和连接。 |
 | `client.request(service, method, data?, options?)` | 接收 `signal`、`input`、`onResponse`、`onFailure` 和 `timeoutMs`，按服务名选址和调用方法，返回 `Promise<Uint8Array>`。 |
 | `client.stream(service, method, data?, options?)` | 接收 `MicroStreamOptions`，返回 `AsyncIterableIterator<Uint8Array>`，从首次读取起选址并发起流式调用。提前退出迭代会释放本次调用。 |
@@ -110,6 +135,8 @@ try {
 | `resolveTimeoutMs` | 客户端的 `timeoutMs` | 同一服务的共享选址总预算，单位为毫秒，涵盖最多两次发现及整个连接等待过程。单次调用的时限和取消信号只控制各自等待。 |
 | `connectTimeoutMs` | `5000` | 单次发现阶段和每个实际业务拨号各自的时限，单位为毫秒。业务拨号包含 TCP 建连和 RPC 握手，另受 RPC 层 10 秒时限约束，两个时限以先到者为准。 |
 | `idleTimeoutMs` | `60000` | 空闲业务连接的回收时限，单位为毫秒。 |
+| `routeTtlMs` | `30000` | 服务与地址关联的有效期，单位为毫秒。从确认地址有可用连接时开始计时。下一次使用到期路由时重新发现。 |
+| `staleRouteMs` | `30000` | 发现暂时失败时，允许继续使用旧路由的最长时长，从路由到期时计算，单位为毫秒。设为 `0` 可关闭回退。 |
 | `circuitBreaker` | 启用 | 业务熔断配置。可传入 `MicroCircuitBreakerOptions` 覆盖默认值，或传入 `false` 关闭业务熔断。 |
 | `onTiming` | 省略 | 可选的 `(event: MicroTimingEvent) => void`，用于观察发现、连接等待和业务 RPC 阶段。 |
 
@@ -121,7 +148,7 @@ try {
 | `listen` | 默认 `false`。设为 `true` 时，`micro` 启动并托管本进程的 Registry 服务端。 |
 | `timeoutMs` | Registry 控制请求时限，默认 `5000` 毫秒，沿用 `RegistryOptions`。 |
 
-| `MicroPluginOptions` 的业务服务配置 | 用途 |
+| `MicroWithRegistryOptions` 和 `MicroPluginOptions` 的业务服务配置 | 用途 |
 | --- | --- |
 | `services` | 可选。Registry 服务 ID 列表，通过 `ctx.microServices` 提供给 `microListener`。调用方用其中的 ID 选址。 |
 | `controllers` | 可选。按 `MicroControllerDirectoryOptions` 加载 Controller，等待工厂依赖及方法就绪后完成插件启动。 |
@@ -191,6 +218,8 @@ Loader 在装配阶段扫描目录并检查本批名称，名称冲突时报告�
 
 在 Framework 的 `entries` 中配置 `micro: use(microListener, { host: '127.0.0.1', port: 3001 })`，登记所需的服务 ID 在 `micro.services` 中声明。直接使用 Cordis 时，可在 `micro` 就绪后调用 `await ctx.plugin(microListener, options).await()`。自行装配 Registry 和目录插件时，可在 `MicroListenerOptions.services` 提供服务 ID。监听器优先读取 `micro.services`，缺少服务 ID 配置时在绑定前报告错误。
 
+运行期间，如果 Micro 服务 ID 的提供者被撤销或替换，监听器只注销被移除的服务 ID，并登记新增的 ID。两份配置共有的 ID 继续可被发现。配置被替换时，监听器取消 Registry Client 队列中尚未开始的旧写入。已开始的写入结束后，监听器按确认结果和最新配置继续更新。缺少提供者时使用 `MicroListenerOptions.services`。两种配置均缺失时暂停 Registry 登记，直到有新的提供者。更新登记期间保留 RPC 端口、连接和在途调用。Registry 暂时不可用或登记超时时，监听器按当前配置退避重试，卸载会中止退避等待。当前配置的其他登记错误会写入日志。
+
 监听主机依次取显式 `host`、去除首尾空白后非空的 `MICRO_HOST` 环境变量、自动选择的本机 IPv4。自动选址优先使用 Registry 控制连接采用的非环回本端 IPv4。当 Registry 通过环回或 IPv6 访问时，用 `internal-ip` 辅助选址，并在回退时过滤 `198.18.0.0/15`。只有环回接口时使用 `127.0.0.1`。存在多网卡歧义时可指定 `host` 或 `MICRO_HOST`。 [internal-ip](https://github.com/sindresorhus/internal-ip)
 
 省略 `port` 或显式传入 `0` 时，系统在绑定时分配空闲端口。配置 `0.0.0.0` 或 `::` 时，在绑定前选定用于登记的本机 IPv4。Registry 使用绑定前确定的主机和实际绑定端口，配置的主机名按原名称登记。 [系统分配端口](https://nodejs.org/api/net.html#serverlistenport-host-backlog-callback)
@@ -199,13 +228,14 @@ Loader 在装配阶段扫描目录并检查本批名称，名称冲突时报告�
 
 Micro 1.3 移除了 `advertiseHost`。从 1.2 升级时，通过 `host` 或 `MICRO_HOST` 配置服务监听与登记地址。
 
-程序化服务可直接调用 `listenMicro(options)`。`MicroServerOptions` 在监听选项之外接受 `registry: RegistryClient`（需要其 `discovery` 和 `localAddress`）、`services`、`methods?` 和用于启动取消的 `signal?`。返回的 `MicroServer` 提供实际 `address` 和幂等 `close()`。关闭时先注销，再关闭 RPC，调用方最后关闭 Registry 控制连接。 [配置中心程序化装配](../config-center-server/README.md#启动)
+程序化服务可直接调用 `listenMicro(options)`。`MicroServerOptions` 在监听选项之外接受 `registry`、`services`、`methods?` 和用于启动取消的 `signal?`。`registry` 可使用 `RegistryClient` 或提供 `localAddress`、`discovery.register()` 和 `discovery.unregister()` 的适配器。适配器没有本地地址时可用 `undefined`。返回的 `MicroServer` 提供实际 `address` 和幂等 `close()`。关闭时先注销，再关闭 RPC，调用方最后关闭 Registry 控制连接。 [配置中心程序化装配](../config-center-server/README.md#启动)
 
 `Fiber.await()` 等待绑定及 Registry 确认。登记失败时关闭业务监听并传播错误。启动期撤销依赖或卸载入口及其上层 Fiber 会取消尚未完成的绑定。已发出的登记等待控制请求结束，确认的登记在关闭监听前注销。 [Registry 登记示例](../../skills/ainess/references/micro.md#通过-micro-调用已登记服务)
 
 ## 并发、切换和关闭
 
-- Micro 按需建立业务连接。已有可用连接时直接复用，传输由 RPC 字节窗口和 TCP 背压调度。同一服务的并发调用共用一次选址，同一地址的并发使用共用一次拨号。
+- Micro 按需建立业务连接。在地址有效期内复用可用连接。到期后，同一服务的并发调用共用一次选址。新查询确认同一地址时可以继续使用原连接，其他服务的路由与连接可以继续使用。同一地址的并发使用共用一次拨号。
+- Registry 暂时不可用或发现超时时，可在 `staleRouteMs` 范围内暂用仍符合冷却和熔断条件的已连接地址。备用发现暂时失败时，先给已发起的首次拨号用完剩余选址预算，成功则优先使用该连接。反复失败不会延长旧地址的使用时限。明确返回无候选后，结束已失效候选的回退资格。回退使用当前调用的剩余时间，发现耗尽本次调用时限时返回超时。应用可将 `resolveTimeoutMs` 设得短于调用时限，为首次回退留出业务调用时间。
 - 调用 ID 耗尽后，新调用可使用同一地址的新连接。旧连接在在途调用结束后关闭。
 - 冷路径的发现和连接等待共用 `resolveTimeoutMs`。第一次连接等待最多使用当时剩余预算的一半，按毫秒向下取整且至少 1 毫秒。第一次拨号失败或等待到期时，将该地址放进 `exclude`，用剩余预算最多再选一次。第二次连接等待可使用全部剩余预算。
 - 如果首次拨号在第二次发现或连接等待期间成功，选址可立即使用该连接，并取消备用查询或等待。备用查询返回 `null`、查询拒绝或备用连接失败时，可用剩余预算继续等待已发起的首次拨号。发现返回的地址仍须通过校验，无效地址以 `INVALID_ARGUMENT` 报告。每轮最多发现两次、启动两个拨号任务。继续等待时复用原拨号任务，按地址共享的实际拨号受自身期限约束。

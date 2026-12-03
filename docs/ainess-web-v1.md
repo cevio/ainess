@@ -120,11 +120,12 @@ Flight 跳转消息使用独立响应类型和有界 JSON，携带目标地址�
 
 | 包 | 首版职责 |
 | --- | --- |
-| 新增 `@ainess/rsc-client` | 提供 `buildWeb()`、`rscClient()` 与 `renderPage()`。识别 Controller TSX，生成页面清单、命名入口适配代码和浏览器水合入口。站内导航、`notFound()` 与 `redirect()` 属于后续阶段。 |
+| `@ainess/rsc-site-build` | 提供构建期的 `buildWeb()`，识别 Controller TSX，生成页面清单、命名入口适配代码和浏览器水合入口。 |
+| `@ainess/rsc-client` | 提供运行期的 `rscClient()` 与 `renderPage()`，从发布目录装配页面。站内导航、`notFound()` 与 `redirect()` 属于后续阶段。 |
 | 修改 `@ainess/rsc-host` | 把页面响应的准备和写入开放为可由 Controller 调用的能力，复用现有构建校验、流式 SSR、资源、Flight 与取消逻辑。现有 `mountRscHost()` 继续提供自动注册入口，与 Controller 调用共用渲染实现。404 页面 Flight 和跳转消息由后续接收端支持。 |
 | 复用 `@ainess/http`、`@ainess/loader` | 使用现有 Controller 装配、路由规则、参数校验、请求上下文和路由回退。 |
 | 复用 `@ainess/rsc-build`、`@ainess/rsc` | 使用现有命名入口构建、产物校验、React 运行时、Worker 与 Micro 契约。网站构建器生成现有构建函数所需的入口。 |
-| 复用 `@ainess/framework`、`@ainess/cli` | 通过 Cordis 装配网站和应用服务，用已有 `ainess start` 启动生产配置。统一 `ainess dev` 和 `ainess build` 在网站函数跑通后再接。 |
+| 复用 `@ainess/framework`、`@ainess/app-start` | 通过 Cordis 装配网站和应用服务。生成应用用 `ainess-start` 启动生产配置。 |
 
 新增包的手册、工程指引和仓库索引在实现时按 [仓库文档约定](../AGENTS.md#包文档) 一起补齐。
 

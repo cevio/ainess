@@ -44,7 +44,7 @@ try {
 | `signal` | 取消启动，包括 Registry 拨号、初始读取、绑定和等待登记确认。启动成功后由调用方使用 `close()` 停止服务。 |
 | `onError` | 接收目录或配置文件错误的回调。文件错误包含命名空间和可供宿主检查的 `cause`。回调失败后，目录监听和对账继续运行。 |
 
-时间值接受 1 至 2147483647 的整数。`server.address` 返回实际绑定的 `RpcAddress`，`server.close()` 撤销登记、关闭监听和订阅连接，清理文件监听、定时器及 Registry 控制连接。重复调用共享同一个关闭任务。 [Micro 监听选址与清理](../micro/README.md#启动业务监听器)
+时间值接受 1 至 2147483647 的整数。无效的 `debounceMs`、`rescanIntervalMs` 或 `heartbeatMs` 在拨号前以 `RangeError` 拒绝。`server.address` 返回实际绑定的 `RpcAddress`，`server.close()` 撤销登记、关闭监听和订阅连接，清理文件监听、定时器及 Registry 控制连接。重复调用共享同一个关闭任务。 [Micro 监听选址与清理](../micro/README.md#启动业务监听器)
 
 ## 文件与推送
 
@@ -54,7 +54,7 @@ try {
 - 每次实际配置变更产生一个全局修订号。每条流收到自己的路径投影，修订号可以跳跃。发送积压达到 64 条或 8 MiB 的有界队列时结束该连接，Client 重新发现并取得新快照。心跳只在流空闲时发送。
 - 服务面向可互相访问的内部网络。Registry 连接仍决定实际可选的 IPv4 路由，Docker 内部服务可使用同一可达容器网络。端口发布和跨网络回连需要部署层提供可达地址。 [Docker 桥接网络](https://docs.docker.com/engine/network/drivers/bridge/)
 
-Server 使用 `@ainess/micro` 和 `@ainess/registry-client` 负责监听与登记，通过 `@ainess/rpc` 提供流。帧和消息类型由 `@ainess/config-center-client/protocol` 维护。YAML 解析和差异计算分别用 `yaml` 与 `fast-json-patch`。 [YAML 配置选项](https://eemeli.org/yaml/#options) · [差异计算](https://github.com/Starcounter-Jack/JSON-Patch#jsonpatchcomparedocument1-document2-invertible)
+Server 使用 `@ainess/micro` 和 `@ainess/registry-client` 负责监听与登记，通过 `@ainess/rpc` 提供流。帧和消息类型由 `@ainess/config-center-shared` 维护。YAML 解析和差异计算分别用 `yaml` 与 `fast-json-patch`。 [YAML 配置选项](https://eemeli.org/yaml/#options) · [差异计算](https://github.com/Starcounter-Jack/JSON-Patch#jsonpatchcomparedocument1-document2-invertible)
 
 ## 验证
 

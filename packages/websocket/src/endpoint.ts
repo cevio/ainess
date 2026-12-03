@@ -1,4 +1,5 @@
 import { addAbortListener } from 'node:events'
+import { hasStandardSchemaValidator } from '@ainess/runtime'
 import {
   decodeWebSocketFrame,
   encodeWebSocketFrame,
@@ -7,13 +8,15 @@ import {
   isWebSocketMethodMode,
   pumpWebSocketStream,
   waitWithAbort,
+  WebSocketBufferBudget,
   WebSocketEndpointError,
   WebSocketMethodMode,
-  WebSocketStreamQueue,
   type WebSocketFrame,
 } from '@ainess/websocket-shared'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
-import { namedEndpoint, type TransportRoute } from './route.js'
+import { BufferedMessages } from './inbound.js'
+import { defaultNamedEndpointLimits, type NamedEndpointLimits } from './options.js'
+import { namedEndpoint, namedEndpointLimits, type TransportConnection, type TransportRoute } from './route.js'
 import type { WebSocketAuthorize, WebSocketCloseInfo, WebSocketConnection, WebSocketRoute } from './types.js'
 
 type MaybePromise<Value> = Value | Promise<Value>
@@ -117,8 +120,9 @@ interface PendingEvent {
 
 interface Invocation {
   readonly controller: AbortController
-  readonly input?: WebSocketStreamQueue<unknown>
+  readonly input?: BufferedMessages<unknown>
   inputEnded: boolean
+  pendingWork: number
 }
 
 function definition(value: unknown, name: string): Record<string, unknown> {
@@ -129,7 +133,7 @@ function definition(value: unknown, name: string): Record<string, unknown> {
 }
 
 function schemaOption(schema: unknown, name: string): StandardSchemaV1 | undefined {
-  if (schema !== undefined && typeof (schema as StandardSchemaV1 | null)?.['~standard']?.validate !== 'function') {
+  if (schema !== undefined && !hasStandardSchemaValidator(schema)) {
     throw new TypeError(`${name} must implement Standard Schema`)
   }
   return schema as StandardSchemaV1 | undefined
@@ -178,10 +182,39 @@ async function validate(schema: StandardSchemaV1 | undefined, data: unknown, sig
   return result.value
 }
 
+// Awaiting a chained continuation observes the same rejection as awaiting next() directly.
+class MiddlewareNext<Value> extends Promise<Value> {
+  constructor(work: Promise<Value>, private readonly observation: { rejection: boolean }) {
+    super((resolve, reject) => { void work.then(resolve, reject) })
+  }
+
+  static override get [Symbol.species](): PromiseConstructor {
+    return Promise
+  }
+
+  observeDelegation(): void {
+    // A promise returned by next() can be left with the dispatcher to await.
+    void super.then(undefined, () => {})
+  }
+
+  override then<Result = Value, Rejected = never>(
+    onFulfilled?: ((value: Value) => Result | PromiseLike<Result>) | null,
+    onRejected?: ((reason: unknown) => Rejected | PromiseLike<Rejected>) | null,
+  ): Promise<Result | Rejected> {
+    if (typeof onRejected === 'function') this.observation.rejection = true
+    return new MiddlewareNext(super.then(onFulfilled, onRejected), this.observation)
+  }
+
+  override finally(onFinally?: (() => void) | null): Promise<Value> {
+    return new MiddlewareNext(super.then().finally(onFinally), this.observation)
+  }
+}
+
 async function runMiddlewares(
   middlewares: readonly WebSocketEndpointMiddleware<unknown>[],
   ctx: WebSocketMiddlewareContext<unknown>,
   handle: () => MaybePromise<void>,
+  trackDetached?: (pending: Promise<void>) => void,
 ): Promise<boolean> {
   let invoked = false
   async function dispatch(index: number): Promise<void> {
@@ -195,6 +228,7 @@ async function runMiddlewares(
     let downstream: Promise<void> | undefined
     let settled = false
     let returned = false
+    const observed = { rejection: false }
     let completion: MaybePromise<void>
     try {
       completion = middleware(ctx, () => {
@@ -204,19 +238,23 @@ async function runMiddlewares(
         downstream = dispatch(index + 1)
         const settle = () => { settled = true }
         void downstream.then(settle, settle)
-        return downstream
+        const continuation = new MiddlewareNext(downstream, observed)
+        continuation.observeDelegation()
+        return continuation
       })
       if (completion !== undefined) await completion
     } catch (error) {
       returned = true
       // Events share an ordered queue. Method failures cancel their own downstream work.
-      if (ctx.kind === 'event' && downstream) await downstream.catch(() => {})
+      if (downstream) {
+        if (ctx.kind === 'event') await downstream.catch(() => {})
+        else if (!settled) trackDetached?.(downstream)
+      }
       throw error
     }
     returned = true
-    // A synchronous middleware delegates downstream failures to the dispatcher.
-    // An async middleware may already have handled a rejection from next().
-    if (completion === undefined || !settled) await downstream
+    // Await delegated work unless middleware already received and handled its failure.
+    if (downstream && (!settled || !observed.rejection)) await downstream
   }
   await dispatch(0)
   return invoked
@@ -225,8 +263,10 @@ async function runMiddlewares(
 class EndpointSession {
   readonly context: WebSocketEndpointContext<unknown>
   private readonly calls = new Map<string, Invocation>()
+  private readonly inbound: WebSocketBufferBudget
+  private activeCalls = 0
   private latestId = '0'
-  private pendingEvents?: WebSocketStreamQueue<PendingEvent>
+  private pendingEvents?: BufferedMessages<PendingEvent>
 
   constructor(
     connection: WebSocketConnection<unknown>,
@@ -234,7 +274,9 @@ class EndpointSession {
     private readonly events: ReadonlyMap<string, PreparedEvent>,
     private readonly middlewares: readonly WebSocketEndpointMiddleware<unknown>[],
     private readonly onError: WebSocketEndpointOptions<unknown>['onError'],
+    private readonly limits: NamedEndpointLimits,
   ) {
+    this.inbound = new WebSocketBufferBudget(limits.maxBufferedBytes, limits.maxQueuedMessages)
     this.context = {
       connection,
       emit: async (name, data) => {
@@ -253,10 +295,12 @@ class EndpointSession {
       const frame = decodeWebSocketFrame(message)
       switch (frame.type) {
         case 'call': this.open(frame); break
-        case 'event': this.event(frame); break
+        case 'event': this.event(frame, Buffer.byteLength(message)); break
         case 'chunk':
+          this.update(frame, Buffer.byteLength(message))
+          break
         case 'input-end':
-        case 'cancel': this.update(frame); break
+        case 'cancel': this.update(frame, 0); break
         default: throw new WebSocketEndpointError('PROTOCOL_ERROR', 'Unexpected frame from client')
       }
     } catch (error) {
@@ -281,16 +325,23 @@ class EndpointSession {
       void this.sendError(id, new WebSocketEndpointError('MODE_MISMATCH')).catch(this.report)
       return
     }
+    if (this.activeCalls >= this.limits.maxConcurrentCalls) {
+      void this.sendError(id, new WebSocketEndpointError('RESOURCE_EXHAUSTED')).catch(this.report)
+      return
+    }
     const call: Invocation = {
       controller: new AbortController(),
-      input: hasStreamingInput(mode) ? new WebSocketStreamQueue() : undefined,
+      input: hasStreamingInput(mode) ? new BufferedMessages(this.inbound) : undefined,
       inputEnded: false,
+      pendingWork: 1,
     }
     this.calls.set(id, call)
-    void Promise.resolve().then(() => this.execute(frame, method, call)).catch(this.report)
+    this.activeCalls++
+    void Promise.resolve().then(() => this.execute(frame, method, call))
+      .finally(() => this.finishWork(call)).catch(this.report)
   }
 
-  private update(frame: Extract<WebSocketFrame, { type: 'chunk' | 'input-end' | 'cancel' }>) {
+  private update(frame: Extract<WebSocketFrame, { type: 'chunk' | 'input-end' | 'cancel' }>, bytes: number) {
     const call = this.calls.get(frame.id)
     if (!call) return
     if (frame.type === 'cancel') {
@@ -303,8 +354,9 @@ class EndpointSession {
       void this.sendError(frame.id, error).catch(this.report)
       return
     }
-    if (frame.type === 'chunk') call.input.push(frame.data)
-    else {
+    if (frame.type === 'chunk') {
+      if (!call.input.push(frame.data, bytes)) this.context.connection.close(1013)
+    } else {
       call.inputEnded = true
       call.input.end()
     }
@@ -321,10 +373,20 @@ class EndpointSession {
       const invocation: WebSocketMiddlewareContext<unknown> = { ...ctx, kind: 'method', name, data: parsed }
       const invoked = await runMiddlewares(this.middlewares, invocation, async () => {
         result = await method.handle(parsed, input ? { ...ctx, input } : ctx)
-        if (!streaming || signal.aborted) return
-        await pumpWebSocketStream(result as AsyncIterable<unknown>, signal, (data) => {
+        if (!streaming) return
+        const source = result as AsyncIterable<unknown>
+        if (signal.aborted) {
+          // As with an interrupted pump, start cleanup without reading or holding the call slot.
+          void Promise.resolve().then(() => source[Symbol.asyncIterator]().return?.()).catch(this.report)
+          return
+        }
+        await pumpWebSocketStream(source, signal, (data) => {
           return this.send({ type: 'chunk', id, data })
         })
+      }, (downstream) => {
+        call.pendingWork++
+        const settle = () => this.finishWork(call)
+        void downstream.then(settle, settle)
       })
       if (signal.aborted) return
       if (!invoked) throw new WebSocketEndpointError('REQUEST_BLOCKED')
@@ -340,22 +402,22 @@ class EndpointSession {
   }
 
   private async *readInput(
-    input: WebSocketStreamQueue<unknown>, schema: StandardSchemaV1 | undefined, signal: AbortSignal,
+    input: BufferedMessages<unknown>, schema: StandardSchemaV1 | undefined, signal: AbortSignal,
   ) {
     for await (const data of input) yield await validate(schema, data, signal)
   }
 
-  private event(frame: EventFrame) {
+  private event(frame: EventFrame, bytes: number) {
     const event = this.events.get(frame.name)
     if (!event) return
     if (!this.pendingEvents) {
-      this.pendingEvents = new WebSocketStreamQueue()
+      this.pendingEvents = new BufferedMessages(this.inbound)
       void this.runEvents(this.pendingEvents)
     }
-    this.pendingEvents.push({ frame, event })
+    if (!this.pendingEvents.push({ frame, event }, bytes)) this.context.connection.close(1013)
   }
 
-  private async runEvents(pending: WebSocketStreamQueue<PendingEvent>) {
+  private async runEvents(pending: BufferedMessages<PendingEvent>) {
     const { signal } = this.context.connection
     for await (const { frame, event } of pending) {
       if (signal.aborted) return
@@ -375,6 +437,10 @@ class EndpointSession {
     this.calls.delete(id)
     call.controller.abort(error)
     call.input?.fail(error)
+  }
+
+  private finishWork(call: Invocation): void {
+    if (--call.pendingWork === 0) this.activeCalls--
   }
 
   private async send(frame: WebSocketFrame) {
@@ -426,8 +492,9 @@ export function defineWebSocketEndpoint(options: unknown): TransportRoute<unknow
   return {
     [namedEndpoint]: true,
     authorize,
-    onOpen(connection) {
-      const session = new EndpointSession(connection, methods, events, chain, onError)
+    onOpen(connection: TransportConnection<unknown>) {
+      const limits = connection[namedEndpointLimits] ?? defaultNamedEndpointLimits
+      const session = new EndpointSession(connection, methods, events, chain, onError, limits)
       sessions.set(connection, session)
       if (onOpen) void Promise.resolve().then(() => onOpen(session.context)).catch(session.report)
     },

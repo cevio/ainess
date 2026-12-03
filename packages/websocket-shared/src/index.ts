@@ -1,4 +1,4 @@
-export { WebSocketStreamQueue, pumpWebSocketStream, waitWithAbort } from './stream.js'
+export { WebSocketBufferBudget, WebSocketStreamQueue, pumpWebSocketStream, waitWithAbort } from './stream.js'
 
 export enum WebSocketMethodMode {
   Unary = 0b00,

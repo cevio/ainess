@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { importModules, loadModules, parseFileRoute, scanModules } from '@ainess/loader'
+import { importModules, loadModules, parseFileRoute, resolveModuleFiles, scanModules } from '@ainess/loader'
 
 /** @param {import('node:test').TestContext} t */
 async function tempDirectory(t) {
@@ -12,6 +12,27 @@ async function tempDirectory(t) {
   t.after(() => rm(directory, { recursive: true, force: true }))
   return directory
 }
+
+test('resolves listed modules in order and skips symlinked children and missing entries', async (t) => {
+  const directory = await tempDirectory(t)
+  const release = join(directory, 'release')
+  const nested = join(release, 'nested')
+  const alias = join(directory, 'current')
+  await mkdir(nested, { recursive: true })
+  await symlink(release, alias, 'junction')
+  await symlink(nested, join(release, 'alternate'), 'junction')
+  await writeFile(join(release, 'a.task.mjs'), 'export default "a"')
+  await writeFile(join(nested, 'b.task.mjs'), 'export default "b"')
+
+  const files = await resolveModuleFiles({ directory: alias, suffix: 'task' }, [
+    'nested/b.task.mjs', 'missing.task.mjs', 'a.task.mjs', 'alternate/b.task.mjs',
+    'Nested/b.task.mjs', 'nested/B.task.mjs',
+  ])
+  assert.deepEqual(files.map(file => file.absolutePath), [join(alias, 'nested/b.task.mjs'), join(alias, 'a.task.mjs')])
+  await rm(alias)
+  const loaded = await importModules(files, value => value)
+  assert.deepEqual(loaded.map(({ value }) => value), ['b', 'a'])
+})
 
 test('scans without executing modules and imports only the selected files', async (t) => {
   const directory = await tempDirectory(t)
@@ -105,6 +126,50 @@ test('imports matching modules in relative path order and reuses the same API fo
       value: { operation: 'echo' },
     },
   ])
+})
+
+test('imports the release selected during scanning even if the directory link changes', async (t) => {
+  const directory = await tempDirectory(t)
+  const first = join(directory, 'release-one')
+  const second = join(directory, 'release-two')
+  const current = join(directory, 'current')
+  await Promise.all([mkdir(first), mkdir(second)])
+  await Promise.all([
+    writeFile(join(first, 'status.task.mjs'), 'export default "first"'),
+    writeFile(join(second, 'status.task.mjs'), 'export default "second"'),
+  ])
+  await symlink(first, current, 'junction')
+  const files = await scanModules({ directory: current, suffix: 'task' })
+  assert.equal(files[0].absolutePath, join(current, 'status.task.mjs'))
+
+  await rm(current)
+  await symlink(second, current, 'junction')
+
+  const [loaded] = await importModules(files, value => value)
+  assert.equal(loaded.value, 'first')
+})
+
+test('a new scan through a changed directory link imports the new release in the same process', async (t) => {
+  const directory = await tempDirectory(t)
+  const first = join(directory, 'release-one')
+  const second = join(directory, 'release-two')
+  const current = join(directory, 'current')
+  await Promise.all([mkdir(first), mkdir(second)])
+  await Promise.all([
+    writeFile(join(first, 'status.task.mjs'), 'export default "first"'),
+    writeFile(join(second, 'status.task.mjs'), 'export default "second"'),
+    writeFile(join(second, 'added.task.mjs'), 'export default "added"'),
+  ])
+  await symlink(first, current, 'junction')
+  const options = { directory: current, suffix: 'task' }
+  const initial = await loadModules(options, value => value)
+  assert.deepEqual(initial.map(({ value }) => value), ['first'])
+
+  await rm(current)
+  await symlink(second, current, 'junction')
+
+  const updated = await loadModules(options, value => value)
+  assert.deepEqual(updated.map(({ value }) => value), ['added', 'second'])
 })
 
 test('matches literal suffixes inside hidden directories and imports only regular files', async (t) => {

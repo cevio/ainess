@@ -1,0 +1,29 @@
+{
+  "name": "@ainess/rsc-site-build",
+  "version": "0.1.0",
+  "publishConfig": { "access": "public" },
+  "type": "module",
+  "files": ["dist"],
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc"
+  },
+  "engines": { "node": "^22.13.0 || >=24.11.0" },
+  "dependencies": {
+    "@ainess/http": "workspace:^",
+    "@ainess/loader": "workspace:^",
+    "@ainess/rsc": "workspace:^",
+    "@ainess/rsc-build": "workspace:^",
+    "@ainess/rsc-client": "workspace:^",
+    "@ainess/rsc-host": "workspace:^",
+    "esbuild": "0.28.2",
+    "oxc-parser": "0.161.0",
+    "react-is": "catalog:"
+  },
+  "devDependencies": {
+    "@ainess/framework": "workspace:^"
+  },
+  "license": "MIT"
+}

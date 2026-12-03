@@ -1,0 +1,73 @@
+# @ainess/rsc-site-build
+
+在构建环境把 HTTP Controller 中的 `renderPage(request, <Page />)`、共享布局及客户端资产编译成完整站点。应用使用 `@ainess/rsc-client` 加载发布目录，部署环境只需安装运行依赖。产物的 React、React DOM 和 Flight 运行时版本必须与应用兼容。 [网站装配](../rsc-client/README.md)
+
+## 构建
+
+```sh
+pnpm add -D @ainess/rsc-site-build
+```
+
+```js
+import { buildWeb } from '@ainess/rsc-site-build'
+
+await buildWeb({
+  root: process.cwd(),
+  outputDir: './release',
+  layout: 'src/web/layout.tsx',
+  moduleId: 'shop',
+  buildId: 'release-001',
+})
+```
+
+唯一公开入口导出 `buildWeb(options): Promise<WebManifest>`、`BuildWebOptions` 和 `WebManifest` 类型。从旧的 `@ainess/rsc-client/build` 迁移时，将构建脚本和类型的导入改到本包。
+
+| 参数 | 含义 |
+| --- | --- |
+| `root?` | 应用目录，默认为当前工作目录。 |
+| `outputDir` | 绝对路径或相对于 `root` 的新目录，父目录需要已存在。 |
+| `controllers?` | Controller 目录，默认 `src/controllers`。 |
+| `layout` | 默认导出客户端兼容 React 组件的布局模块，接收 `children`。支持 `memo()` 等 React 组件包装形式。 |
+| `publicDir?` | 静态文件目录，默认 `public`。布局样式可以从该目录挂载，页面组件也可以使用 RSC 构建的样式。 |
+| `moduleId`、`buildId` | 使用 RSC 的模块和构建标识符。一个发布目录对应一个构建。 |
+| `retainSsrCssAssets?` | 默认 `false`，发布浏览器样式及其资源，SSR 保留 JavaScript 依赖的文件。需要在 Node 动态读取旧的私有 SSR 样式或 CSS 资源时设置为 `true`。 |
+| `signal?` | 已取消时拒绝启动。取消阻止提交本次构建，已开始的构建工作结束后清理暂存目录。 |
+
+构建返回的 `WebManifest` 同时写入 `web-manifest.json`。产物包含 Controller ESM、命名 RSC 入口、服务端布局、浏览器水合入口和共享 React。若应用提供 `public/`，其中的文件按根相对路径公开。文件 URL 支持用 `encodeURIComponent()` 逐段编码空格、中文等字符。默认 HTTP 路由配置下，文件名中的分号用字面形式，`%3B` 由 HTTP 路由按原有规则处理。构建拒绝文件路径中的 `*`、`?`、`#`，`/_ainess/` 用于框架资源。RSC 构建自身的模块与样式由 RSC 清单控制。
+
+预检发现已有目标时，构建返回 `EEXIST`。同一目标只会保留一个完整的并发发布，后到的构建报告输出冲突。输出目录不能位于 Controller 或静态文件目录下。网站编译、RSC 构建、布局打包和静态文件复制在同一发布的暂存目录完成，再把完整目录原子发布。失败或取消只清理本次暂存目录，重新构建时用新的输出目录和构建 ID。构建和启动使用相同的生产或开发模式，部署时确保应用的外部依赖从产物目录可解析。
+
+## Controller 示例
+
+`src/controllers/products/[id].controller.tsx` 对应 `/products/:id`。直接导入本地服务端组件，随后在 Controller 中计算它的 props。
+
+```tsx
+import { defineController } from '@ainess/http'
+import type { HttpControllerModule } from '@ainess/http/controllers'
+import { renderPage } from '@ainess/rsc-client'
+import ProductDetail from '../../pages/ProductDetail.js'
+
+const controller: HttpControllerModule = () => ({
+  method: 'GET',
+  middlewares: [defineController((request, { params }) => {
+    if (!params.id) return request.throw(404)
+    return renderPage(request, <ProductDetail id={params.id} />)
+  })],
+})
+
+export default controller
+```
+
+构建器在 JSX 转换前识别对 `renderPage` 导入绑定的直接调用，支持导入别名和命名空间成员写法。编译器支持静态导入的 JSX 根、属性和展开表达式。页面数据由 Controller 在收到请求后计算。用 props 传递渲染传输支持的数据，Micro 的输入和上下文使用 JSON 值。页面元素放在页面组件内。直接调用中的页面根无法静态解析，或者在属性、展开表达式及子节点中嵌套 JSX 时，构建器会报告文件和源码位置。每次 Controller 编译按解析后的页面文件共享一次源码检查，每个调用仍有自己的诊断位置。编译后的 Controller 工厂只在装配时执行。
+
+页面根也可以通过模块重新导出。渲染器加载发布产物时会校验实际导出值，接受 `memo()` 等可渲染的组件包装，遇到客户端引用、Server Function 引用或非组件值时会报告导出位置并拒绝就绪。
+
+## 验证
+
+```sh
+pnpm --filter @ainess/rsc-site-build... run build
+node --test 'packages/rsc-site-build/test/*.test.js'
+pnpm --filter @ainess/rsc-client run test:integration
+```
+
+构建测试从公开入口验证 Controller 静态识别、错误诊断、取消和发布，运行集成测试通过两页商店验证 SSR、水合、Flight 和公开资源。

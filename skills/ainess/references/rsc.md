@@ -2,6 +2,8 @@
 
 应用通过 `RscRenderer` 调用 `{ moduleId, buildId, entryId }` 指定的渲染入口，结果包含二进制 `flight` 流和 `close()`。用 [`@ainess/rsc-build`](rsc-build.md) 构建命名 React 入口。客户端引用按模块和构建版本解析，独立构建可以由同一宿主组合。 [运行时手册](https://github.com/cevio/ainess/blob/main/packages/rsc/README.md)
 
+同一进程装配不可变产物时，可用 `openRscArtifact(directory)` 一次验件，再将句柄传给 `startRscArtifactWorker()`；用 `getRscBuildAssets(artifact, assetBase)` 取得浏览器入口、SSR 索引和有序样式 URL。自定义 Worker 入口可通过 `loadRscRenderer(directory)` 独立验件。
+
 ## 用 HTTP 和 Worker 提供 Flight
 
 先运行 [构建示例](rsc-build.md#构建一个命名入口)，再为应用提供 `@ainess/framework`、`@ainess/http` 和 `@deepseek-ai/cordis`。保存 `worker.mjs` 作为 Worker 的入口。
@@ -116,6 +118,8 @@ export function prepareDecode(loadModule) {
 切换远程提供方时，通过 `createRscFunctionRpcMethod(invoker)` 注册函数调用，调用端使用 `createMicroRscFunctionInvoker(client, { service })` 取得同样的调用器。默认 RPC 方法 `rsc.invoke` 双向流式传输参数和结果。参数在 React 解码前受 HTTP 包体限制，默认 64 KiB。消费响应时函数才开始执行。取消会通过同一个调用传播给提供方，应用自行管理已提交的写入。 [完整浏览器集成](https://github.com/cevio/ainess/blob/main/packages/rsc-build/test/browser.integration.js)
 
 自行编写 Node 宿主时，可以从 `@ainess/rsc/html` 导入 `createRscHtmlOrderTransform()` 对整份 HTML 后置脚本。`createRscHtmlScriptCollector({ placeholder })` 将片段正文作为 `markup` 流输出，结束后可从 `scripts` 取得有序的完整脚本标签。对需要 React 水合的子树，可用 `createRscHtmlScriptMarkers()` 在原位置与尾部配对，并在水合前调用 `@ainess/rsc/html/browser` 的 `restoreRscHtmlScripts(element, signal?)` 恢复已解析节点。
+
+需要在装配时检查 `maxDeferredScriptBytes` 时，从 `@ainess/rsc/html` 复用 `isRscDeferredScriptLimit(value)`。它接受省略或正安全整数，转换器默认使用 4 MiB。
 
 自行将多个 Flight 渲染放入同一页面时，给每次 `render()` 传页面内唯一且稳定的 `identifierPrefix`，使服务端组件的 React `useId()` 各有自己的前缀。独立 HTTP 宿主和 Next 区块已为调用方分配。
 

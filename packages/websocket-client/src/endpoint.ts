@@ -1,13 +1,15 @@
+import { isTimerDelay } from '@ainess/runtime'
 import {
   decodeWebSocketFrame,
   encodeWebSocketFrame,
   pumpWebSocketStream,
+  WebSocketBufferBudget,
   WebSocketEndpointError,
   WebSocketMethodMode,
   WebSocketStreamQueue,
   type WebSocketFrame,
 } from '@ainess/websocket-shared'
-import { connectWebSocketTransport, type WebSocketClientCloseInfo, type WebSocketClientOptions } from './client.js'
+import { connectWebSocketTransport, integerOption, type WebSocketClientCloseInfo, type WebSocketClientOptions } from './client.js'
 
 export interface WebSocketCallOptions<Input = unknown> {
   input?: (signal: AbortSignal) => AsyncIterable<Input>
@@ -33,13 +35,15 @@ export interface WebSocketEndpointClient {
 export interface WebSocketEndpointClientOptions extends Omit<
   WebSocketClientOptions, 'onOpen' | 'onMessage' | 'onClose' | 'onError'
 > {
+  maxBufferedBytes?: number
+  maxBufferedChunks?: number
   onOpen?(client: WebSocketEndpointClient): void | Promise<void>
   onClose?(close: WebSocketClientCloseInfo, client: WebSocketEndpointClient): void | Promise<void>
   onError?(error: unknown, client: WebSocketEndpointClient): void | Promise<void>
 }
 
 interface CallOutput {
-  readonly chunk?: (data: unknown) => void
+  readonly chunk?: (data: unknown, bytes: number) => boolean
   readonly remoteError?: (error: WebSocketEndpointError) => void
   complete(data: unknown): void
   fail(error: unknown): void
@@ -58,7 +62,14 @@ export function connectWebSocketEndpoint(
   url: string | URL,
   options: WebSocketEndpointClientOptions = {},
 ): WebSocketEndpointClient {
-  const { onOpen, onClose, onError, ...transportOptions } = options
+  const {
+    onOpen, onClose, onError, maxBufferedBytes = 8 * 1024 * 1024, maxBufferedChunks = 4096, ...transportOptions
+  } = options
+  const budget = new WebSocketBufferBudget(
+    integerOption('maxBufferedBytes', maxBufferedBytes, 1),
+    integerOption('maxBufferedChunks', maxBufferedChunks, 1),
+  )
+  const encoder = new TextEncoder()
   const calls = new Map<string, PendingCall>()
   const events = new Map<string, Set<EventListener<unknown>>>()
   let nextId = 0n
@@ -71,11 +82,11 @@ export function connectWebSocketEndpoint(
       })
     },
     stream<Output>(name: string, data?: unknown, options?: WebSocketCallOptions) {
-      const queue = new WebSocketStreamQueue<Output>()
+      const queue = new WebSocketStreamQueue<Output>(budget)
       let call: PendingCall | undefined
       try {
         call = open(name, data, options, {
-          chunk: (value) => queue.push(value as Output),
+          chunk: (value, bytes) => queue.tryPush(value as Output, bytes),
           remoteError: (error) => queue.fail(error, { drain: true }),
           complete: () => queue.end(),
           fail: (error) => queue.fail(error),
@@ -164,7 +175,7 @@ export function connectWebSocketEndpoint(
     if (input !== undefined && typeof input !== 'function') {
       throw new TypeError('WebSocket call input must be a function')
     }
-    if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647)) {
+    if (timeoutMs !== undefined && !isTimerDelay(timeoutMs)) {
       throw new RangeError('WebSocket call timeoutMs must be an integer from 1 to 2147483647')
     }
     const cancellation = () => new WebSocketEndpointError('CANCELLED', undefined, { cause: signal?.reason })
@@ -222,6 +233,13 @@ export function connectWebSocketEndpoint(
     }
   }
 
+  function sizeForAdmission(message: string | Uint8Array): number {
+    if (typeof message !== 'string') return message.byteLength
+    // An over-limit count of UTF-16 units is already enough to reject a queued frame.
+    if (message.length > maxBufferedBytes) return message.length
+    return encoder.encode(message).byteLength
+  }
+
   function receive(message: string | Uint8Array) {
     try {
       const frame = decodeWebSocketFrame(message)
@@ -243,7 +261,9 @@ export function connectWebSocketEndpoint(
           fail(error)
         }
       } else if (frame.type === 'chunk' && call.chunk) {
-        call.chunk(frame.data)
+        if (!call.chunk(frame.data, sizeForAdmission(message))) {
+          fail(call, new WebSocketEndpointError('RESOURCE_EXHAUSTED', 'WebSocket response buffer limit exceeded'), true)
+        }
       } else if (frame.type === 'end' && call.chunk) {
         if (retire(call)) call.complete(undefined)
       } else if (frame.type === 'result' && !call.chunk) {

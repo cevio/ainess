@@ -48,7 +48,7 @@ try {
 | 接口或类型 | 契约 |
 | --- | --- |
 | `http` 和 `HttpOptions` | `ctx.plugin(http, options?)` 安装服务。`koa` 可传 Koa 构造选项。`router` 可设置 `caseSensitive`、`ignoreTrailingSlash`、`ignoreDuplicateSlashes` 和 `maxParamLength`，省略时沿用底层默认值。`controllers` 可配置下文的 `HttpControllerDirectoryOptions`。 |
-| `HttpService` | 消费插件声明 `inject: ['http']` 后，通过 `ctx.http` 使用 `use()`、`route()`、`address()` 和 `registerUpgrade()`。 |
+| `HttpService` | 消费插件声明 `inject: ['http']` 后，通过 `ctx.http` 使用 `use()`、`route()`、`routeLiteral()`、`address()` 和 `registerUpgrade()`。 |
 | `HttpMethod` 和 `HttpRouteMiddleware` | 使用 find-my-way 的 HTTP 方法类型和带 `params: Record<string, string \| undefined>` 的 Koa 路由中间件类型。 |
 | `ctx.http.use(middleware)` | 注册全局 Koa 中间件，返回 `void`。用 `await next()` 进入后续中间件和路由。随调用方 Fiber 清理。 |
 | `ctx.http.route(method, path, ...middlewares)` | 路径以 `/` 开头，使用单个方法和至少一个中间件，返回可调用的撤销函数。路由随调用方 Fiber 清理，也可主动调用该函数撤销。 |
@@ -64,6 +64,8 @@ try {
 | `defineController({ schema, handle })` | `HttpControllerOptions<Input>` 接受 Standard Schema。校验一次并将解析后的 `Input` 传入，失败时抛出带 `issues` 的 `400 Invalid request`。 |
 
 第一个参数始终是原始 Koa Context。`body` 来自前置中间件写入的 `request.request.body`，没有解析时为 `undefined`。处理函数返回的非 `undefined` 值成为响应体，返回 `undefined` 时保留它设置的 Koa 响应。可用共享错误中间件处理校验异常。已有 Schema 时直接传入，避免重复解析同一份请求输入。 [Standard Schema](https://standardschema.dev/)
+
+对于静态资源等字面 URL，使用 `ctx.http.routeLiteral(method, path, ...middleware)`。传入以 `/` 开头的未编码路径，路由器识别字面冒号和等效的逐段 URI 编码，保持原始请求路径与查询。匹配优先级、大小写与斜杠选项、GET 与 HEAD 回退、返回的清理函数和 Fiber 归属沿用显式路由。路径不能包含 `*`、`?`、`#`、反斜杠或控制字符。编码后的路径分隔符及分号沿用 HTTP 的原有处理。
 
 ## 按目录装配 Controller
 
@@ -112,7 +114,9 @@ await app.plugin(http, {
 
 如果更具体的文件通配路由没有剩余路径，继续按同一 HTTP 方法寻找匹配。例如同时声明 `files/[...parts]` 和 `files/images/[...images]` 时，`/api/files/images/` 由前者处理。相同方法和路由模式的显式通配与文件通配会报告注册冲突。
 
-装配先检查整批文件路径，再导入、调用同步工厂并注册。失败时报告来源文件，注册冲突回滚本批路由。路由归调用方 Fiber 所有。导入或执行工厂期间若作用域被卸载或必需服务被撤销，等待当前步骤结束并跳过后续模块导入、剩余工厂及本批注册。工厂负责同步组装路由，连接和资源初始化交给已有的业务插件。 [文件路由语法](../loader/README.md#文件路由)
+装配先检查整批文件路径，再导入、调用同步工厂并注册。失败时报告来源文件，注册冲突回滚本批路由。路由归调用方 Fiber 所有。装配期间若作用域卸载、配置更新触发重启或必需服务被撤销，等待当前步骤结束并跳过后续模块导入、剩余工厂及本批注册。工厂负责同步组装路由，连接和资源初始化交给已有的业务插件。 [文件路由语法](../loader/README.md#文件路由)
+
+需要生成构建清单时，可从 `@ainess/http/controllers` 调用 `resolveHttpFileRoute(stem, { prefix?, source? }?)`。传入扫描得到的文件 stem，返回路由 `path` 及可选 `catchAllName`，校验和投影规则与运行时 Controller 装配共用。
 
 ## 监听与适配器
 
@@ -123,11 +127,13 @@ await app.plugin(http, {
 | `port` | 必填，传入 `0` 由系统分配空闲端口。 |
 | `host` | 可选，将监听地址传给 Node。省略时由 Node 选择默认绑定地址。 |
 | `shutdownTimeoutMs` | 默认 `30_000` 毫秒，接受 `0` 到 `2_147_483_647` 的整数。到期关闭剩余连接。 |
-| `prepare` | 可选 `HttpPrepare`，在监听前收到 Node `Server` 和原生 `handleHttp`，可同步或异步返回 `PreparedHttp`。 |
+| `prepare` | 可选 `HttpPrepare`，在监听前收到 Node `Server`、原生 `handleHttp` 和启动用 `AbortSignal`，可同步或异步返回 `PreparedHttp`。直接调用适配器时信号可省略。 |
 
-`HttpHandler` 接收 Node 的 `IncomingMessage` 和 `ServerResponse`，返回 `void` 或 `Promise<void>`。`PreparedHttp` 必须提供 `handle`，可选 `onRouteMiss`、`onUpgrade` 和 `dispose`。`handleHttp` 是 Ainess 的原生请求处理函数。使用 `onRouteMiss` 时由 `handleHttp` 进入 Koa，路由未匹配且 Koa 链执行完后，只有响应未被接管、请求流仍可用的请求才交给回退。需要托管 Next.js 时直接使用 `httpNext()`。 [Next.js 适配器](../http-next/README.md)
+`HttpHandler` 接收 Node 的 `IncomingMessage` 和 `ServerResponse`，返回 `void` 或 `Promise<void>`。`PreparedHttp` 必须提供 `handle`，可选 `onRouteMiss`、`onUpgrade` 和 `dispose`。调用这些方法时，`this` 指向 `prepare` 返回的对象。`handleHttp` 是 Ainess 的原生请求处理函数。使用 `onRouteMiss` 时由 `handleHttp` 进入 Koa，路由未匹配且 Koa 链执行完后，只有响应未被接管、请求流仍可用的请求才交给回退。需要托管 Next.js 时直接使用 `httpNext()`。 [Next.js 适配器](../http-next/README.md)
 
 关闭时监听器停止接收新连接，通知协议处理方并排空在途响应，关闭剩余连接后执行 `dispose`。进入排空后到达监听回调的请求返回 `503`。监听器负责关闭连接，应用负责先等监听器清理，再释放路由和底层服务。程序使用 `listener.dispose()`，由 framework 装配的应用使用 `running.stop()`。
+
+适配器可用启动信号取消初始化。启动取消时，监听器立即结束准备等待。若适配器随后返回，监听器会调用该结果的 `dispose()`。适配器的初始化失败路径负责清理自身尚未交出的资源。取消后出现的适配器错误通过 Cordis 日志报告，使用信号原因结束的正常取消除外。
 
 ### 协议升级
 

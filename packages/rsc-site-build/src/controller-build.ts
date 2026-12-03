@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { dirname, extname, relative, sep } from 'node:path'
-import { parseFileRoute, scanModules } from '@ainess/loader'
+import { resolveHttpFileRoute } from '@ainess/http/controllers'
+import { scanModules } from '@ainess/loader'
 import type { RscModuleEntry } from '@ainess/rsc-build'
 import { build, type Loader, type PluginBuild } from 'esbuild'
 import { parseSync, Visitor, type BindingPattern, type ImportDeclaration, type JSXElement,
@@ -287,7 +288,8 @@ function propsExpression(text: string, { jsx }: PageCall): string {
 }
 
 async function resolvePage(
-  builder: PluginBuild, root: string, file: string, text: string, page: PageCall, signal?: AbortSignal,
+  builder: PluginBuild, root: string, file: string, text: string, page: PageCall,
+  isServerPage: (path: string) => Promise<boolean>,
 ) {
   const resolved = await builder.resolve(page.component.source, {
     resolveDir: dirname(file), importer: file, namespace: 'file', kind: 'import-statement',
@@ -296,9 +298,7 @@ async function resolvePage(
   if (resolved.errors.length || resolved.external || resolved.namespace !== 'file') {
     throw new TypeError(`${location}: Cannot resolve page import ${JSON.stringify(page.component.source)}`)
   }
-  const source = parse(resolved.path, await readFile(resolved.path, { encoding: 'utf8', signal }))
-  if (source.body.some(node => node.type === 'ExpressionStatement' &&
-    (node.directive === 'use client' || node.directive === 'use server'))) {
+  if (!await isServerPage(resolved.path)) {
     throw new TypeError(`${location}: The page root must be a server component`)
   }
   const key = relative(root, resolved.path).split(sep).join('/')
@@ -314,15 +314,26 @@ export async function compileControllers(
   if (!files.length) throw new TypeError('No HTTP Controller files were found')
   const entries = new Map<string, RscModuleEntry>()
   const plans = new Map(files.map(file => {
-    const segments = parseFileRoute(file.stem, { source: file.relativePath })
-    const path = '/' + segments.map(segment => segment.kind === 'static' ? segment.value :
-      segment.kind === 'parameter' ? `:${segment.name}` : '*').join('/')
+    const { path } = resolveHttpFileRoute(file.stem, { source: file.relativePath })
     return [file.absolutePath, {
       output: file.stem + '.controller', path, pages: new Set<string>(),
     }] as const
   }))
   if (new Set([...plans.values()].map(plan => plan.output)).size !== plans.size) {
     throw new TypeError('Multiple Controller source files produce the same output path')
+  }
+  const pageChecks = new Map<string, Promise<boolean>>()
+  async function isServerPage(path: string): Promise<boolean> {
+    signal?.throwIfAborted()
+    let checking = pageChecks.get(path)
+    if (!checking) {
+      checking = readFile(path, { encoding: 'utf8', signal }).then(source => !parse(path, source).body.some(node =>
+        node.type === 'ExpressionStatement' && (node.directive === 'use client' || node.directive === 'use server')))
+      pageChecks.set(path, checking)
+    }
+    const result = await checking
+    signal?.throwIfAborted()
+    return result
   }
   await build({
     absWorkingDir: root, outdir, platform: 'node', format: 'esm', target: 'node22', jsx: 'automatic',
@@ -338,7 +349,7 @@ export async function compileControllers(
           const calls = pageCalls(path, text)
           if (!calls.length) return
           const edits = await Promise.all(calls.map(async call => {
-            const { id, source, exportName } = await resolvePage(builder, root, path, text, call, signal)
+            const { id, source, exportName } = await resolvePage(builder, root, path, text, call, isServerPage)
             entries.set(id, { source, exportName })
             plan.pages.add(id)
             const target = JSON.stringify({ ...identity, entryId: id })

@@ -1,8 +1,9 @@
-import { once } from 'node:events'
+import { addAbortListener, once } from 'node:events'
 import { createServer, STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { isPromise } from 'node:util/types'
+import { isTimerDelay, maximumTimerDelay } from '@ainess/runtime'
 import { requestSignalStorage } from './request-signal-storage.js'
 
 export type HttpHandler = (request: IncomingMessage, response: ServerResponse) => void | Promise<void>
@@ -27,7 +28,9 @@ export interface PreparedHttp {
   dispose?: () => void | Promise<void>
 }
 
-export type HttpPrepare = (server: Server, handleHttp: HttpHandler) => PreparedHttp | Promise<PreparedHttp>
+export type HttpPrepare = (
+  server: Server, handleHttp: HttpHandler, signal?: AbortSignal,
+) => PreparedHttp | Promise<PreparedHttp>
 
 export interface HttpListenerOptions {
   port: number
@@ -36,14 +39,41 @@ export interface HttpListenerOptions {
   prepare?: HttpPrepare
 }
 
+async function prepareListener(
+  prepare: HttpPrepare, server: Server, handleHttp: HttpHandler, signal: AbortSignal,
+  reportError: (error: unknown) => void,
+): Promise<PreparedHttp | undefined> {
+  signal.throwIfAborted()
+  let interrupted = false
+  let subscription: Disposable | undefined
+  try {
+    return await new Promise((resolve, reject) => {
+      subscription = addAbortListener(signal, () => {
+        interrupted = true
+        resolve(undefined)
+      })
+      const pending = new Promise<PreparedHttp>(resolve => resolve(prepare(server, handleHttp, signal)))
+      void pending.then(async (adapter) => {
+        if (interrupted) await adapter.dispose?.()
+        else resolve(adapter)
+      }, (error) => {
+        if (!interrupted) reject(error)
+        else if (error !== signal.reason) reportError(error)
+      }).catch(reportError)
+    })
+  } finally {
+    subscription?.[Symbol.dispose]()
+  }
+}
+
 export function createListener(
   options: HttpListenerOptions,
   reportError: (error: unknown) => void,
   upgrades: ReadonlyMap<symbol, HttpUpgradeHandler>,
 ) {
   const { port, host, prepare, shutdownTimeoutMs = 30_000 } = options
-  if (!Number.isInteger(shutdownTimeoutMs) || shutdownTimeoutMs < 0 || shutdownTimeoutMs > 2_147_483_647) {
-    throw new RangeError('shutdownTimeoutMs must be an integer from 0 to 2147483647')
+  if (!isTimerDelay(shutdownTimeoutMs, 0)) {
+    throw new RangeError(`shutdownTimeoutMs must be an integer from 0 to ${maximumTimerDelay}`)
   }
 
   const server = createServer()
@@ -127,12 +157,12 @@ export function createListener(
   }
 
   async function open(handleHttp: HttpHandler, signal: AbortSignal) {
-    prepared = await prepare?.(server, handleHttp)
+    if (prepare) prepared = await prepareListener(prepare, server, handleHttp, signal, reportError)
     if (signal.aborted) return
     ready = true
     refreshUpgrade()
 
-    const handle = prepared?.handle ?? handleHttp
+    const handle = prepared?.handle?.bind(prepared) ?? handleHttp
     server.on('request', async (request, response) => {
       if (draining) {
         response.writeHead(503, { connection: 'close' }).end()
@@ -195,7 +225,7 @@ export function createListener(
     open,
     refreshUpgrade,
     get onRouteMiss() {
-      return prepared?.onRouteMiss
+      return prepared?.onRouteMiss?.bind(prepared)
     },
     close() {
       return closing ??= drain().finally(() => prepared?.dispose?.())

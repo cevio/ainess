@@ -1,6 +1,7 @@
 import { isPromise } from 'node:util/types'
 import { importModules, parseFileRoute, scanModules, type LoadModulesOptions, type ModuleFile } from '@ainess/loader'
-import type { Context, FiberState } from '@deepseek-ai/cordis'
+import { captureFiberScope } from '@ainess/runtime/cordis'
+import type { Context } from '@deepseek-ai/cordis'
 import { registerRoute } from './route.js'
 import type { WebSocketRoute } from './types.js'
 
@@ -13,9 +14,6 @@ export interface WebSocketRoutesOptions extends Omit<LoadModulesOptions, 'suffix
 export interface WebSocketRouteDirectoryOptions extends WebSocketRoutesOptions {
   inject?: readonly string[]
 }
-
-// Cordis exposes FiberState as a const enum in its declarations.
-const unloading: FiberState.UNLOADING = 5
 
 export function websocketRoutes({ inject = [], ...options }: WebSocketRouteDirectoryOptions) {
   const names: string[] | undefined = Array.isArray(inject) ? ['websocket', ...inject] : undefined
@@ -67,20 +65,14 @@ export async function loadWebSocketRoutes(
   const loading = new AbortController()
   const { signal } = loading
   const cancel = () => loading.abort()
-  // Cordis 4.1 can defer scope teardown until superseded startup work settles.
-  const scopes = new Map([[fiber, fiber['_runner'].epoch]])
-  for (let parent = fiber.parent.fiber; !scopes.has(parent); parent = parent.parent.fiber) {
-    scopes.set(parent, parent['_runner'].epoch)
-  }
+  const scope = captureFiberScope(ctx)
   const dependencies = new Map(['websocket', ...Object.keys(fiber.inject)].map(name => {
     return [name, ctx.reflect._getImpl(name)] as const
   }))
   if (!dependencies.get('websocket')) throw new Error('WebSocket route loading requires the websocket service')
 
   function check() {
-    for (const [scope, epoch] of scopes) {
-      if (scope.uid === null || scope.state === unloading || scope['_runner'].epoch !== epoch) cancel()
-    }
+    if (!scope.isCurrent()) cancel()
     for (const [name, binding] of dependencies) {
       if (ctx.reflect._getImpl(name) !== binding) cancel()
     }
@@ -90,7 +82,7 @@ export async function loadWebSocketRoutes(
   const stopWatching = ctx.effect(function* () {
     yield cancel
     yield ctx.on('internal/plugin', (changed) => {
-      if (scopes.has(changed) && changed.uid === null) cancel()
+      if (scope.owns(changed) && changed.uid === null) cancel()
     })
     yield ctx.on('internal/service', (name) => {
       if (dependencies.has(name) && ctx.reflect._getImpl(name) !== dependencies.get(name)) cancel()

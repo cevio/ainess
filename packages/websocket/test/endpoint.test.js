@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
 import test from 'node:test'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import {
   defineWebSocketEndpoint,
@@ -33,13 +34,18 @@ const numberSchema = {
   },
 }
 
-/** @param {Context} app @param {import('node:test').TestContext} t */
-async function connect(app, t) {
+/**
+ * @param {Context} app
+ * @param {import('node:test').TestContext} t
+ * @param {import('@ainess/websocket-client').WebSocketEndpointClientOptions} [options]
+ */
+async function connect(app, t, options) {
   const address = app.websocket.address()
   assert.ok(address)
   const events = new EventEmitter()
   const opened = once(events, 'open', { signal: AbortSignal.timeout(4_000) })
   const client = connectWebSocketEndpoint(`ws://${host}:${address.port}/ws/echo`, {
+    ...options,
     onOpen() { events.emit('open') },
   })
   t.after(() => client.close())
@@ -216,7 +222,56 @@ test('cancelled upload releases its consumer during asynchronous chunk validatio
   assert.equal(await client.call('query'), 'ready')
 })
 
-test('named endpoints receive bursts and large messages without protocol limits', { timeout: 8_000 }, async (t) => {
+test('cancelling a call releases a response stream returned after async setup', { timeout: 6_000 }, async (t) => {
+  const app = new Context()
+  const events = new EventEmitter()
+  t.after(async () => {
+    events.emit('finishSetup')
+    events.emit('finishCleanup')
+    await app.fiber.dispose()
+  })
+  const pull = t.mock.fn()
+  const cancel = t.mock.fn(async () => {
+    const finishCleanup = once(events, 'finishCleanup')
+    events.emit('responseCancelled')
+    await finishCleanup
+  })
+  await app.plugin(websocket, { named: { maxConcurrentCalls: 1 } }).await()
+  app.websocket.route('/ws/echo', defineWebSocketEndpoint({
+    methods: {
+      report: {
+        mode: WebSocketMethodMode.ServerStream,
+        async handle(_data, { signal }) {
+          const finishSetup = once(events, 'finishSetup')
+          signal.addEventListener('abort', () => { events.emit('callCancelled') }, { once: true })
+          events.emit('setupStarted')
+          await finishSetup
+          return new ReadableStream({ pull, cancel }, { highWaterMark: 0 })
+        },
+      },
+      query: { handle: () => 'ready' },
+    },
+  }))
+  await app.plugin(websocketListener, { host, port: 0 }).await()
+  const client = await connect(app, t)
+
+  const timeout = AbortSignal.timeout(3_000)
+  const setupStarted = once(events, 'setupStarted', { signal: timeout })
+  const result = client.stream('report')
+  await setupStarted
+  const callCancelled = once(events, 'callCancelled', { signal: timeout })
+  await result.return?.()
+  await callCancelled
+
+  const responseCancelled = once(events, 'responseCancelled', { signal: timeout })
+  events.emit('finishSetup')
+  await responseCancelled
+  assert.equal(pull.mock.callCount(), 0)
+  assert.equal(cancel.mock.callCount(), 1)
+  assert.equal(await client.call('query'), 'ready')
+})
+
+test('named defaults admit application bursts and messages independently of raw limits', { timeout: 8_000 }, async (t) => {
   const app = new Context()
   t.after(() => app.fiber.dispose())
   await app.plugin(websocket, { maxPayload: 128, maxBufferedBytes: 128 }).await()
@@ -243,6 +298,120 @@ test('named endpoints receive bursts and large messages without protocol limits'
     },
   })
   assert.equal(count, 1_000)
+})
+
+test('named payload and send budgets close connections with the corresponding codes', { timeout: 8_000 }, async (t) => {
+  for (const testCase of [
+    { named: { maxPayload: 128 }, data: 'a'.repeat(160), result: 'ok', closeCode: 1009 },
+    { named: { maxBufferedBytes: 128 }, data: 'ok', result: 'a'.repeat(160), closeCode: 1013 },
+  ]) {
+    const app = new Context()
+    const events = new EventEmitter()
+    try {
+      await app.plugin(websocket, { named: testCase.named }).await()
+      app.websocket.route('/ws/echo', defineWebSocketEndpoint({
+        methods: { echo: { handle: () => testCase.result } },
+      }))
+      await app.plugin(websocketListener, { host, port: 0 }).await()
+      const client = await connect(app, t, { onClose(info) { events.emit('closed', info.code) } })
+      const closed = once(events, 'closed', { signal: t.signal })
+      void closed.catch(() => {})
+      await assert.rejects(client.call('echo', testCase.data, { timeoutMs: 2_000 }), { code: 'DISCONNECTED' })
+      assert.deepEqual(await closed, [testCase.closeCode])
+      client.close()
+    } finally {
+      await app.fiber.dispose()
+    }
+  }
+})
+
+test('named call capacity rejects new work while allowing an admitted call to complete', { timeout: 8_000 }, async (t) => {
+  const app = new Context()
+  const events = new EventEmitter()
+  const gate = once(events, 'release')
+  t.after(() => { events.emit('release'); return app.fiber.dispose() })
+  await app.plugin(websocket, { named: { maxConcurrentCalls: 1 } }).await()
+  app.websocket.route('/ws/echo', defineWebSocketEndpoint({
+    methods: {
+      held: { async handle() { events.emit('held'); await gate; return 'complete' } },
+      echo: { handle: (data) => data },
+    },
+  }))
+  await app.plugin(websocketListener, { host, port: 0 }).await()
+  const client = await connect(app, t)
+  const held = once(events, 'held', { signal: t.signal })
+  const first = client.call('held', undefined, { timeoutMs: 2_000 })
+  void first.catch(() => {})
+  await held
+  await assert.rejects(client.call('echo', 'later', { timeoutMs: 2_000 }), { code: 'RESOURCE_EXHAUSTED' })
+  events.emit('release')
+  assert.equal(await first, 'complete')
+  assert.equal(await client.call('echo', 'later', { timeoutMs: 2_000 }), 'later')
+})
+
+test('a method retains its slot while work started by failing middleware is still running', { timeout: 8_000 }, async (t) => {
+  const app = new Context()
+  const events = new EventEmitter()
+  const gate = once(events, 'release')
+  t.after(() => { events.emit('release'); return app.fiber.dispose() })
+  await app.plugin(websocket, { named: { maxConcurrentCalls: 1 } }).await()
+  app.websocket.route('/ws/echo', defineWebSocketEndpoint({
+    middlewares: [({ name }, next) => {
+      if (name !== 'held') return next()
+      void next()
+      throw new WebSocketEndpointError('FORBIDDEN')
+    }],
+    methods: {
+      held: { async handle() { await gate; events.emit('finished') } },
+      echo: { handle: () => 'ready' },
+    },
+  }))
+  await app.plugin(websocketListener, { host, port: 0 }).await()
+  const client = await connect(app, t)
+  await assert.rejects(client.call('held', undefined, { timeoutMs: 2_000 }), { code: 'FORBIDDEN' })
+  await assert.rejects(client.call('echo', undefined, { timeoutMs: 2_000 }), { code: 'RESOURCE_EXHAUSTED' })
+  const finished = once(events, 'finished', { signal: t.signal })
+  events.emit('release')
+  await finished
+  assert.equal(await client.call('echo', undefined, { timeoutMs: 2_000 }), 'ready')
+})
+
+test('named capacity bounds queued events and streaming input', { timeout: 8_000 }, async (t) => {
+  for (const stream of [false, true]) {
+    const app = new Context()
+    const events = new EventEmitter()
+    const gate = once(events, 'release')
+    try {
+      const named = stream ? { maxBufferedBytes: 128 } : { maxQueuedMessages: 1 }
+      await app.plugin(websocket, { named }).await()
+      app.websocket.route('/ws/echo', defineWebSocketEndpoint({
+        events: { hold: { async handle() { events.emit('held'); await gate } } },
+        methods: { hold: { mode: WebSocketMethodMode.ClientStream, async handle() { await gate } } },
+        onClose(_ctx, info) { events.emit('closed', info.code) },
+      }))
+      await app.plugin(websocketListener, { host, port: 0 }).await()
+      const client = await connect(app, t)
+      const closed = once(events, 'closed', { signal: t.signal })
+      void closed.catch(() => {})
+      if (stream) {
+        await assert.rejects(client.call('hold', undefined, {
+          timeoutMs: 2_000,
+          async *input() { yield 'a'.repeat(40); yield 'a'.repeat(40) },
+        }), { code: 'DISCONNECTED' })
+      } else {
+        const held = once(events, 'held', { signal: t.signal })
+        client.emit('hold')
+        await held
+        client.emit('hold')
+        client.emit('hold')
+      }
+      assert.deepEqual(await closed, [1013])
+      client.close()
+    } finally {
+      events.emit('release')
+      await app.fiber.dispose()
+    }
+  }
 })
 
 test('middleware wraps method execution and can intercept methods and events', { timeout: 8_000 }, async (t) => {
@@ -326,25 +495,51 @@ test('middleware can recover a downstream error before completing a call', { tim
   const observed = t.mock.fn()
   app.websocket.route('/ws/echo', defineWebSocketEndpoint({
     middlewares: [
-      async (_ctx, next) => {
+      async (ctx, next) => {
         try {
-          await next()
+          if (ctx.name === 'chained') await next().then(() => {}).catch(recover)
+          else await next()
         } catch (error) {
-          if (!(error instanceof WebSocketEndpointError) || error.code !== 'RECOVERABLE') throw error
-          recovered()
+          recover(error)
         }
       },
     ],
     methods: {
       attempt: { handle() { throw new WebSocketEndpointError('RECOVERABLE') } },
+      chained: { handle() { throw new WebSocketEndpointError('RECOVERABLE') } },
     },
     onError: observed,
   }))
   await app.plugin(websocketListener, { host, port: 0 }).await()
   const client = await connect(app, t)
   assert.equal(await client.call('attempt'), undefined)
-  assert.equal(recovered.mock.callCount(), 1)
+  assert.equal(await client.call('chained'), undefined)
+  assert.equal(recovered.mock.callCount(), 2)
   assert.equal(observed.mock.callCount(), 0)
+
+  /** @param {unknown} error */
+  function recover(error) {
+    if (!(error instanceof WebSocketEndpointError) || error.code !== 'RECOVERABLE') throw error
+    recovered()
+  }
+})
+
+test('async middleware can delegate downstream without suppressing a failure', { timeout: 6_000 }, async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(websocket).await()
+  app.websocket.route('/ws/echo', defineWebSocketEndpoint({
+    middlewares: [async (_ctx, next) => {
+      void next()
+      await nextTurn()
+    }],
+    methods: {
+      blocked: { handle() { throw new WebSocketEndpointError('FORBIDDEN') } },
+    },
+  }))
+  await app.plugin(websocketListener, { host, port: 0 }).await()
+  const client = await connect(app, t)
+  await assert.rejects(client.call('blocked'), { code: 'FORBIDDEN' })
 })
 
 test('invalid application errors fail only their own WebSocket call', { timeout: 6_000 }, async (t) => {
@@ -724,6 +919,65 @@ test('a stream reads received output in order before a remote terminal error', {
   assert.deepEqual(await response.next(), { value: 1, done: false })
   await assert.rejects(response.next(), { code: 'FAILED' })
 })
+
+const bufferedPayload = '数据'.repeat(8)
+const bufferedFrameSize = Buffer.byteLength(encodeWebSocketFrame({ type: 'chunk', id: '1', data: bufferedPayload }))
+
+/** @type {[string, import('@ainess/websocket-client').WebSocketEndpointClientOptions][]} */
+const bufferLimits = [
+  ['chunk', { maxBufferedChunks: 2 }],
+  ['UTF-8 byte', { maxBufferedBytes: 2 * bufferedFrameSize }],
+]
+for (const [limit, options] of bufferLimits) {
+  test(`unread finished streams count toward the shared client ${limit} budget`, { timeout: 6_000 }, async (t) => {
+    const app = new Context()
+    t.after(() => app.fiber.dispose())
+    const events = new EventEmitter()
+    await app.plugin(websocket).await()
+    app.websocket.route('/ws/echo', {
+      async onMessage(connection, message) {
+        const frame = decodeWebSocketFrame(message)
+        if (frame.type === 'cancel') {
+          events.emit('cancelled', frame.id)
+          return
+        }
+        assert.equal(frame.type, 'call')
+        const { id, name } = frame
+        if (name === 'health') {
+          await connection.send(encodeWebSocketFrame({ type: 'result', id, data: 'ready' }))
+          return
+        }
+        for (let chunk = 0; chunk < Number(frame.data); chunk++) {
+          await connection.send(encodeWebSocketFrame({ type: 'chunk', id, data: bufferedPayload }))
+        }
+        await connection.send(encodeWebSocketFrame({ type: 'end', id }))
+        await connection.send(encodeWebSocketFrame({ type: 'event', name: 'terminal', data: id }))
+      },
+    })
+    await app.plugin(websocketListener, { host, port: 0 }).await()
+    const client = await connect(app, t, options)
+    client.on('terminal', id => { events.emit('terminal', id) })
+
+    /** @param {number} chunks */
+    async function unread(chunks) {
+      const arrived = once(events, 'terminal', { signal: AbortSignal.timeout(4_000) })
+      const response = client.stream('report', chunks)
+      const [id] = await arrived
+      return { id, response }
+    }
+
+    const first = await unread(1)
+    const cancelled = once(events, 'cancelled')
+    const second = await unread(2)
+    await assert.rejects(second.response.next(), { code: 'RESOURCE_EXHAUSTED' })
+    assert.deepEqual(await cancelled, [second.id])
+    assert.equal(await client.call('health'), 'ready')
+
+    await first.response.return?.()
+    const third = await unread(2)
+    assert.deepEqual(await collect(third.response), [bufferedPayload, bufferedPayload])
+  })
+}
 
 test('reconnects with fresh calls and settles the active call on disconnect', { timeout: 8_000 }, async (t) => {
   const app = new Context()

@@ -12,8 +12,9 @@ import { httpNext } from '@ainess/http-next'
 import { getHttpRequestSignal } from '@ainess/http/request-signal'
 import { RscFunctionError } from '@ainess/rsc'
 import { createRscAssetHandler, createRscFunctionHandler } from '@ainess/rsc/http'
-import { loadRscSsrBuild } from '@ainess/rsc/modules'
-import { startRscWorker } from '@ainess/rsc/worker'
+import { openRscArtifact } from '@ainess/rsc/artifact'
+import { getRscBuildAssets } from '@ainess/rsc/modules'
+import { startRscArtifactWorker } from '@ainess/rsc/worker'
 import { buildRscModule } from '@ainess/rsc-build'
 import { withRscNextContentFirst } from '@ainess/rsc-next'
 import { prepareRscNextFragment } from '@ainess/rsc-next/fragment'
@@ -97,14 +98,15 @@ async function publish(directory, buildId, title) {
   await writeFile(join(root, 'package.json'), JSON.stringify({ private: true }))
   await writeFile(join(root, 'release.js'), `export const title = ${JSON.stringify(title)}\n`)
   const outputDir = join(directory, `artifact-${buildId}`)
-  const manifest = await buildRscModule({
+  await buildRscModule({
     root, outputDir, moduleId: 'editor', buildId, entries: { page: { source: 'page.jsx' } },
   })
-  const ssrBuild = await loadRscSsrBuild(outputDir)
-  assert.ok(ssrBuild && manifest.targets.browser)
+  const artifact = await openRscArtifact(outputDir)
+  const { manifest } = artifact
   const prefix = `/assets/${manifest.moduleId}/${manifest.buildId}`
-  return { outputDir, manifest, ssrBuild, prefix, browserBuild: { moduleId: manifest.moduleId, buildId,
-    url: `${prefix}/${manifest.targets.browser}` } }
+  const { ssrBuild, browserBuild } = getRscBuildAssets(artifact, prefix)
+  assert.ok(ssrBuild && browserBuild)
+  return { artifact, outputDir, manifest, ssrBuild, prefix, browserBuild }
 }
 
 test('production Next serves versioned Ainess islands with native scripts after body content', { timeout: 120_000 }, async t => {
@@ -139,14 +141,12 @@ test('production Next serves versioned Ainess islands with native scripts after 
   const assets = compiled.value
   assert.deepEqual(artifacts[0].manifest.functions, artifacts[1].manifest.functions)
   assert.equal(artifacts[0].manifest.functions?.length, 1)
-  /** @type {(Awaited<ReturnType<typeof publish>> & { worker: Awaited<ReturnType<typeof startRscWorker>> })[]} */
+  /** @type {(Awaited<ReturnType<typeof publish>> & { worker: Awaited<ReturnType<typeof startRscArtifactWorker>> })[]} */
   const deployments = []
   const app = new Context()
   try {
     for (const artifact of artifacts) {
-      const worker = await startRscWorker(new URL('./fixtures/renderer.mjs', import.meta.url), {
-        workerData: { directory: artifact.outputDir }, signal: AbortSignal.timeout(8_000),
-      })
+      const worker = await startRscArtifactWorker(artifact.artifact, { signal: AbortSignal.timeout(8_000) })
       deployments.push({ ...artifact, worker })
     }
 

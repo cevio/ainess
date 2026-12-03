@@ -235,6 +235,27 @@ test('disposing during the Redis handshake closes the socket without waiting for
   assert.equal(app.get('ioredis', false), undefined)
 })
 
+test('updating a parent replaces Redis while the old readiness check is still pending', {
+  timeout: 4_000,
+}, async (t) => {
+  const { server, port } = await listen(t)
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+
+  const accepted = once(server, 'connection')
+  const parent = app.plugin(async (ctx, { enableReadyCheck }) => {
+    await ctx.plugin(ioredis, {
+      host: '127.0.0.1', port, enableReadyCheck, protocol: 2, disableClientInfo: true, retryStrategy: null,
+    }).await()
+  }, { enableReadyCheck: true })
+  const [socket] = await accepted
+  await once(socket, 'data')
+
+  const closed = once(socket, 'close', { signal: AbortSignal.timeout(1_500) })
+  await Promise.all([parent.update({ enableReadyCheck: false }, true), closed])
+  assert.equal(app.ioredis.status, 'ready')
+})
+
 test('disposing immediately after mounting does not report a startup failure', async (t) => {
   const { port } = await listen(t)
   const app = new Context()

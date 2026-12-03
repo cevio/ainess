@@ -1,7 +1,8 @@
 import { isPromise } from 'node:util/types'
 import { importModules, parseFileRoute, scanModules, type LoadModulesOptions } from '@ainess/loader'
 import { RpcError, RpcMode, rpcPayloadLimit, type RpcMethod } from '@ainess/rpc'
-import type { Context, FiberState, Inject } from '@deepseek-ai/cordis'
+import { captureFiberScope } from '@ainess/runtime/cordis'
+import type { Context, Inject } from '@deepseek-ai/cordis'
 
 export type MicroControllerDefinition = {
   [Mode in RpcMode]: Omit<Extract<RpcMethod, { mode: Mode }>, 'name'>
@@ -33,9 +34,6 @@ export function microControllers({ inject, ...options }: MicroControllerDirector
     },
   }
 }
-
-// Cordis exports FiberState as a const enum in its declarations only.
-const unloading: FiberState.UNLOADING = 5
 
 function controllerError(file: string, cause: unknown): Error {
   const detail = cause instanceof Error ? `: ${cause.message}` : ''
@@ -90,21 +88,9 @@ export async function loadMicroControllers(
   const cancel = () => loading.abort(new RpcError('CANCELLED', 'Micro controller loading cancelled'))
   const { fiber } = ctx
   const owner = fiber.ctx
-  // Cordis 4.1 can defer state changes and child teardown until a superseded startup settles.
-  const epochs = new Map([[fiber, fiber['_runner'].epoch]])
-  let parent = fiber.parent.fiber
-  while (!epochs.has(parent)) {
-    epochs.set(parent, parent['_runner'].epoch)
-    parent = parent.parent.fiber
-  }
+  const scope = captureFiberScope(ctx)
   const committed = fiber.committed
   const dependencyNames = Object.keys(fiber.inject)
-  const scopeChanged = () => {
-    for (const [scope, epoch] of epochs) {
-      if (scope.uid === null || scope.state === unloading || scope['_runner'].epoch !== epoch) return true
-    }
-    return false
-  }
   const dependencyChanged = (name: string) => {
     const expected = committed?.[name]
     // Bound implementations can have undefined values. Compare their identities instead.
@@ -116,7 +102,7 @@ export async function loadMicroControllers(
     }
   }
   const checkLoading = (checkDependencies = false) => {
-    if (!signal.aborted && (scopeChanged() || fiber.committed !== committed
+    if (!signal.aborted && (!scope.isCurrent() || fiber.committed !== committed
       || (checkDependencies && dependencyNames.some(dependencyChanged)))) cancel()
     signal.throwIfAborted()
   }
@@ -128,7 +114,7 @@ export async function loadMicroControllers(
       if (!releasing) cancel()
     }
     yield owner.on('internal/plugin', (changed) => {
-      if (changed.uid === null && epochs.has(changed)) cancel()
+      if (changed.uid === null && scope.owns(changed)) cancel()
     })
     yield owner.on('internal/service', (name) => {
       if (!signal.aborted && Object.hasOwn(fiber.inject, name) && dependencyChanged(name)) cancel()

@@ -1,14 +1,15 @@
 import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import type { HttpRouteMiddleware } from '@ainess/http'
 import { RscFunctionError, RscRenderError, type RscFunctionInvoker, type RscRenderer } from '@ainess/rsc'
-import { verifyRscArtifact } from '@ainess/rsc/artifact'
+import { assertVerifiedRscArtifact, openRscArtifact, type VerifiedRscArtifact } from '@ainess/rsc/artifact'
 import { createRscClientModuleLoader, type RscClientBuild } from '@ainess/rsc/flight/modules'
 import { createRscAssetHandler } from '@ainess/rsc/http'
-import { RSC_FLIGHT_RUNTIME, assertRscCompatibility, isRscIdentifier, type RscManifest } from '@ainess/rsc/manifest'
+import { isRscIdentifier, type RscManifest } from '@ainess/rsc/manifest'
+import { getRscBuildAssets, type RscBrowserBuild } from '@ainess/rsc/modules'
 
 export interface RscHostBuild {
   readonly directory: string
+  readonly artifact?: VerifiedRscArtifact
   readonly renderer: RscRenderer
   readonly functions?: RscFunctionInvoker
 }
@@ -18,13 +19,9 @@ interface BuildIdentity {
   readonly buildId: string
 }
 
-interface BrowserBuild extends BuildIdentity {
-  readonly url: string
-}
-
 interface RegisteredBuild {
   readonly manifest: RscManifest
-  readonly browser?: BrowserBuild
+  readonly browser?: RscBrowserBuild
   readonly styles: readonly string[]
 }
 
@@ -110,36 +107,34 @@ export async function prepareRscHostBuilds(
 }
 
 async function loadBuild(build: RscHostBuild, assetsPath: string, signal?: AbortSignal): Promise<BuildRecord> {
-  const { directory, renderer, functions } = build
+  const { directory, artifact: verified, renderer, functions } = build
   if (typeof renderer?.render !== 'function' || (functions !== undefined && typeof functions?.invoke !== 'function')) {
     throw new TypeError('RSC host build requires a renderer and accepts an optional function invoker')
   }
-  const root = resolve(directory)
-  const manifest = await verifyRscArtifact(root, { signal })
-  assertRscCompatibility(manifest.runtime, RSC_FLIGHT_RUNTIME)
-  const { moduleId, buildId, entries, targets } = manifest
-  const ssrUrl = targets.ssr && pathToFileURL(resolve(root, targets.ssr)).href
+  if (verified !== undefined) {
+    assertVerifiedRscArtifact(verified)
+    if (resolve(directory) !== verified.root) throw new TypeError('RSC host build directory does not match its artifact')
+  }
+  const artifact = verified ?? await openRscArtifact(directory, { signal })
+  const { root, manifest } = artifact
+  const { entries } = manifest
   const prefix = `${assetsPath}/${buildKey(manifest)}`
-  const styles = manifest.styles ?? []
+  const { browserBuild, ssrBuild, styles } = getRscBuildAssets(artifact, prefix)
   return {
     manifest,
-    browser: targets.browser ? Object.freeze({ moduleId, buildId, url: assetUrl(prefix, targets.browser) }) : undefined,
-    styles: Object.freeze(styles.map(path => assetUrl(prefix, path))),
+    browser: browserBuild,
+    styles,
     entries: new Set(entries),
     functionIds: new Set(manifest.functions),
     renderer,
     functions,
     assets: createRscAssetHandler(root, manifest),
-    ssr: ssrUrl ? { moduleId, buildId, load: () => import(ssrUrl) } : undefined,
+    ssr: ssrBuild,
   }
 }
 
 function buildKey({ moduleId, buildId }: BuildIdentity): string {
   return `${moduleId}/${buildId}`
-}
-
-function assetUrl(prefix: string, path: string): string {
-  return `${prefix}/${path.split('/').map(encodeURIComponent).join('/')}`
 }
 
 function assetTarget(pathname: string, assetsPath: string): BuildIdentity | undefined {

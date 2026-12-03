@@ -5,6 +5,7 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
+    "allowJs": true,
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
@@ -14,11 +15,10 @@
     "plugins": [{ "name": "next" }]
   },
   "include": [
-    "next-env.d.ts",
+    "next-type-references.d.ts",
     "src/app/**/*.ts",
     "src/app/**/*.tsx",
-    ".next/types/**/*.ts",
-    ".next/dev/types/**/*.ts"
+    "dist/ainess.config.js"
   ],
   "exclude": ["node_modules"]
 }

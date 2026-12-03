@@ -8,7 +8,9 @@
 
 等路由装配后再启动 `httpListener`，用 `ctx.http.address()` 取得实际监听地址。来自 `@ainess/http/request-signal` 的 `getHttpRequestSignal()` 会在客户端提前断开时中止。在请求内将信号传给支持取消的下游。使用 Next.js 回退时，在命中的 API 路由内解析请求体。 [Next.js 分流与关闭](http-next.md)
 
-协议适配器通过 `ctx.http.registerUpgrade(handle)` 或 `PreparedHttp.onUpgrade` 参加共享 Upgrade 分发。同步返回 `true` 接管连接，返回 `false` 转交下一处理方。新增处理器从下一次 Upgrade 生效，分发会跳过已撤销的处理器。受管分发独占 Node Server 的 `'upgrade'` 事件。监听器排空时中止 `HttpUpgrade.signal`，接管方可在总关闭期限内发送协议关闭帧。业务 WebSocket 应用使用 `websocketHttp`。 [同端口 WebSocket](websocket.md#运行两种入口)
+协议适配器通过 `ctx.http.registerUpgrade(handle)` 或 `PreparedHttp.onUpgrade` 参加共享 Upgrade 分发。调用 `PreparedHttp` 方法时，`this` 指向适配器对象。Upgrade 处理器同步返回 `true` 接管连接，返回 `false` 转交下一处理方。新增处理器从下一次 Upgrade 生效，分发会跳过已撤销的处理器。受管分发独占 Node Server 的 `'upgrade'` 事件。监听器排空时中止 `HttpUpgrade.signal`，接管方可在总关闭期限内发送协议关闭帧。业务 WebSocket 应用使用 `websocketHttp`。 [同端口 WebSocket](websocket.md#运行两种入口)
+
+静态资源等字面 URL 使用 `ctx.http.routeLiteral(method, path, ...middleware)`，传入未编码的绝对 URL 路径。原始路径和等效编码沿用相同的路由器大小写与斜杠选项。构建 Controller 清单时，从 `@ainess/http/controllers` 复用 `resolveHttpFileRoute(stem, options?)`。在目录装配期间触发 Fiber 重启后，加载器跳过旧批次尚未开始的步骤。
 
 ## 运行 HTTP、Model 和 TypeORM
 

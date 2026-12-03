@@ -1,6 +1,6 @@
 {
   "name": "@ainess/config-center-client",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publishConfig": {
     "access": "public"
   },
@@ -20,8 +20,10 @@
     "build": "tsc"
   },
   "dependencies": {
+    "@ainess/config-center-shared": "workspace:*",
     "@ainess/registry-client": "workspace:*",
-    "@ainess/rpc": "workspace:*"
+    "@ainess/rpc": "workspace:*",
+    "@ainess/runtime": "workspace:*"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "catalog:"

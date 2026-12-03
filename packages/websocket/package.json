@@ -1,6 +1,6 @@
 {
   "name": "@ainess/websocket",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "publishConfig": {
     "access": "public"
   },
@@ -25,6 +25,7 @@
   },
   "dependencies": {
     "@ainess/loader": "workspace:^",
+    "@ainess/runtime": "workspace:*",
     "@ainess/websocket-shared": "workspace:^",
     "@standard-schema/spec": "1.1.0",
     "ws": "8.23.0"

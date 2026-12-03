@@ -21,4 +21,6 @@ export function connectEcho(url, onMessage) {
 
 在页面、组件或调用任务离开时调用清理函数。待连接时 `client.readyState` 为 `WebSocket.CONNECTING`，在 `WebSocket.OPEN` 时调用 `send()`。鉴权失败在浏览器可能只表现为异常断开，可以用 `maxAttempts` 限制连续重试。 [WebSocket 服务端](websocket.md#运行两种入口)
 
+命名客户端的所有响应流共用 `maxBufferedBytes`（默认 `8 MiB`）和 `maxBufferedChunks`（默认 `4096`）。未读完的终态流仍占用容量。及时读取，或调用迭代器的 `return()` 释放容量。新分片超限时，对应调用以 `RESOURCE_EXHAUSTED` 结束。
+
 命名端点使用 `call()` 等待单响应，使用 `stream()` 消费流式响应。`{ input: signal => source(signal) }` 提供上行流。`emit()` 发送事件，`on()` 订阅远端事件并返回撤销函数。通过调用选项的 `signal`、`timeoutMs` 或提前退出响应迭代器来结束单次调用。断线或连接级中止会结束该连接的全部在途调用。响应帧非法时，客户端关闭传输并以 `PROTOCOL_ERROR` 结束在途调用。 [与 Loader 配套的端到端示例](websocket.md#按文件装配命名端点)

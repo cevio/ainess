@@ -78,7 +78,8 @@ test('a replacement island can decode the same Flight bytes while the navigation
   await assert.rejects(replayed, error => error === replaced)
 })
 
-test('a mounted component can mutate its typed array without altering replayed Flight', { timeout: 15_000 }, async t => {
+/** @param {import('node:test').TestContext} t @param {string} html @param {string} script @param {string} result */
+async function assertBrowserOutput(t, html, script, result) {
   const executablePath = process.env.AINESS_TEST_CHROMIUM_EXECUTABLE ?? [
     chromium.executablePath(),
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -87,9 +88,73 @@ test('a mounted component can mutate its typed array without altering replayed F
   if (!executablePath) return t.skip('No Chromium executable')
   const { outputFiles } = await build({
     bundle: true, write: false, define: { 'process.env.NODE_ENV': '"production"' },
-    stdin: {
-      resolveDir: fileURLToPath(new URL('../', import.meta.url)),
-      contents: `
+    stdin: { resolveDir: fileURLToPath(new URL('../', import.meta.url)), contents: script },
+  })
+  const browser = await chromium.launch({ executablePath, headless: true })
+  try {
+    const page = await browser.newPage()
+    /** @type {string[]} */
+    const errors = []
+    page.on('pageerror', error => errors.push(String(error)))
+    await page.setContent(html + '<output></output>')
+    await page.addScriptTag({ content: outputFiles[0].text })
+    await page.waitForFunction(() => document.querySelector('output')?.textContent, undefined, { timeout: 4000 })
+      .catch(error => {
+        if (errors.length) assert.fail(errors.join('\n'))
+        throw error
+      })
+    assert.equal(await page.locator('output').textContent(), result)
+  } finally {
+    await browser.close()
+  }
+}
+
+test('disposing a hydrated island cancels its in-flight action without aborting the caller', { timeout: 15_000 }, async t => {
+  await assertBrowserOutput(t, '<main><button>save</button></main>', `
+    import { createElement, useEffect } from 'react'
+    import { hydrateRscNextIsland } from './dist/browser.js'
+
+    const flight = '1:I["widgets/build/widget",[],"default",1]\\n2:{"id":"widgets/build/save","bound":null}\\n' +
+      '0:["$","$L1",null,{"action":"$h2"}]\\n'
+    const fragment = {
+      id: 'widget', mode: 'production', flight: btoa(flight), actionPath: '/action',
+      browserBuild: { moduleId: 'widgets', buildId: 'build', url: '/index.mjs' },
+    }
+    let hydrated, actionStarted
+    const ready = new Promise(resolve => { hydrated = resolve })
+    const pending = new Promise(resolve => { actionStarted = resolve })
+    globalThis.fetch = (url, { signal }) => {
+      if (url !== '/action') throw new Error('Unexpected action URL: ' + url)
+      actionStarted(signal)
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    }
+    function Widget({ action }) {
+      useEffect(() => { hydrated() }, [])
+      return createElement('button', { onClick: () => action().catch(() => {}) }, 'save')
+    }
+    async function verify() {
+      const container = document.querySelector('main')
+      const caller = new AbortController()
+      const release = await hydrateRscNextIsland(container, fragment, caller.signal, {
+        loadBuild: () => ({ clientModules: { widget: () => ({ default: Widget }) } }),
+      })
+      await ready
+      container.querySelector('button').click()
+      const signal = await pending
+      release()
+      release()
+      document.querySelector('output').textContent = JSON.stringify({
+        requestAborted: signal.aborted, callerAborted: caller.signal.aborted, rootCleared: !container.hasChildNodes(),
+      })
+    }
+    void verify().catch(error => { document.querySelector('output').textContent = String(error) })
+  `, JSON.stringify({ requestAborted: true, callerAborted: false, rootCleared: true }))
+})
+
+test('a mounted component can mutate its typed array without altering replayed Flight', { timeout: 15_000 }, async t => {
+  await assertBrowserOutput(t, '<main></main>', `
         import { useEffect } from 'react'
         import { mountRscNextIsland } from './dist/browser.js'
 
@@ -131,24 +196,5 @@ test('a mounted component can mutate its typed array without altering replayed F
           document.querySelector('output').textContent = JSON.stringify([initial, sourceAfterMount, replay])
         }
         void verify().catch(error => { document.querySelector('output').textContent = String(error) })
-      `,
-    },
-  })
-  const browser = await chromium.launch({ executablePath, headless: true })
-  try {
-    const page = await browser.newPage()
-    /** @type {string[]} */
-    const errors = []
-    page.on('pageerror', error => errors.push(String(error)))
-    await page.setContent('<main></main><output></output>')
-    await page.addScriptTag({ content: outputFiles[0].text })
-    await page.waitForFunction(() => document.querySelector('output')?.textContent, undefined, { timeout: 4000 })
-      .catch(error => {
-        if (errors.length) assert.fail(errors.join('\n'))
-        throw error
-      })
-    assert.equal(await page.locator('output').textContent(), '[65,65,65]')
-  } finally {
-    await browser.close()
-  }
+  `, '[65,65,65]')
 })

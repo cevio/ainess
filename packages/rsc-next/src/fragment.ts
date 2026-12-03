@@ -6,6 +6,7 @@ import type { RscRenderer, RscRenderRequest, RscRenderStream } from '@ainess/rsc
 import { createRscClientModuleLoader, type RscClientBuild } from '@ainess/rsc/flight/modules'
 import { createRscSsrDecoder } from '@ainess/rsc/flight/ssr'
 import { isRscIdentifier } from '@ainess/rsc/manifest'
+import { waitForSignal } from '@ainess/runtime/abort'
 import type { ReactNode } from 'react'
 import { renderToPipeableStream } from 'react-dom/server'
 import { nextNavigationRequest } from './request.js'
@@ -88,10 +89,12 @@ export async function prepareRscNextFragment<Input, Context>(
       return opened
     })
     const opened = await waitForSignal(opening, signal)
+    signal.throwIfAborted()
     const captured = Readable.from(recordFlight(opened.flight), { signal, objectMode: false })
     const capturedEnd = finished(captured, { cleanup: true })
     void capturedEnd.catch(error => cancellation.abort(error))
     const view = await waitForSignal(decode(captured), signal)
+    signal.throwIfAborted()
     const [html] = await waitForSignal(Promise.all([renderMarkup(view, id, signal), capturedEnd]), signal)
     signal.throwIfAborted()
     return {
@@ -241,20 +244,6 @@ function validateOptions(
   if (actionPath !== undefined &&
     (typeof actionPath !== 'string' || !/^\/(?!\/)/.test(actionPath) || /[\s\\#]/.test(actionPath))) {
     throw new TypeError('RSC fragment action path must be a root-relative URL')
-  }
-}
-
-async function waitForSignal<T>(task: PromiseLike<T>, signal: AbortSignal): Promise<T> {
-  let subscription: Disposable | undefined
-  const cancelled = new Promise<never>((_, reject) => {
-    subscription = addAbortListener(signal, () => reject(signal.reason))
-  })
-  try {
-    const value = await Promise.race([task, cancelled])
-    signal.throwIfAborted()
-    return value
-  } finally {
-    subscription?.[Symbol.dispose]()
   }
 }
 

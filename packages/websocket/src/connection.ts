@@ -3,7 +3,7 @@ import { STATUS_CODES } from 'node:http'
 import type { Duplex } from 'node:stream'
 import WebSocket, { type WebSocketServer } from 'ws'
 import type { WebSocketTransportOptions } from './options.js'
-import { namedEndpoint, type TransportRoute } from './route.js'
+import { namedEndpoint, namedEndpointLimits, type TransportConnection, type TransportRoute } from './route.js'
 import type { Upgrade, WebSocketConnection, WebSocketMessage, WebSocketRouteOptions } from './types.js'
 
 export interface Peer {
@@ -37,16 +37,17 @@ export async function closePeers(peers: ReadonlySet<Peer>, timeoutMs: number | n
   }
 }
 
-function sendMessage(ws: WebSocket, message: WebSocketMessage, limit: number | undefined): Promise<void> {
+function sendMessage(ws: WebSocket, message: WebSocketMessage, limit: number, overflow?: () => void): Promise<void> {
   return new Promise((resolve, reject) => {
     if (ws.readyState !== WebSocket.OPEN) throw new Error('WebSocket is closed')
     if (typeof message !== 'string' && !(message instanceof Uint8Array)) {
       throw new TypeError('WebSocket messages must be strings or Uint8Array values')
     }
-    if (limit !== undefined) {
-      const size = typeof message === 'string' ? Buffer.byteLength(message) : message.byteLength
-      const header = size < 126 ? 2 : size < 65_536 ? 4 : 10
-      if (ws.bufferedAmount + size + header > limit) throw new Error('WebSocket send buffer limit exceeded')
+    const size = typeof message === 'string' ? Buffer.byteLength(message) : message.byteLength
+    const header = size < 126 ? 2 : size < 65_536 ? 4 : 10
+    if (ws.bufferedAmount + size + header > limit) {
+      overflow?.()
+      throw new Error('WebSocket send buffer limit exceeded')
     }
     ws.send(message, (error) => error ? reject(error) : resolve())
   })
@@ -190,10 +191,13 @@ export function openPeer(
     connection = ws
     clearTimeout(handshakeTimer)
     const named = route[namedEndpoint] === true
-    const peer: WebSocketConnection<unknown> = {
+    const limits = named ? options.named : undefined
+    const overload = limits && (() => peer.close(1013))
+    const peer: TransportConnection<unknown> = {
       state,
       signal,
-      send: (message) => sendMessage(ws, message, named ? undefined : options.maxBufferedBytes),
+      [namedEndpointLimits]: limits,
+      send: (message) => sendMessage(ws, message, limits?.maxBufferedBytes ?? options.maxBufferedBytes, overload),
       close(code = 1000, reason) {
         ws.close(code, reason)
         endWork()

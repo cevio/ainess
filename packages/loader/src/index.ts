@@ -1,6 +1,6 @@
 import { readdir } from 'node:fs'
-import { opendir, realpath } from 'node:fs/promises'
-import { extname, join, resolve } from 'node:path'
+import { lstat, opendir, realpath } from 'node:fs/promises'
+import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { glob } from 'glob'
 
@@ -12,15 +12,17 @@ export interface ModuleFile {
   readonly stem: string
 }
 
+const scannedImportPaths = new WeakMap<ModuleFile, string>()
+
 export interface LoadModulesOptions {
   directory: string | URL
   suffix: string
   extensions?: readonly string[]
 }
 
-export async function scanModules(
+function moduleSource(
   { directory, suffix, extensions = ['.js', '.mjs'] }: LoadModulesOptions,
-): Promise<readonly ModuleFile[]> {
+) {
   if (!suffix || suffix.includes('/') || suffix.includes('\\')) {
     throw new TypeError('The module suffix must be a non-empty part of a file name')
   }
@@ -28,12 +30,32 @@ export async function scanModules(
     throw new TypeError('Module extensions must be an array of strings')
   }
   const root = typeof directory === 'string' ? resolve(directory) : fileURLToPath(directory)
+  const allowedExtensions = new Set(extensions)
+  const matches = (name: string) => {
+    const extension = extname(name)
+    return allowedExtensions.has(extension) && name.endsWith(`.${suffix}${extension}`)
+  }
+  return { root, suffix, matches }
+}
+
+function moduleFile(root: string, scanRoot: string, relativePath: string, suffix: string): ModuleFile {
+  const file = {
+    absolutePath: join(root, relativePath),
+    relativePath,
+    stem: relativePath.slice(0, -(suffix.length + extname(relativePath).length + 1)),
+  }
+  // Keep the requested path for diagnostics and pin imports to the directory that was inspected.
+  if (scanRoot !== root) scannedImportPaths.set(file, join(scanRoot, relativePath))
+  return file
+}
+
+export async function scanModules(options: LoadModulesOptions): Promise<readonly ModuleFile[]> {
+  const { root, suffix, matches } = moduleSource(options)
   const scanRoot = await realpath(root)
   // Surface errors opening the scan root before checking for matches.
   const handle = await opendir(scanRoot)
   await handle.close()
 
-  const allowedExtensions = new Set(extensions)
   let scanError: NodeJS.ErrnoException | null = null
   const files = await glob('**/*', {
     cwd: scanRoot,
@@ -42,11 +64,7 @@ export async function scanModules(
     withFileTypes: true,
     ignore: {
       childrenIgnored: (entry) => entry.isSymbolicLink(),
-      ignored(entry) {
-        if (!entry.isFile()) return true
-        const extension = extname(entry.name)
-        return !allowedExtensions.has(extension) || !entry.name.endsWith(`.${suffix}${extension}`)
-      },
+      ignored: entry => !entry.isFile() || !matches(entry.name),
     },
     fs: {
       readdir(path, options, callback) {
@@ -58,11 +76,54 @@ export async function scanModules(
     },
   })
   if (scanError) throw scanError
-  return files.map((file) => file.relativePosix()).sort().map((relativePath) => ({
-    absolutePath: join(root, relativePath),
-    relativePath,
-    stem: relativePath.slice(0, -(suffix.length + extname(relativePath).length + 1)),
-  }))
+  return files.map(file => file.relativePosix()).sort().map(path => moduleFile(root, scanRoot, path, suffix))
+}
+
+function ignoreMissing(error: NodeJS.ErrnoException): undefined {
+  if (error.code !== 'ENOENT') throw error
+}
+
+export async function resolveModuleFiles(
+  options: LoadModulesOptions, relativePaths: readonly string[],
+): Promise<readonly ModuleFile[]> {
+  const { root, suffix, matches } = moduleSource(options)
+  const paths = Array.isArray(relativePaths) ? Array.from<unknown>(relativePaths) : undefined
+  if (!paths?.every(path => typeof path === 'string')) {
+    throw new TypeError('Module paths must be an array of strings')
+  }
+  const scanRoot = await realpath(root).catch(ignoreMissing)
+  if (!scanRoot) return []
+
+  const directories = new Map<string, boolean>()
+  const selected: ModuleFile[] = []
+  for (const relativePath of paths) {
+    const parts = relativePath.split('/')
+    if (parts.some(part => !part || part === '.' || part === '..' || part.includes('\0')
+      || (sep !== '/' && (part.includes(sep) || part.includes(':'))))) continue
+    const name = parts.pop()!
+    if (!matches(name)) continue
+
+    let parent = scanRoot
+    let directoryExists = true
+    for (const part of parts) {
+      parent = join(parent, part)
+      if (!directories.has(parent)) {
+        const entry = await lstat(parent).catch(ignoreMissing)
+        directories.set(parent, entry?.isDirectory() ?? false)
+      }
+      if (!directories.get(parent)) {
+        directoryExists = false
+        break
+      }
+    }
+    if (!directoryExists) continue
+    const candidate = join(parent, name)
+    if ((await lstat(candidate).catch(ignoreMissing))?.isFile()
+      && await realpath(candidate).catch(ignoreMissing) === candidate) {
+      selected.push(moduleFile(root, scanRoot, relativePath, suffix))
+    }
+  }
+  return selected
 }
 
 export async function importModules<T>(
@@ -74,7 +135,8 @@ export async function importModules<T>(
   const modules: { file: ModuleFile; value: T }[] = []
   for (const file of files) {
     try {
-      const namespace: { default?: unknown } = await import(pathToFileURL(file.absolutePath).href)
+      const importPath = scannedImportPaths.get(file) ?? file.absolutePath
+      const namespace: { default?: unknown } = await import(pathToFileURL(importPath).href)
       signal?.throwIfAborted()
       if (!Object.hasOwn(namespace, 'default')) throw new TypeError('A default export is required')
       modules.push({ file, value: await decode(namespace.default, file) })

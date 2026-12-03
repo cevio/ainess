@@ -53,7 +53,7 @@ await app.plugin(ioredis, {
 - 在同一 Cordis 隔离作用域内由一个 Fiber 提供 `ioredis`。消费插件声明 `inject: ['ioredis']` 并复用客户端执行命令，避免按请求创建连接。需要订阅或长期阻塞命令时，为它们使用专用连接，并由创建者负责清理。 [ioredis Pub/Sub](https://github.com/redis/ioredis/blob/v5.11.1/README.md#pubsub)
 - 插件设置 `lazyConnect: true` 后主动调用 `connect()`，首次连接成功后消费者才激活。启动期间暂停客户端的 `retryStrategy` 或 `clusterRetryStrategy`，首次失败通过 `Fiber.await()` 报告，失败的连接和服务注册由提供者回收。
 - 首次连接结束后恢复原生重连策略。应用在重连期间按 ioredis 的命令队列、超时和失败策略处理中途断线。服务的初次激活与之后单条命令的成功是两个独立条件。 [ioredis 重连与连接事件](https://github.com/redis/ioredis/blob/v6.1.0/README.md#auto-reconnect)
-- 卸载时依赖方先清理，提供者再断开客户端、等待命令连接关闭。启动中卸载也会停止等待并清理连接，集群的迟到就绪和槽位刷新也由插件处理。消费者通过 Fiber 或应用的 `stop()` 触发托管连接清理。
+- 卸载时依赖方先清理，提供者再断开客户端、等待命令连接关闭。卸载或替换仍在启动的提供者或上层插件会中断旧握手。集群的迟到就绪和槽位刷新也由插件处理。消费者通过 Fiber 或应用的 `stop()` 触发托管连接清理。
 
 ## 租约锁、限流和幂等
 

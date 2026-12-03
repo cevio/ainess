@@ -5,9 +5,34 @@ export const registerRoute = Symbol('registerRoute')
 
 export type HttpRouter = findMyWay.Instance<findMyWay.HTTPVersion.V1>
 
+export function resolveLiteralHttpPath(
+  router: HttpRouter, method: HttpMethod, path: string,
+): string {
+  if (!path.includes('%') || /;|%(?:2f|3b|5c)/i.test(path)) return path
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(path)
+  } catch {
+    return path
+  }
+  const pattern = escapeLiteralHttpPath(decoded)
+  const matches = (method: HttpMethod) => router.findRoute(method, pattern)?.store.encodedLiteral
+  return matches(method) || (method === 'HEAD' && matches('GET')) ? encodeURI(decoded) : path
+}
+
+export function escapeLiteralHttpPath(path: string): string {
+  return path.replaceAll(':', '::')
+}
+
 interface RegisteredRoute {
   handle: HttpRouteMiddleware
   catchAll?: { name: string; depth: number }
+  encodedLiteral: boolean
+}
+
+export interface RouteOptions {
+  catchAllName?: string
+  encodedLiteral?: boolean
 }
 
 type MatchedRoute = Omit<findMyWay.FindResult<findMyWay.HTTPVersion.V1>, 'store'> & { store: RegisteredRoute }
@@ -40,7 +65,7 @@ export function registerHttpRoute(
   method: HttpMethod,
   path: string,
   handle: HttpRouteMiddleware,
-  catchAllName?: string,
+  { catchAllName, encodedLiteral = false }: RouteOptions = {},
 ): () => void {
   const catchAll = catchAllName ? { name: catchAllName, depth: wildcardDepth(path) } : undefined
   const hasFileCatchAll = router.hasConstraintStrategy(fileCatchAll.name)
@@ -54,7 +79,7 @@ export function registerHttpRoute(
   if (catchAll && !hasFileCatchAll) router.addConstraintStrategy(fileCatchAll)
 
   const constraints = catchAll && { fileCatchAllDepth: catchAll.depth }
-  const store: RegisteredRoute = { handle, catchAll }
+  const store: RegisteredRoute = { handle, catchAll, encodedLiteral }
   router.on(method, path, { constraints }, () => {}, store)
   return () => router.off(method, path, constraints)
 }

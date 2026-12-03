@@ -21,7 +21,7 @@ test('compiled shop Controllers serve two SSR pages with a shared hydrated layou
     return
   }
 
-  const { buildWeb } = await import('@ainess/rsc-client/build')
+  const { buildWeb } = await import('../../rsc-site-build/dist/index.js')
   const { createShop } = await import('./fixtures/shop/ainess.config.mjs')
   const fixture = fileURLToPath(new URL('./fixtures/shop/', import.meta.url))
   const webPackage = fileURLToPath(new URL('../', import.meta.url))

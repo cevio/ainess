@@ -1,6 +1,7 @@
-import { addAbortListener } from 'node:events'
-import { RpcError, RpcPeer } from '@ainess/rpc'
+import { isRpcDialAddress, rpcAddressKey, RpcError, RpcPeer } from '@ainess/rpc'
 import type { Bytes, RpcAddress, RpcCallFailure, RpcCallOptions } from '@ainess/rpc'
+import { isTimerDelay } from '@ainess/runtime'
+import { waitForSignal } from '@ainess/runtime/abort'
 import { CircuitBreaker } from './circuit-breaker.js'
 import type { CircuitBreakerSettings } from './circuit-breaker.js'
 
@@ -17,6 +18,8 @@ export interface MicroOptions {
   resolveTimeoutMs?: number
   connectTimeoutMs?: number
   idleTimeoutMs?: number
+  routeTtlMs?: number
+  staleRouteMs?: number
   circuitBreaker?: MicroCircuitBreakerOptions | false
   onTiming?: (event: MicroTimingEvent) => void
 }
@@ -52,12 +55,21 @@ export interface MicroClient {
 
 const FAILED_ADDRESS_MS = 5_000
 const FAILED_DISCOVERY_MS = 200
+const DEFAULT_ROUTE_TTL_MS = 30_000
+const DEFAULT_STALE_ROUTE_MS = 30_000
 
 interface Route {
   service: string
-  endpoints: Map<Endpoint, CircuitBreaker | undefined>
+  endpoints: Map<Endpoint, RouteEndpoint>
   pending?: Promise<void>
   failure?: { error: unknown; retryAt: number }
+  staleRetryAt?: number
+}
+
+interface RouteEndpoint {
+  breaker: CircuitBreaker | undefined
+  expiresAt: number
+  staleUntil: number
 }
 
 interface Endpoint {
@@ -82,22 +94,17 @@ interface Attempt {
   ticket: number | undefined
 }
 
-function addressKey({ host, port }: RpcAddress): string {
-  return JSON.stringify([host, port])
-}
-
 function readEndpoint(value: RpcAddress): { key: string; address: RpcAddress } {
   const { host, port } = value ?? {}
-  if (typeof host !== 'string' || !host.trim() || typeof port !== 'number' ||
-    !Number.isInteger(port) || port < 1 || port > 65_535) {
+  const address = { host, port }
+  if (!isRpcDialAddress(address)) {
     throw new RpcError('INVALID_ARGUMENT', 'Micro discovery returned an invalid RPC address')
   }
-  const address = { host, port }
-  return { key: addressKey(address), address }
+  return { key: rpcAddressKey(address), address }
 }
 
 function positiveInteger(value: number, name: string): number {
-  if (!Number.isInteger(value) || value < 1 || value > 0x7fffffff) {
+  if (!isTimerDelay(value)) {
     throw new RangeError(`Micro ${name} must be an integer from 1 to 2147483647`)
   }
   return value
@@ -107,27 +114,15 @@ function unavailable(service: string, cause?: unknown): RpcError {
   return new RpcError('UNAVAILABLE', `No reachable instance of ${service}`, { cause })
 }
 
-async function waitFor<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  let subscription: ReturnType<typeof addAbortListener> | undefined
-  try {
-    return await new Promise<T>((resolve, reject) => {
-      work.then(resolve, reject)
-      if (signal.aborted) reject(signal.reason)
-      else subscription = addAbortListener(signal, () => reject(signal.reason))
-    })
-  } finally {
-    subscription?.[Symbol.dispose]()
-  }
-}
-
 function available(connection: Connection): boolean {
   return connection.reservedIds < connection.peer.remainingOutgoingCallIds
 }
 
-function availableConnection(route: Route, now = performance.now()): Attempt | undefined {
+function availableConnection(route: Route, now = performance.now(), allowStale = false): Attempt | undefined {
   let fallback: Attempt | undefined
-  for (const [endpoint, breaker] of route.endpoints) {
-    if (endpoint.retryAt > now || breaker?.allows(now) === false) continue
+  for (const [endpoint, { breaker, expiresAt, staleUntil }] of route.endpoints) {
+    const usableUntil = allowStale ? staleUntil : expiresAt
+    if (now >= usableUntil || endpoint.retryAt > now || breaker?.allows(now) === false) continue
     for (const connection of endpoint.connections) {
       if (!available(connection)) continue
       if (!breaker || breaker.probeReady(now)) return { connection, breaker, ticket: undefined }
@@ -183,6 +178,8 @@ class Client implements MicroClient {
   #resolveTimeoutMs: number
   #connectTimeoutMs: number
   #idleTimeoutMs: number
+  #routeTtlMs: number
+  #staleRouteMs: number
   #onTiming?: MicroOptions['onTiming']
   #circuitSettings?: CircuitBreakerSettings
   #minTimeoutSampleMs = 0
@@ -202,6 +199,12 @@ class Client implements MicroClient {
     this.#resolveTimeoutMs = positiveInteger(options.resolveTimeoutMs ?? this.#timeoutMs, 'resolveTimeoutMs')
     this.#connectTimeoutMs = positiveInteger(options.connectTimeoutMs ?? 5_000, 'connectTimeoutMs')
     this.#idleTimeoutMs = positiveInteger(options.idleTimeoutMs ?? 60_000, 'idleTimeoutMs')
+    this.#routeTtlMs = positiveInteger(options.routeTtlMs ?? DEFAULT_ROUTE_TTL_MS, 'routeTtlMs')
+    const staleRouteMs = options.staleRouteMs ?? DEFAULT_STALE_ROUTE_MS
+    if (!isTimerDelay(staleRouteMs, 0)) {
+      throw new RangeError('Micro staleRouteMs must be an integer from 0 to 2147483647')
+    }
+    this.#staleRouteMs = staleRouteMs
     if (options.onTiming !== undefined && typeof options.onTiming !== 'function') {
       throw new TypeError('Micro onTiming must be a function')
     }
@@ -475,6 +478,7 @@ class Client implements MicroClient {
       const now = performance.now()
       call.checkDeadline(now, firstResponseDeadline)
       const selection = availableConnection(route, now)
+        ?? (now < (route.staleRetryAt ?? 0) ? availableConnection(route, now, true) : undefined)
       if (selection) {
         const { connection, breaker } = selection
         selection.ticket = breaker?.admit(now)
@@ -490,6 +494,7 @@ class Client implements MicroClient {
       if (!route.pending) {
         const pending = Promise.resolve().then(() => this.#select(route)).then(() => {
           route.failure = undefined
+          if (route.staleRetryAt === undefined) this.#discardExpiredFallbacks(route, performance.now())
         }, (error: unknown) => {
           route.failure = { error, retryAt: this.#lookupRetryAt(route) }
           throw error
@@ -501,7 +506,7 @@ class Client implements MicroClient {
         this.#lookups.add(pending)
       }
       try {
-        await waitFor(route.pending, signal)
+        await waitForSignal(route.pending, signal)
       } catch (error) {
         call.checkDeadline(performance.now(), firstResponseDeadline)
         throw error
@@ -512,11 +517,24 @@ class Client implements MicroClient {
   #lookupRetryAt(route: Route): number {
     const now = performance.now()
     let retryAt = now + FAILED_DISCOVERY_MS
-    for (const [endpoint, breaker] of route.endpoints) {
+    for (const [endpoint, { breaker }] of route.endpoints) {
       const eligibleAt = Math.max(endpoint.retryAt, breaker?.retryAt ?? 0)
       if (eligibleAt > now) retryAt = Math.min(retryAt, eligibleAt)
     }
     return retryAt
+  }
+
+  #discardExpiredFallbacks(route: Route, now: number): void {
+    for (const candidate of route.endpoints.values()) {
+      if (candidate.expiresAt <= now) candidate.staleUntil = candidate.expiresAt
+    }
+  }
+
+  #useStaleConnection(route: Route, now: number): boolean {
+    if (this.#lifetime.signal.aborted || !this.#staleRouteMs ||
+      availableConnection(route, now) || !availableConnection(route, now, true)) return false
+    route.staleRetryAt = this.#lookupRetryAt(route)
+    return true
   }
 
   async #measure<T>(
@@ -546,6 +564,7 @@ class Client implements MicroClient {
 
   async #select(route: Route): Promise<void> {
     const { service } = route
+    route.staleRetryAt = undefined
     const lifetime = this.#lifetime.signal
     const deadlineAt = performance.now() + this.#resolveTimeoutMs
     const timeout = AbortSignal.timeout(this.#resolveTimeoutMs)
@@ -562,6 +581,7 @@ class Client implements MicroClient {
     const failedAddresses = new Map<string, RpcAddress>()
     let failure: RpcError | undefined
     let firstDial: Promise<void> | undefined
+    let alternateDiscoveryUnavailable = false
     for (const attempt of [1, 2] as const) {
       remaining()
       const now = performance.now()
@@ -576,7 +596,7 @@ class Client implements MicroClient {
         const expire = () => pickTimeout.abort(new DOMException('Micro discovery timed out', 'TimeoutError'))
         const timer = setTimeout(expire, this.#connectTimeoutMs).unref()
         try {
-          return await waitFor(this.#discovery.pick(query, { signal: deadline }), deadline)
+          return await waitForSignal(this.#discovery.pick(query, { signal: deadline }), deadline)
         } finally {
           clearTimeout(timer)
           // The discovery promise can settle before the event loop runs an overdue timer.
@@ -588,6 +608,18 @@ class Client implements MicroClient {
       try {
         selected = await (this.#onTiming ? this.#measure({ phase: 'discovery', service, attempt }, pick) : pick())
       } catch (error) {
+        const now = performance.now()
+        const selectionExpired = timeout.aborted || now >= deadlineAt
+        const transient = selectionExpired || pickTimeout.signal.aborted ||
+          (error instanceof RpcError && (error.code === 'UNAVAILABLE' || error.code === 'DEADLINE_EXCEEDED'))
+        if (transient) {
+          if (firstDial) {
+            alternateDiscoveryUnavailable = true
+            if (selectionExpired) break
+          } else if (this.#useStaleConnection(route, now)) {
+            return
+          }
+        }
         remaining()
         if (availableConnection(route)) return
         if (firstDial) break
@@ -597,6 +629,7 @@ class Client implements MicroClient {
       if (availableConnection(route)) return
       const target = selected === null ? null : readEndpoint(selected)
       if (!target || exclude.has(target.key)) {
+        if (!target) this.#discardExpiredFallbacks(route, performance.now())
         if (!target && attempt === 1 && exclude.size) {
           const current = this.#exclusions(route, failedAddresses, performance.now())
           if ([...exclude.keys()].some(key => !current.has(key))) continue
@@ -604,15 +637,23 @@ class Client implements MicroClient {
         break
       }
       const endpoint = this.#endpoint(target.key, target.address, route)
+      const candidate = route.endpoints.get(endpoint)!
       const selectedAt = performance.now()
-      if (route.endpoints.get(endpoint)?.allows(selectedAt) === false) continue
-      if (endpoint.retryAt <= selectedAt && [...endpoint.connections].some(available)) return
+      if (candidate.breaker?.allows(selectedAt) === false) continue
+      if (endpoint.retryAt <= selectedAt && [...endpoint.connections].some(available)) {
+        this.#confirmRoute(candidate, selectedAt)
+        return
+      }
       const half = Math.max(1, Math.floor(remaining() / 2))
       // Reserve time for a second selection without cancelling the address's shared dial.
       const cutoff = attempt === 1 && half < this.#connectTimeoutMs ? AbortSignal.timeout(half) : undefined
       const signal = cutoff ? AbortSignal.any([selection, cutoff]) : selection
       const dial = this.#connect(endpoint)
-      const connect = () => waitFor(dial, signal)
+      // Confirm the promised route before waking a pending alternate selection.
+      void dial.then(() => {
+        if (!lifetime.aborted) this.#confirmRoute(candidate, performance.now())
+      }, () => {})
+      const connect = () => waitForSignal(dial, signal)
       try {
         await (this.#onTiming ? this.#measure({ phase: 'connect', service, attempt }, connect) : connect())
       } catch (error) {
@@ -636,11 +677,12 @@ class Client implements MicroClient {
       return
     }
     if (firstDial) {
-      remaining()
-      const connect = () => waitFor(firstDial, resolution)
+      const connect = () => waitForSignal(firstDial, resolution)
       try {
+        remaining()
         await (this.#onTiming ? this.#measure({ phase: 'connect', service, attempt: 2 }, connect) : connect())
       } catch (error) {
+        if (alternateDiscoveryUnavailable && this.#useStaleConnection(route, performance.now())) return
         remaining()
         throw unavailable(service, error)
       }
@@ -652,9 +694,9 @@ class Client implements MicroClient {
 
   #exclusions(route: Route, failedAddresses: ReadonlyMap<string, RpcAddress>, now: number): Map<string, RpcAddress> {
     const exclude = new Map(failedAddresses)
-    for (const [endpoint, breaker] of route.endpoints) {
+    for (const [endpoint, { breaker }] of route.endpoints) {
       if (endpoint.retryAt > now || breaker?.allows(now) === false) {
-        exclude.set(addressKey(endpoint.address), endpoint.address)
+        exclude.set(rpcAddressKey(endpoint.address), endpoint.address)
       }
     }
     return exclude
@@ -668,10 +710,15 @@ class Client implements MicroClient {
     }
     if (!route.endpoints.has(endpoint)) {
       const breaker = this.#circuitSettings && new CircuitBreaker(this.#circuitSettings)
-      route.endpoints.set(endpoint, breaker)
+      route.endpoints.set(endpoint, { breaker, expiresAt: 0, staleUntil: 0 })
       endpoint.routes.add(route)
     }
     return endpoint
+  }
+
+  #confirmRoute(candidate: RouteEndpoint, now: number): void {
+    candidate.expiresAt = now + this.#routeTtlMs
+    candidate.staleUntil = candidate.expiresAt + this.#staleRouteMs
   }
 
   async #connect(endpoint: Endpoint): Promise<void> {
@@ -734,14 +781,22 @@ class Client implements MicroClient {
       }
       if (endpoint.connections.size || endpoint.pending || endpoint.retryAt > now) continue
       if ([...endpoint.routes].some(route => {
-        const retryAt = route.endpoints.get(endpoint)?.retryAt
+        const retryAt = route.endpoints.get(endpoint)?.breaker?.retryAt
         return retryAt !== undefined && now - retryAt < this.#idleTimeoutMs
       })) continue
       for (const route of endpoint.routes) route.endpoints.delete(endpoint)
       this.#endpoints.delete(key)
     }
+    const retention = Math.max(this.#idleTimeoutMs, this.#staleRouteMs, this.#circuitSettings?.windowMs ?? 0)
     for (const [service, route] of this.#routes) {
-      if (!route.pending && !route.endpoints.size && (!route.failure || route.failure.retryAt <= now)) {
+      if (route.pending) continue
+      for (const [endpoint, { expiresAt, breaker }] of route.endpoints) {
+        if (now >= expiresAt + retention && now >= (breaker?.retryAt ?? 0)) {
+          route.endpoints.delete(endpoint)
+          endpoint.routes.delete(route)
+        }
+      }
+      if (!route.endpoints.size && (!route.failure || route.failure.retryAt <= now)) {
         this.#routes.delete(service)
       }
     }

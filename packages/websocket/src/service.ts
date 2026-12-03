@@ -1,4 +1,5 @@
 import type { AddressInfo } from 'node:net'
+import { watchStartupInterruption } from '@ainess/runtime/cordis'
 import { Service, type Context, type Disposable } from '@deepseek-ai/cordis'
 import { WebSocketServer } from 'ws'
 import { closePeers, openPeer, type Peer } from './connection.js'
@@ -134,9 +135,7 @@ export class Websocket extends Service {
       noServer: true,
       clientTracking: false,
       perMessageDeflate: false,
-      maxPayload: 0,
-      maxBufferedChunks: 0,
-      maxFragments: 0,
+      maxPayload: this.options.named.maxPayload,
     })
   }
 
@@ -150,9 +149,7 @@ export class Websocket extends Service {
       if (state.listener === listener) state.listener = undefined
     })
     const startup = new AbortController()
-    const stopWatchingDisposal = ctx.on('internal/plugin', (fiber) => {
-      if (fiber === ctx.fiber && fiber.uid === null) startup.abort()
-    })
+    const stopWatchingDisposal = watchStartupInterruption(ctx, () => startup.abort())
     const stopWatchingService = ctx.on('internal/service', (name) => {
       if (name === 'websocket' && ctx.get('websocket')?.state !== state) startup.abort()
     })

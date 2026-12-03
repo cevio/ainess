@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { verifyRscArtifact } from '@ainess/rsc/artifact'
+import { publishDirectory } from '@ainess/rsc-build/publish'
 import { publishRscArtifact } from '../dist/publish.js'
 
 /** @param {import('node:test').TestContext} t */
@@ -31,6 +32,23 @@ async function compile(staging) {
     publicFiles: ['assets/client.js', 'assets/main.css'],
   }
 }
+
+test('staged directory publication reports the builder conflict and clears its own staging', async (t) => {
+  const { directory, options } = await setup(t)
+  const conflict = new Error('Destination already exists')
+  await assert.rejects(publishDirectory(options.outputDir, async (staging) => {
+    assert.equal((await readdir(directory)).length, 1)
+    assert.notEqual(staging, options.outputDir)
+    await writeFile(join(staging, 'pending.js'), 'export {}')
+    await mkdir(options.outputDir)
+  }, {
+    stagingPrefix: '.fixture-',
+    outputExists: () => conflict,
+    cleanupFailed: () => assert.fail('Staging cleanup must succeed'),
+  }), error => error === conflict)
+  assert.deepEqual(await readdir(directory), ['revision'])
+  assert.deepEqual(await readdir(options.outputDir), [])
+})
 
 test('publication produces one verified build with only declared browser files public', async (t) => {
   const { directory, options } = await setup(t)

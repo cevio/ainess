@@ -1,6 +1,6 @@
 # @ainess/rpc
 
-用 TCP 长连接执行字节级 RPC。同一条连接的两个端点都可以发起和处理调用。每个调用可以发送单请求或输入流，接收单响应或输出流。运行时仅使用 Node.js 原生 API。应用负责提供服务地址、定义方法名和编解码业务数据。
+用 TCP 长连接执行字节级 RPC。同一条连接的两个端点都可以发起和处理调用。每个调用可以发送单请求或输入流，接收单响应或输出流。传输使用 Node.js 原生 API。应用负责提供服务地址、定义方法名和编解码业务数据。
 
 在应用中运行 `pnpm add @ainess/rpc`。在本仓库内开发时，Ainess 包使用 `workspace:*` 声明依赖。从 `@ainess/rpc` 导入 `RpcPeer`、`RpcServer`、模式枚举和类型。`RpcClient` 是 `RpcPeer` 的别名。
 
@@ -62,6 +62,8 @@ try {
 | `onPeer(peer)` | 监听端在协议握手完成后同步调用，早于该连接首个入站调用的分派。首个调用所需的方法应在回调的同步部分注册。回调异常会关闭该连接。 |
 | `server.register({ name, mode, handle })` | 注册监听器共享方法，已有接入连接的后续调用也能使用。返回注销函数 `() => Promise<void>`。 |
 | `RpcPeer.connect({ host, port }, { signal?, methods?, keepAliveInitialDelayMs? }?)` | 先拨通 TCP，再在同一个 socket 上初始化 RPC 并完成 `HELLO` 握手，返回 `Promise<RpcPeer>`。两阶段共用从拨号开始计的 10 秒时限，到期关闭 socket 并以 `UNAVAILABLE` 拒绝。可用 `signal` 取消任一阶段。`methods` 在发送 `HELLO` 前注册，接入端可在 `onPeer` 中立即调用。`keepAliveInitialDelayMs` 配置拨号端的首次探测。 |
+| `isRpcDialAddress(value)` | 类型守卫。检查主机是非空白字符串且端口是 1 至 65,535 的整数。监听可用端口 0，由系统分配。 |
+| `rpcAddressKey(address)` | 用原始主机字符串和端口生成同一进程内可比较的标识。保留主机名大小写，避免隐式 DNS 查询。 |
 | `peer.remainingOutgoingCallIds` | 只读 `number`，表示此端点尚可分配的调用 ID 数量。ID 耗尽或连接开始关闭后为 `0`。 |
 | `peer.localAddress` | 只读 `string \| undefined`，是创建该 RPC 端点时 TCP socket 选中的本端 IP。 |
 | `rpcPayloadLimit(method?)` | 返回单帧可用的载荷字节数。传方法名时返回扣除 UTF-8 方法名及长度字段后的初始请求上限。省略方法名时返回单个流元素或单响应的上限。方法名无效时抛出 `INVALID_ARGUMENT`。 |

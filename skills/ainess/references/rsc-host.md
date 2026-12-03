@@ -4,6 +4,10 @@
 
 已由 HTTP Controller 注册页面 URL 时，使用 `mountRscHostRenderer()` 准备构建及资源，再从 Controller 调用 `await host.renderPage(request, content, { path, clientEntry, importMap, layout })`。应用卸载时等待 `host.close()`。使用 Controller TSX 时，网站插件会完成这组装配。 [Controller TSX 网站](rsc-client.md)
 
+如果该进程已调用 `openRscArtifact()`，可将同一份已验证句柄作为 `builds[].artifact`，对应 `directory` 传 `artifact.root`。
+
+组件脚本预算 `maxDeferredScriptBytes` 默认每页 4 MiB。传入的值须为正安全整数，挂载时会检查该配置。
+
 ## 装配应用插件
 
 先构建独立 RSC 产物。Worker 入口沿用 [运行时示例](rsc.md#用-http-和-worker-提供-flight)。宿主插件接收已经准备好的构建注册项、公开来源、编译后的浏览器入口和 import map。应用提供身份与授权规则。下面的示例仅允许来自指定来源的调用，并明确选择展示的构建和入口。

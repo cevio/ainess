@@ -2,6 +2,7 @@ import { Readable } from 'node:stream'
 import type { HttpRouteMiddleware, HttpService } from '@ainess/http'
 import { getHttpRequestSignal } from '@ainess/http/request-signal'
 import type { RscRenderRequest } from '@ainess/rsc'
+import { isRscDeferredScriptLimit } from '@ainess/rsc/html'
 import { createRscFunctionHandler, type RscFunctionHandlerOptions } from '@ainess/rsc/http'
 import { createRscSsrDecoder } from '@ainess/rsc/flight/ssr'
 import { assertRscHostLiteralPath, prepareRscHostBuilds, type RscHostBuild } from './builds.js'
@@ -165,8 +166,7 @@ async function mountHost(
     throw new TypeError('The inline Flight limit must be a positive safe integer')
   }
   if (action) assertRscHostLiteralPath(action.path, 'RSC host action path')
-  if (maxDeferredScriptBytes !== undefined &&
-    (!Number.isSafeInteger(maxDeferredScriptBytes) || maxDeferredScriptBytes <= 0)) {
+  if (!isRscDeferredScriptLimit(maxDeferredScriptBytes)) {
     throw new TypeError('The deferred script limit must be a positive safe integer')
   }
   const builds = await prepareRscHostBuilds(registrations, assetsPath, signal)

@@ -6,7 +6,7 @@ import {
   constants, createBrotliCompress, createBrotliDecompress, createDeflate, createGunzip, createGzip, createInflate,
 } from 'node:zlib'
 import type { HttpHandler, HttpPrepare } from '@ainess/http'
-import { createRscHtmlOrderTransform, type RscHtmlOrderOptions } from '@ainess/rsc/html'
+import { createRscHtmlOrderTransform, isRscDeferredScriptLimit, type RscHtmlOrderOptions } from '@ainess/rsc/html'
 import { nextNavigationRequest } from './request.js'
 
 export type RscNextContentFirstOptions = Pick<RscHtmlOrderOptions, 'maxDeferredScriptBytes'>
@@ -200,11 +200,11 @@ function attachResponse(
 /** Orders HTML on the existing HTTP listener, including the native Next script tags. */
 export function withRscNextContentFirst(prepare: HttpPrepare, options: RscNextContentFirstOptions = {}): HttpPrepare {
   const { maxDeferredScriptBytes } = options
-  if (maxDeferredScriptBytes !== undefined && (!Number.isSafeInteger(maxDeferredScriptBytes) || maxDeferredScriptBytes <= 0)) {
+  if (!isRscDeferredScriptLimit(maxDeferredScriptBytes)) {
     throw new TypeError('The Next HTML deferred script limit must be a positive safe integer')
   }
-  return async (server, handleHttp) => {
-    const prepared = await prepare(server, handleHttp)
+  return async (server, handleHttp, signal) => {
+    const prepared = await prepare(server, handleHttp, signal)
     const installed = new WeakSet<ServerResponse>()
     const wrap = (handle: HttpHandler): HttpHandler => (request, response) => {
       if (!installed.has(response)) {

@@ -20,6 +20,11 @@ export interface RscHtmlScriptCollectorOptions extends Pick<RscHtmlOrderOptions,
   readonly placeholder: (index: number) => string
 }
 
+/** Checks an optional deferred script budget in bytes. Omission selects the default. */
+export function isRscDeferredScriptLimit(value: unknown): value is number | undefined {
+  return value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
+}
+
 /** Make a matched pair of comments per script, unique to this server-rendered document. */
 export function createRscHtmlScriptMarkers() {
   let group: string | undefined
@@ -102,7 +107,7 @@ class HtmlOrderTransform extends Transform {
     markers?: ReturnType<typeof createRscHtmlScriptMarkers> | false,
   ) {
     super()
-    if (!Number.isSafeInteger(scriptLimit) || scriptLimit <= 0) {
+    if (!isRscDeferredScriptLimit(scriptLimit)) {
       throw new RangeError('maxDeferredScriptBytes must be a positive safe integer')
     }
     this.#scriptLimit = scriptLimit

@@ -2,11 +2,19 @@
 
 `microListener` 和程序化 `listenMicro(options)` 依次使用显式 `host`、非空的 `MICRO_HOST`、自动选择的本机 IPv4。自动选址优先使用 Registry 连接的非环回本端 IPv4。Registry 在本机环回或通过 IPv6 访问时，通过 `internal-ip` 和本机网卡补充选址。省略 `port` 或传入 `0` 时由系统分配端口。 [监听与登记](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#启动业务监听器) · [远端配置示例](config-center-client.md#运行-micro-和配置中心)
 
+`listenMicro(options)` 的 `registry` 可传 `RegistryClient` 或只提供 `localAddress`、`discovery.register()` 与 `discovery.unregister()` 的适配器。
+
+`microListener` 优先采用 Micro 提供的服务 ID。提供者撤销或替换时，入口按最新配置注销被移除的 ID、登记新增的 ID，并保留共有 ID、RPC 端口和连接。Registry Client 队列中尚未开始的旧写入会被取消。没有提供者时可使用 `MicroListenerOptions.services`。两者均缺失时暂停 Registry 登记。
+
 在 Cordis 中用 `micro` 配置 `registry: { host, port }`，它提供 `ctx.micro` 与 `ctx.registryClient`。业务插件声明 `inject: ['micro']`，从 `ctx.micro` 调用 `request(service, method, data?, options?)` 或 `stream(service, method, data?, options?)`。同服务的首次并发调用共享选址，同地址共享拨号和可用连接。Micro 按需建立业务连接，RPC 用字节窗口调度同一连接上的请求。建连失败时使用 `exclude` 再选一次。Micro 通过 `pick(query, options?)` 的 `options.signal` 传递共享选址取消。应用自行管理发现对象时，调用 `createMicroClient({ discovery })` 并在停机时等待 `close()`。 [Micro 手册](https://github.com/cevio/ainess/blob/main/packages/micro/README.md)
+
+已单独安装 Registry 时，用 `use(microWithRegistry({ controllers, services }))` 复用同一作用域的 `ctx.registryClient`。该入口等待注入就绪，卸载时清理自己的业务客户端与目录，控制连接由 Registry 提供者管理。纯调用方可用 `use(microWithRegistry())`。 [复用 Registry 的配置示例](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#复用-registry)
 
 Micro 默认按服务和地址记录业务熔断。打开熔断后跳过该实例，另选地址时用 `exclude`。冷却后用单个实际业务调用试探，已发出的调用独立结束。应用可用 `circuitBreaker` 配置阈值，或传 `false` 关闭业务熔断。 [Micro 业务熔断](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#业务熔断)
 
 `timeoutMs` 默认 `5000` 毫秒，覆盖一次调用的选址、建连和业务响应，可逐次覆盖。共享选址用独立的 `resolveTimeoutMs` 总预算，默认取客户端的 `timeoutMs`，覆盖最多两次发现及整个连接等待过程。第一次最多等待当时剩余预算的一半，按毫秒向下取整且至少 1 毫秒。失败或等待到期时把地址加入 `exclude`，使用剩余预算再选一次。若首次拨号在第二次发现或连接等待期间成功，选址可立即使用该连接，并取消备用查询或等待。备用查询返回 `null`、查询拒绝或备用连接失败时，可用剩余预算继续等待已发起的首次拨号。无效发现地址以 `INVALID_ARGUMENT` 报告。每轮最多发起两次发现和两个实际拨号任务。
+
+`routeTtlMs` 默认 `30000` 毫秒，从确认地址有可用连接时起计时，到期后下一次调用重新发现。同服务并发调用共享选址，查到同一地址时可以复用原来的 TCP 连接。发现暂时失败时可在到期后最多使用 `staleRouteMs` 毫秒的旧连接，默认 `30000`，设为 `0` 可关闭回退。备用发现暂时失败时，仍优先等待预算内的首次拨号。明确无候选时结束旧路由的回退。回退只使用当前调用的剩余时间，配置更短的 `resolveTimeoutMs` 可给首次回退留出业务调用时间。
 
 `connectTimeoutMs` 默认 `5000` 毫秒，约束单次发现和每个实际业务拨号。单次发现超时会通过 `options.signal` 取消查询并丢弃迟到的地址。业务拨号包含 TCP 建连和 RPC 握手，另受 RPC 层 10 秒时限约束，两个时限以先到者为准。握手完成时若拨号时限已到，关闭该连接并按拨号失败处理。选址到期结束当前等待，按地址共用的实际拨号继续遵循自身期限。调用者取消只结束本次调用，业务 RPC 在原有时限内最多发起一次。业务连接空闲时按 `idleTimeoutMs` 回收，默认 `60000` 毫秒。调用 ID 用尽时可建立新连接，旧连接在在途调用结束后退出。 [RPC 连接生命周期](rpc.md)
 

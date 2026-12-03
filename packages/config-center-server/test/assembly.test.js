@@ -29,6 +29,126 @@ const subscriptions = [
   { namespace: 'shared', paths: [['limits', 'qps']] },
 ]
 
+test('identical configuration views share one watch and release it with the last view', { timeout: 5_000 }, async (t) => {
+  let connections = 0
+  let watches = 0
+  const events = new EventEmitter()
+  const server = await RpcServer.listen({
+    ...local,
+    onPeer() { connections++ },
+    methods: [{
+      name: configWatchMethod,
+      mode: RpcMode.ServerStream,
+      async *handle({ signal }) {
+        watches++
+        const aborted = signal.aborted ? undefined : once(signal, 'abort')
+        yield* configMessageFrames(encodeConfigMessage({
+          type: 'snapshot', epoch: 'shared', revision: 1,
+          configs: [{ namespace: 'common', values: [{ path: ['limit'], value: 42 }] }],
+        }))
+        await aborted
+        events.emit('ended')
+      },
+    }],
+  })
+  const ctx = new Context()
+  try {
+    const sharedOptions = {
+      address: server.address,
+      subscriptions: [{ namespace: 'common', paths: [['limit']] }],
+    }
+    const first = ctx.plugin(watchConfig('first', {
+      ...sharedOptions, parse: snapshot => readConfigValue(snapshot, 'common', ['limit']),
+    }))
+    const second = ctx.plugin(watchConfig('second', {
+      ...sharedOptions, parse: snapshot => String(readConfigValue(snapshot, 'common', ['limit'])),
+    }))
+    await Promise.all([first.await(), second.await()])
+    assert.equal(connections, 1)
+    assert.equal(watches, 1)
+    assert.equal(ctx.get('first')?.latest(), 42)
+    assert.equal(ctx.get('second')?.latest(), '42')
+
+    const invalid = ctx.plugin(watchConfig('invalid', {
+      ...sharedOptions,
+      parse() { throw new TypeError('Expected a different format') },
+    }))
+    await assert.rejects(invalid.await(), /Invalid initial configuration snapshot/)
+    assert.equal(connections, 1)
+    assert.equal(ctx.get('second')?.latest(), '42')
+
+    await first.dispose()
+    assert.equal(ctx.get('second')?.latest(), '42')
+    assert.equal(watches, 1)
+    const ended = once(events, 'ended', { signal: t.signal })
+    await second.dispose()
+    await ended
+  } finally {
+    await ctx.fiber.dispose()
+    await server.close()
+  }
+})
+
+test('a view comparison error leaves other views on the same watch', { timeout: 5_000 }, async t => {
+  const events = new EventEmitter()
+  const failure = new Error('Could not evaluate this view’s lazy property')
+  let watches = 0
+  const server = await RpcServer.listen({
+    ...local,
+    methods: [{
+      name: configWatchMethod,
+      mode: RpcMode.ServerStream,
+      async *handle({ signal }) {
+        watches++
+        const cancelled = once(signal, 'abort')
+        const publish = once(events, 'publish')
+        yield* configMessageFrames(encodeConfigMessage({
+          type: 'snapshot', epoch: 'shared', revision: 1,
+          configs: [{ namespace: 'common', values: [{ path: ['limit'], value: 42 }] }],
+        }))
+        await Promise.race([publish, cancelled])
+        if (signal.aborted) return
+        yield* configMessageFrames(encodeConfigMessage({
+          type: 'delta', epoch: 'shared', revision: 2, namespace: 'common',
+          changes: [{ op: 'set', path: ['limit'], value: 43 }],
+        }))
+        await cancelled
+      },
+    }],
+  })
+  const ctx = new Context()
+  const firstError = t.mock.fn()
+  const secondError = t.mock.fn()
+  try {
+    const options = { address: server.address, subscriptions: [{ namespace: 'common', paths: [['limit']] }] }
+    await ctx.plugin(watchConfig('lazyView', {
+      ...options,
+      parse: () => ({ get value() { throw failure } }),
+      onError: firstError,
+    })).await()
+    await ctx.plugin(watchConfig('limitView', {
+      ...options,
+      parse: snapshot => readConfigValue(snapshot, 'common', ['limit']),
+      onError: secondError,
+    })).await()
+    const first = ctx.get('lazyView')
+    const second = ctx.get('limitView')
+    const updated = once(events, 'updated', { signal: AbortSignal.timeout(1_000) })
+    second.onChange(/** @param {unknown} value */ value => { events.emit('updated', value) })
+    events.emit('publish')
+    assert.deepEqual(await updated, [43])
+    assert.equal(second.latest(), 43)
+    assert.equal(first.latest(), first.initial)
+    assert.equal(firstError.mock.callCount(), 1)
+    assert.deepEqual(firstError.mock.calls[0].arguments, [failure])
+    assert.equal(secondError.mock.callCount(), 0)
+    assert.equal(watches, 1)
+  } finally {
+    await ctx.fiber.dispose()
+    await server.close()
+  }
+})
+
 test('starts and registers Micro only after the initial configuration is available', { timeout: 5000 }, async (t) => {
   const events = new EventEmitter()
   const opened = once(events, 'watch')

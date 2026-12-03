@@ -13,16 +13,17 @@ import { createProject } from '../dist/create-project.js'
 const exec = promisify(execFile)
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url))
 const features = ['http', 'rsc', 'next', 'micro', 'websocket']
-/** @typedef {{ version: string, peerDependencies?: Record<string, string> }} Release */
+/** @typedef {{ version: string, dependencies?: Record<string, string>, peerDependencies?: Record<string, string> }} Release */
 /** @type {Record<string, Release>} */
 const latest = {
-  '@ainess/cli': { version: '2.3.4' },
+  '@ainess/app-start': { version: '2.3.4' },
   '@ainess/framework': { version: '2.1.0', peerDependencies: { '@deepseek-ai/cordis': '4.1.0' } },
   '@ainess/http-next': { version: '1.1.0', peerDependencies: { next: '^16.4.0', react: '^19.3.0 || ^20.0.0' } },
   '@ainess/rsc-client': {
     version: '0.2.0',
     peerDependencies: { react: '19.3.1', 'react-dom': '19.3.1', 'react-server-dom-webpack': '19.3.1' },
   },
+  '@ainess/rsc-site-build': { version: '0.2.1', dependencies: { '@ainess/rsc-client': '^0.2.0' } },
   '@deepseek-ai/cordis': { version: '4.2.0' },
   next: { version: '17.0.0' },
   react: { version: '19.4.0' },
@@ -41,7 +42,7 @@ const earlier = {
   'react-server-dom-webpack': { '19.3.1': { version: '19.3.1' } },
 }
 /** @type {number[]} */
-const cliLatestErrors = []
+const starterLatestErrors = []
 /** @type {string[]} */
 const registryRequests = []
 let registry = ''
@@ -50,7 +51,7 @@ const server = createServer((request, response) => {
   const name = decodeURIComponent(parts[2] ?? '')
   const tag = parts[3]
   registryRequests.push(name + '/' + (tag ?? ''))
-  const failure = name === '@ainess/cli' && tag === 'latest' ? cliLatestErrors.shift() : undefined
+  const failure = name === '@ainess/app-start' && tag === 'latest' ? starterLatestErrors.shift() : undefined
   if (failure !== undefined) {
     response.writeHead(failure).end('registry unavailable')
     return
@@ -74,7 +75,8 @@ const sampleFiles = {
   http: ['src/controllers/api/health.controller.ts'],
   rsc: ['src/controllers/rsc/index.controller.tsx', 'src/view/layout.tsx', 'src/view/Home.tsx',
     'scripts/build-rsc.mjs', 'tsconfig.rsc.json', 'pnpm-workspace.yaml'],
-  next: ['src/app/page.tsx', 'src/app/layout.tsx', 'next.config.mjs', 'tsconfig.next.json'],
+  next: ['src/app/page.tsx', 'src/app/layout.tsx', 'next.config.mjs', 'tsconfig.next.json', 'next-type-references.d.ts',
+    'scripts/build-next.mjs', 'scripts/prepare-next.mjs'],
   micro: ['src/controllers/echo.rpc.ts', 'scripts/rpc-echo.mjs'],
   websocket: ['src/controllers/echo.ws.ts'],
 }
@@ -98,7 +100,7 @@ for (let mask = 1; mask < (1 << features.length); mask += 1) {
       .map(entry => join(entry.parentPath, entry.name))
     assert.deepEqual(files.sort(), [
       '.gitignore', 'README.md', 'package.json', 'tsconfig.json',
-      'scripts/build-server.mjs', 'src/ainess.config.ts', 'src/models/app.model.ts',
+      'scripts/build.mjs', 'scripts/build-server.mjs', 'src/ainess.config.ts', 'src/models/app.model.ts',
       ...templates.flatMap(template => sampleFiles[/** @type {keyof typeof sampleFiles} */ (template)]),
     ].map(file => join(directory, file)).sort())
 
@@ -114,7 +116,7 @@ for (let mask = 1; mask < (1 << features.length); mask += 1) {
     assert.equal(manifest.name, 'test-app')
     assert.equal(manifest.type, 'module')
     assert.equal(manifest.private, true)
-    const expectedDependencies = ['@ainess/cli', '@ainess/framework', '@ainess/model', '@deepseek-ai/cordis']
+    const expectedDependencies = ['@ainess/app-start', '@ainess/framework', '@ainess/model', '@deepseek-ai/cordis']
     if (httpHost) expectedDependencies.push('@ainess/http')
     if (rsc || next) expectedDependencies.push('cross-env', 'react', 'react-dom')
     if (rsc) expectedDependencies.push('@ainess/rsc', '@ainess/rsc-client', 'react-server-dom-webpack')
@@ -122,7 +124,7 @@ for (let mask = 1; mask < (1 << features.length); mask += 1) {
     if (micro) expectedDependencies.push('@ainess/micro', '@ainess/rpc')
     if (websocket) expectedDependencies.push('@ainess/websocket')
     assert.deepEqual(Object.keys(manifest.dependencies).sort(), expectedDependencies.sort())
-    assert.equal(manifest.dependencies['@ainess/cli'], latest['@ainess/cli'].version)
+    assert.equal(manifest.dependencies['@ainess/app-start'], latest['@ainess/app-start'].version)
     assert.equal(manifest.dependencies['@deepseek-ai/cordis'], '4.1.0')
     if (rsc || next) {
       assert.equal(manifest.dependencies.react, rsc ? '19.3.1' : '19.4.0')
@@ -131,30 +133,34 @@ for (let mask = 1; mask < (1 << features.length); mask += 1) {
     if (next) assert.equal(manifest.dependencies.next, '16.4.6')
     assert.deepEqual(Object.keys(manifest.devDependencies).sort(), [
       '@types/node', 'typescript', ...(rsc || next ? ['@types/react', '@types/react-dom'] : []),
+      ...(rsc ? ['@ainess/rsc-site-build'] : []),
     ].sort())
     for (const version of Object.values({ ...manifest.dependencies, ...manifest.devDependencies })) {
       assert.match(String(version), /^\d+\.\d+\.\d+$/)
     }
-    assert.deepEqual(manifest.scripts.build.split(' && '), [
-      'pnpm run build:server', ...(next ? ['pnpm run build:next'] : []), ...(rsc ? ['pnpm run build:rsc'] : []),
+    assert.deepEqual(manifest.scripts.build.split(' '), [
+      'node', 'scripts/build.mjs', ...(next ? ['--next'] : []), ...(rsc ? ['--rsc'] : []),
     ])
-    assert.equal(manifest.scripts['build:server'], 'node scripts/build-server.mjs')
-    assert.equal(tsconfig.compilerOptions.outDir, 'dist/server/local')
+    assert.equal(manifest.scripts['build:server'], rsc || next ? 'node scripts/build-server.mjs' : 'node scripts/build.mjs')
+    assert.equal(tsconfig.compilerOptions.outDir, 'dist/local')
     if (rsc) {
       const script = await readFile(join(directory, 'scripts/build-rsc.mjs'), 'utf8')
+      assert.equal(manifest.devDependencies['@ainess/rsc-site-build'], latest['@ainess/rsc-site-build'].version)
+      assert.match(script, /import \{ buildWeb \} from '@ainess\/rsc-site-build'/)
       assert.match(script, /layout: 'src\/view\/layout\.tsx'/)
+      assert.match(config, /new URL\('\.\.\/rsc\//)
     }
     if (next) {
-      assert.equal(manifest.scripts['build:next'], 'cross-env NODE_ENV=production next build')
-      assert.match(config, /const root = new URL\('\.\.\/\.\.\/\.\.\/', import\.meta\.url\)/)
-      assert.match(config, /dir: fileURLToPath\(root\)/)
+      assert.equal(manifest.scripts['build:next'], 'node scripts/build-next.mjs')
+      assert.match(config, /new URL\('\.\.\/next\//)
+      assert.match(config, /dir: dev \? projectDir : nextDir/)
       const nextConfig = await readFile(join(directory, 'next.config.mjs'), 'utf8')
-      assert.match(nextConfig, /tsconfigPath: 'tsconfig\.next\.json'/)
+      assert.match(nextConfig, /distDir \? join\(dirname\(distDir\), 'tsconfig\.next\.json'\)/)
     }
-    assert.match(manifest.scripts.start, /ainess start --config-file \.\/dist\/ainess\.config\.js$/)
+    assert.match(manifest.scripts.start, /ainess-start --config-file \.\/dist\/ainess\.config\.js$/)
     assert.equal(Boolean(manifest.scripts.dev), next || rsc)
     if (manifest.scripts.dev) {
-      assert.match(manifest.scripts.dev, /ainess start --config-file \.\/dist\/ainess\.config\.js$/)
+      assert.match(manifest.scripts.dev, /^node scripts\/build\.mjs --dev.* --$/)
     }
     assert.equal(Boolean(manifest.scripts['check:rpc']), micro)
     assert.ok(tsconfig.include.includes('src/models/**/*.ts'))
@@ -181,14 +187,14 @@ test('the default template is HTTP and an empty existing directory can be used',
 
 test('reads the current latest tag again on the next creation', async t => {
   const root = await temporaryDirectory(t)
-  const original = latest['@ainess/cli']
-  t.after(() => { latest['@ainess/cli'] = original })
+  const original = latest['@ainess/app-start']
+  t.after(() => { latest['@ainess/app-start'] = original })
   for (const version of ['3.0.0', '3.1.0']) {
-    latest['@ainess/cli'] = { version }
+    latest['@ainess/app-start'] = { version }
     const directory = join(root, 'app-' + version)
     await createProject({ directory, registry })
     const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
-    assert.equal(manifest.dependencies['@ainess/cli'], version)
+    assert.equal(manifest.dependencies['@ainess/app-start'], version)
   }
 })
 
@@ -203,6 +209,63 @@ test('falls back to a Next release whose React peers work with RSC', async t => 
   assert.equal(dependencies.react, '19.3.1')
   assert.equal(dependencies['react-dom'], '19.3.1')
   assert.equal(dependencies['react-server-dom-webpack'], '19.3.1')
+})
+
+test('falls back to an Ainess adapter release when its latest conflicts with the selected RSC runtime', async t => {
+  const name = '@ainess/http-next'
+  const original = latest[name]
+  earlier[name] = { [original.version]: original }
+  latest[name] = { version: '2.0.0', peerDependencies: { next: '^16.4.0', react: '^20.0.0' } }
+  t.after(() => {
+    latest[name] = original
+    delete earlier[name]
+  })
+
+  const directory = join(await temporaryDirectory(t), 'new-app')
+  await createProject({ directory, registry, templates: ['rsc', 'next'] })
+  const { dependencies } = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
+  assert.equal(dependencies[name], original.version)
+  assert.equal(dependencies.next, '16.4.6')
+  assert.equal(dependencies.react, '19.3.1')
+  assert.equal(dependencies['react-dom'], '19.3.1')
+  assert.equal(dependencies['react-server-dom-webpack'], '19.3.1')
+})
+
+test('falls back to the provider required by a later adapter', async t => {
+  const next = latest['@ainess/http-next']
+  const http = latest['@ainess/http']
+  latest['@ainess/http-next'] = { ...next, dependencies: { '@ainess/http': '^1.1.0' } }
+  latest['@ainess/http'] = { version: '2.0.0' }
+  earlier['@ainess/http'] = { '1.1.0': { version: '1.1.0' } }
+  t.after(() => {
+    latest['@ainess/http-next'] = next
+    if (http === undefined) delete latest['@ainess/http']
+    else latest['@ainess/http'] = http
+    delete earlier['@ainess/http']
+  })
+
+  const directory = join(await temporaryDirectory(t), 'new-app')
+  await createProject({ directory, registry, templates: ['next'] })
+  const { dependencies } = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
+  assert.equal(dependencies['@ainess/http'], '1.1.0')
+  assert.equal(dependencies['@ainess/http-next'], next.version)
+})
+
+test('continues resolving when an adapter pins a missing exact provider release', async t => {
+  const name = '@ainess/http-next'
+  const original = latest[name]
+  earlier[name] = { [original.version]: original }
+  latest[name] = { version: '2.0.0', peerDependencies: { next: '16.4.99' } }
+  t.after(() => {
+    latest[name] = original
+    delete earlier[name]
+  })
+
+  const directory = join(await temporaryDirectory(t), 'new-app')
+  await createProject({ directory, registry, templates: ['next'] })
+  const { dependencies } = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
+  assert.equal(dependencies[name], original.version)
+  assert.equal(dependencies.next, '16.4.6')
 })
 
 test('selects the Micro release required by the selected RSC runtime', async t => {
@@ -220,18 +283,19 @@ test('selects the Micro release required by the selected RSC runtime', async t =
 
 test('retries a transient registry response once', async t => {
   const count = registryRequests.length
-  cliLatestErrors.push(503)
+  starterLatestErrors.push(503)
   const directory = join(await temporaryDirectory(t), 'new-app')
   await createProject({ directory, registry })
-  assert.equal(registryRequests.slice(count).filter(request => request === '@ainess/cli/latest').length, 2)
+  assert.equal(registryRequests.slice(count).filter(request => request === '@ainess/app-start/latest').length, 2)
 })
 
 test('a missing registry release is queried once and leaves no project', async t => {
   const count = registryRequests.length
-  cliLatestErrors.push(404)
+  starterLatestErrors.push(404)
   const root = await temporaryDirectory(t)
-  await assert.rejects(createProject({ directory: join(root, 'new-app'), registry }), /Could not read @ainess\/cli@latest/)
-  assert.equal(registryRequests.slice(count).filter(request => request === '@ainess/cli/latest').length, 1)
+  await assert.rejects(createProject({ directory: join(root, 'new-app'), registry }),
+    /Could not read @ainess\/app-start@latest/)
+  assert.equal(registryRequests.slice(count).filter(request => request === '@ainess/app-start/latest').length, 1)
   assert.deepEqual(await readdir(root), [])
 })
 

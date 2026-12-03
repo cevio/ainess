@@ -1,0 +1,17 @@
+{
+  "name": "@ainess/runtime",
+  "version": "0.1.0",
+  "publishConfig": { "access": "public" },
+  "type": "module",
+  "files": ["dist", "README.md"],
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./abort": { "types": "./dist/abort.d.ts", "default": "./dist/abort.js" },
+    "./cordis": { "types": "./dist/cordis.d.ts", "default": "./dist/cordis.js" }
+  },
+  "scripts": { "build": "tsc" },
+  "peerDependencies": { "@deepseek-ai/cordis": "catalog:" },
+  "peerDependenciesMeta": { "@deepseek-ai/cordis": { "optional": true } },
+  "devDependencies": { "@deepseek-ai/cordis": "catalog:" },
+  "license": "MIT"
+}

@@ -4,9 +4,9 @@ import { syncBuiltinESMExports } from 'node:module'
 import { isIPv4 } from 'node:net'
 import os from 'node:os'
 import test from 'node:test'
-import { micro, microListener } from '@ainess/micro'
+import { listenMicro, micro, microListener } from '@ainess/micro'
 import { RegistryClient, registry } from '@ainess/registry-client'
-import { RpcError, RpcMode, RpcServer } from '@ainess/rpc'
+import { RpcError, RpcMode, RpcPeer, RpcServer } from '@ainess/rpc'
 import { Context } from '@deepseek-ai/cordis'
 
 /** @typedef {import('@ainess/rpc').RpcServerOptions} RpcServerOptions */
@@ -40,6 +40,37 @@ test.beforeEach(() => {
 test.after(() => {
   if (originalMicroHost === undefined) delete process.env.MICRO_HOST
   else process.env.MICRO_HOST = originalMicroHost
+})
+
+test('binds and releases a listener with a registration-only adapter', async (t) => {
+  const lifecycle = /** @type {number[]} */ ([])
+  const listener = await listenMicro({
+    host: address.host, services: ['demo'], methods,
+    registry: {
+      localAddress: undefined,
+      discovery: {
+        async register({ port, services }) {
+          lifecycle.push(port)
+          return { registered: [...services] }
+        },
+        async unregister({ port }) {
+          lifecycle.push(port)
+        },
+      },
+    },
+  })
+  t.after(() => listener.close())
+  const peer = await RpcPeer.connect(listener.address)
+  try {
+    const bytes = new TextEncoder().encode('registrar-only listener')
+    assert.deepEqual(new Uint8Array(await peer.request('demo.echo', bytes)), bytes)
+  } finally {
+    await peer.close()
+  }
+  await listener.close()
+  assert.deepEqual(lifecycle, [listener.address.port, listener.address.port])
+  const rebound = await RpcServer.listen(listener.address)
+  await rebound.close()
 })
 
 test('waits for the registry confirmation and unregisters before closing the listener', async (t) => {
@@ -127,9 +158,9 @@ test('uses a local IPv4 and registers the assigned port when MICRO_HOST is blank
   app.provide('microControllers', methods)
   await app.plugin(microListener, { services: ['demo'] }).await()
   assert.equal(listen.mock.callCount(), 1)
-  assert.deepEqual(register.mock.calls[0].arguments, [{
+  assert.deepEqual(register.mock.calls[0].arguments[0], {
     host: listen.mock.calls[0].arguments[0].host, port: 30071, services: ['demo'],
-  }])
+  })
 })
 
 test('registers the startup host and prefers an explicit host over MICRO_HOST', async (t) => {
@@ -262,7 +293,9 @@ test('uses the configured service IDs when the listener mounts before the Micro 
   const app = new Context()
   t.after(() => app.fiber.dispose())
   const services = ['discovery-name']
-  const register = t.mock.fn(async () => ({ registered: services }))
+  const register = t.mock.fn(async (/** @type {import('@ainess/registry-client').RegistrationRequest} */ _request) => ({
+    registered: services,
+  }))
   t.mock.method(RegistryClient, 'connect', async () => ({
     discovery: { register, async unregister() {}, async pick() { return null } },
     async close() {},
@@ -275,7 +308,7 @@ test('uses the configured service IDs when the listener mounts before the Micro 
     await app.plugin(micro, { registry: { ...address, port: 9900 }, services }).await()
     await listener.await()
     assert.equal(register.mock.callCount(), 1)
-    assert.deepEqual(register.mock.calls[0].arguments, [{ ...address, services }])
+    assert.deepEqual(register.mock.calls[0].arguments[0], { ...address, services })
   } finally {
     await listener.dispose()
   }

@@ -168,7 +168,7 @@ await app.plugin(models, { directory: new URL('./models/', import.meta.url) }).a
 `@ainess/model/typegen` 提供两个异步钩子，均以配置的字符串路径或 `file:` URL 为参数。
 
 - `prepareModelBuild(config)` 从源码路径生成声明，返回异步发布函数。生成过程使用静态类型引用。编译成功后，发布函数会检查预期的 Model 产物都存在、声明与准备时一致，再写入 `.ainess-models.json`。检查失败时保留现有清单，补齐缺失产物后可重试发布。声明和清单使用同一次源码扫描的结果。
-- `watchModelTypes(config, reportError?)` 监听 Model 文件变动，返回前写入首份声明和运行清单。后续生成串行执行，错误默认交给 `console.error`。它返回异步关闭函数，应在开发进程或插件退出时等待。应用负责源码编译、提供清单所指产物和安排运行时重启。
+- `watchModelTypes(config, reportError?)` 监听 Model 文件变动，返回前写入首份声明和运行清单。后续生成串行执行，错误默认交给 `console.error`。错误回调抛出或拒绝时通过 Node.js 警告报告，后续生成继续。它返回异步关闭函数，应在开发进程或插件退出时等待。应用负责源码编译、提供清单所指产物和安排运行时重启。
 
 对于快速开始的示例，删除 `src/app.ts` 中的手动 `ModelTypes` 扩展及其专用导入，把安装和手动注册步骤替换为 `await app.plugin(models, { config: new URL('../ainess.models.json', import.meta.url) }).await()`。在应用根目录保存以下 `build.mjs`，执行 `node build.mjs`，再执行 `node dist/app.js`。
 
@@ -182,7 +182,7 @@ execFileSync('pnpm', ['exec', 'tsc', '-p', 'tsconfig.json'], { cwd: project, std
 await publish()
 ```
 
-部署时同时带上 JSON 配置和完整的编译目录，包括 `dist/models/.ainess-models.json`。配置式 loader 根据清单选取文件，识别缺失的编译产物，并跳过编译目录中未列入本次清单的旧文件。清单尚不存在时按运行时目录扫描。TypeScript 的 `.ts`、`.mts`、`.cts` 优先映射到允许的 `.js`、`.mjs`、`.cjs`。对于 `.cts` Model，用 `export =` 导出定义，使加载器收到原生 CommonJS 对象。两个源文件映射到同一个产物路径时会报告冲突并保留既有声明与清单。生成文件使用原子替换，遇到同名手写文件会报错。
+部署时同时带上 JSON 配置和完整的编译目录，包括 `dist/models/.ainess-models.json`。发布校验和配置式 loader 都只检查清单选中的产物及其上级路径，核对路径的实际拼写。一次发布或加载共用解析到的真实目录，便于应用以符号链接切换发布。清单所列文件缺失或不符合加载规则时，错误包含该相对路径。清单尚不存在时按运行时目录扫描。TypeScript 的 `.ts`、`.mts`、`.cts` 优先映射到允许的 `.js`、`.mjs`、`.cjs`。对于 `.cts` Model，用 `export =` 导出定义，使加载器收到原生 CommonJS 对象。两个源文件映射到同一个产物路径时会报告冲突并保留既有声明与清单。生成文件使用原子替换，遇到同名手写文件会报错。
 
 ## 验证
 

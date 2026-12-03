@@ -4,7 +4,9 @@
 
 - `createProject()` 对选择项去重，按固定顺序装配模板，先确认目标目录可用，再解析依赖、检查路径和生成文件。`src/cli.ts` 用 Commander 解析输入、显示帮助和设置退出码，调用同一个函数。
 - `templates/base/` 提供公共 Model 示例，其他模板目录保存各自的源码。配置、依赖、TypeScript 编译范围和说明书分别生成一份。`gitignore` 在复制时写为 `.gitignore`，随包分发的模板由 `files` 声明。
-- Ainess 路由源码共用 `src/controllers/`，HTTP 与 RSC 使用 `.controller.ts(x)`、Micro 使用 `.rpc.ts`、WebSocket 使用 `.ws.ts`。有 RSC 时 `buildWeb()` 构建共有的 HTTP Controller 和 `src/view/` 下的视图。服务器编译产出 RPC、WebSocket 和 Model。Next 用应用根目录作为项目目录，从 `src/app/` 发现页面，使用根目录的 `tsconfig.next.json`。
-- 所有项目用 `@ainess/model` 导出的 `models` 装配当前服务端发布的 Model。`build-server.mjs` 为每次编译分配 `dist/server/build-*`，编译和目录准备完成后原子替换 `dist/ainess.config.js`。失败时清理本次输出，运行中的应用使用启动时的产物。HTTP、Next 和 RSC 共用 HTTP 入口。WebSocket 可复用该入口或独立监听。Micro 用自己的 TCP 入口登记业务服务。
-- 每次生成查询 npm `latest`，按已选包对共享运行时的依赖约束取兼容版本。React、React DOM、RSC 运行时使用同一个版本，Next 按这个共同版本选择兼容发布。Registry 连接失败、HTTP 408、429 或 5xx 时重试一次。解析失败发生在写入项目之前，目标文件以独占写入方式创建。
-- 运行 `pnpm test` 检查 31 种非空组合、版本解析和同时创建同一目标的行为。构建 creator 和 CLI 后执行 `pnpm --filter @ainess/create test:packed`，安装两者的实际 tarball 和生成项目的依赖，验证单项、多选、环境文件、请求及退出。
+- 生成项目依赖 [@ainess/app-start](../app-start/README.md)。`pnpm start` 使用 `ainess-start` 启动发布配置，网页开发脚本解析该包的 `./bin` 来启动同一个命令。注册和配置中心命令由独立安装的完整 CLI 提供。
+- Ainess 路由源码共用 `src/controllers/`，HTTP 与 RSC 使用 `.controller.ts(x)`、Micro 使用 `.rpc.ts`、WebSocket 使用 `.ws.ts`。有 RSC 时 `buildWeb()` 构建共有的 HTTP Controller 和 `src/view/` 下的视图。服务器编译产出 RPC、WebSocket 和 Model。生产和单项 Next 构建在本次目录的 `next/` 链接源码、复制 `public/` 及用 Next 追踪到的本地配置依赖。追踪从最近声明的工作区开始，独立应用以父目录为范围。配置副本保留被引用文件的相对位置，Next 的构建根选项映射回原工作区。构建和生产启动各自按 Next 阶段加载这份副本。Next 开发进程直接监听项目根源码，开发配置直接引用本次目录的路由类型。Next 在开发模式额外写入根目录的 `next-env.d.ts`，该文件已通过 Git 忽略，生成的类型配置使用各自的声明来源。
+- 所有项目用 `@ainess/model` 导出的 `models` 装配本次发布的 Model。`scripts/build.mjs` 在同一个 `dist/releases/build-*` 下构建服务端及所选的网页组件。全部成功后用一次原子替换发布 `dist/ainess.config.js`，供生产入口及 Next 路由类型引用。失败只清理本次目录。各次并发构建和开发启动持有独立目录。网页单项构建写入 `dist/artifacts/`。HTTP、Next 和 RSC 共用 HTTP 入口。WebSocket 可复用该入口或独立监听。Micro 用自己的 TCP 入口登记业务服务。
+- RSC 模板用开发依赖 `@ainess/rsc-site-build` 生成站点。`@ainess/app-start` 加载生产配置，配置通过 `@ainess/rsc-client` 装配已发布产物。
+- 每次生成查询 npm `latest`，优先选择最新可用版本。发生依赖冲突时在所选包范围内尝试较早的兼容发布，包括 Ainess 适配器。React、React DOM、RSC 运行时使用同一个版本，Next 按这个共同版本选择兼容发布。Registry 连接失败、HTTP 408、429 或 5xx 时重试一次。解析失败发生在写入项目之前，目标文件以独占写入方式创建。
+- 运行 `pnpm test` 检查 31 种非空组合、版本解析和同时创建同一目标的行为。构建工作区后执行 `pnpm --filter @ainess/create test:packed`，通过本地测试 registry 安装当前打包产物，验证单项、多选、环境文件、请求及退出。HTTP 用例还从空的安装目录重新安装生产依赖，核对未引入完整 CLI 或中心服务包。

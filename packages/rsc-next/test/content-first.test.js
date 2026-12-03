@@ -33,6 +33,11 @@ const source = '<html><head><script src="/engine.js"></script></head><body><main
 const ordered = '<html><head></head><body><main>hello</main>' +
   '<script src="/engine.js"></script><script>start()</script></body></html>'
 
+test('an invalid deferred script budget throws before preparing the HTTP adapter', () => {
+  const prepare = () => assert.fail('Invalid options must be rejected before preparing the HTTP adapter')
+  assert.throws(() => withRscNextContentFirst(prepare, { maxDeferredScriptBytes: 0 }), TypeError)
+})
+
 test('route fragments select HTML or Flight in each Next request scope', async t => {
   const row = '0:"hello"\n'
   const renderer = {
@@ -290,6 +295,15 @@ test('emits one drain to a paused producer when the HTML pipeline accepts new in
   assert.equal(await (await fetch(origin)).text(), html.repeat(12))
   assert.ok(paused > 0)
   assert.equal(drained, paused)
+})
+
+test('passes the HTTP startup signal through the prepare decorator', async () => {
+  const signal = new AbortController().signal
+  const prepare = withRscNextContentFirst((_server, handle, startup) => {
+    assert.equal(startup, signal)
+    return { handle }
+  })
+  await prepare(createServer(), () => {}, signal)
 })
 
 test('composing a prepare hook preserves the upgrade and shutdown lifecycle of its owner', async () => {

@@ -2,6 +2,8 @@
 
 在 `plugins` 安装 `websocket`，按文件装配时传入 `routes: { directory, prefix?, extensions?, inject? }`。显式注册路由的消费插件声明 `inject: ['websocket']`，调用 `ctx.websocket.route(path, { authorize?, onOpen?, onMessage?, onClose? })`。鉴权在 `101` 前用 `{ accept: true, state }` 传递状态，或用 `{ accept: false, status }` 拒绝。将握手或连接的 `signal` 传给支持取消的下游任务。 [包手册](https://github.com/cevio/ainess/blob/main/packages/websocket/README.md)
 
+将命名方法的 `signal` 传给异步准备工作。调用取消后才交出的响应流会由端点尝试关闭迭代器，跳过分片读取。
+
 独立模式用主入口的 `websocketListener`，`ctx.websocket.address()` 返回实际地址。它自己绑定端口，宿主提供 Cordis，`ws` 由包提供。挂载模式同时装配 `@ainess/http` 和 `@ainess/websocket/http` 的 `websocketHttp`，然后用 `httpListener` 开启共享端口。业务处理函数可同时服务两个入口。浏览器重连使用独立的客户端包。 [WebSocket 客户端](websocket-client.md)
 
 ## 运行两种入口
@@ -59,6 +61,8 @@ try {
 仅启动独立入口时，装配 `websocket`、`echo` 和 `socket`。将业务 WebSocket 与 Next.js 共用端口时，为 `web` 加上 `prepare: httpNext(...)`，端口归 `httpListener`。等待 `running.stop()` 或各入口的 `Fiber.dispose()`，再卸载应用。撤销路由会取消在途握手并关闭它在两个入口上的连接。 [Next.js](http-next.md) · [框架生命周期](framework.md)
 
 ## 按文件装配命名端点
+
+服务的 `named` 选项为命名端点配置独立的每连接预算。`maxPayload` 默认 4 MiB，`maxBufferedBytes` 默认 8 MiB，`maxQueuedMessages` 默认 4096 条，`maxConcurrentCalls` 默认 128 个。事件和上行分片共用入站队列预算。消息或积压超限时分别以 `1009` 或 `1013` 关闭，超过调用预算时以 `RESOURCE_EXHAUSTED` 拒绝该调用。 [命名端点容量](https://github.com/cevio/ainess/blob/main/packages/websocket/README.md#命名端点与中间件)
 
 安装 `@ainess/websocket`、`@ainess/websocket-client` 和宿主的 `@deepseek-ai/cordis`。创建 `ws/echo.ws.mjs`。编写 TypeScript 时可用 `ws/echo.ws.ts`，并在应用配置中指向编译产物目录。
 
@@ -152,4 +156,4 @@ try {
 
 Loader 使用静态路径段和 `index` 生成 URL 编码的路径，并省略分组目录。重复路径在导入前报错，工厂必须同步返回，注册失败撤回本批路由。`websocket` 等 `routes.inject` 所需服务及路由就绪后公开服务。按需独立挂载时可从 `@ainess/websocket/loader` 导入 `websocketRoutes()`，也可在当前 Cordis 作用域直接调用 `loadWebSocketRoutes(ctx, options)`。 [目录装配契约](https://github.com/cevio/ainess/blob/main/packages/websocket/README.md#按目录装配)
 
-中间件在本次执行完成前可调用一次 `next()`。分发器等待同步中间件启动的下游。事件按接收顺序处理，中间件抛错时也会等待当前事件已启动的下游结束。中间件可以用 `await next()` 捕获下游异常，通过带非空字符串错误码的 `WebSocketEndpointError` 指定公开错误。命名帧与模式由公共包维护。 [公共协议](websocket-shared.md)
+中间件在本次执行完成前可调用一次 `next()`。分发器等待已启动的下游并传播未处理的异常。事件按接收顺序处理，中间件抛错时也会等待当前事件已启动的下游结束。中间件可以用 `await next()` 捕获下游异常，通过带非空字符串错误码的 `WebSocketEndpointError` 指定公开错误。命名帧与模式由公共包维护。 [公共协议](websocket-shared.md)

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { join, relative, resolve, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { RSC_FLIGHT_RUNTIME, assertRscCompatibility, isRscIdentifier } from '@ainess/rsc/manifest'
 import { build, type BuildOptions, type Metafile, type Plugin } from 'esbuild'
 import { publishRscArtifact } from './publish.js'
@@ -19,6 +19,7 @@ export interface BuildRscModuleOptions {
   readonly moduleId: string
   readonly buildId: string
   readonly entries: Readonly<Record<string, RscModuleEntry>>
+  readonly retainSsrCssAssets?: boolean
   readonly signal?: AbortSignal
 }
 
@@ -119,6 +120,25 @@ function clientOutputs(root: string, dir: string, result: Metafile, entries: rea
   return outputs
 }
 
+function reachableOutputs(outputs: Metafile['outputs'], roots: readonly string[]): Set<string> {
+  const reachable = new Set(roots)
+  for (const path of reachable) {
+    for (const dependency of outputs[path]?.imports ?? []) {
+      if (!dependency.external) reachable.add(dependency.path)
+    }
+  }
+  return reachable
+}
+
+function omitSsrCssOutputs(outputs: Metafile['outputs']): Set<string> {
+  const cssRoots = Object.values(outputs).flatMap(({ cssBundle }) => cssBundle ? [cssBundle] : [])
+  if (!cssRoots.length) return new Set()
+  const scripts = reachableOutputs(outputs, Object.entries(outputs).flatMap(([path, output]) =>
+    output.entryPoint && path.endsWith('.mjs') ? [path] : []))
+  const css = reachableOutputs(outputs, cssRoots)
+  return new Set([...css].filter(path => !scripts.has(path)))
+}
+
 async function compileClients(
   root: string,
   staging: string,
@@ -126,9 +146,11 @@ async function compileClients(
   entries: readonly ClientEntry[],
   plugins: Plugin[],
   nodeEnv: string,
+  { retainSsrCssAssets, signal }: Pick<BuildRscModuleOptions, 'retainSsrCssAssets' | 'signal'>,
 ) {
   const dir = join(staging, target)
   const platform = target === 'ssr' ? 'node' : 'browser'
+  const pruneSsrCss = target === 'ssr' && !retainSsrCssAssets
   const result = await build({
     absWorkingDir: root,
     entryPoints: entries.map(({ file, id }) => ({ in: file, out: id })),
@@ -142,10 +164,20 @@ async function compileClients(
     target: platform === 'node' ? 'node22' : 'es2023',
     jsx: 'automatic',
     define: { 'process.env.NODE_ENV': JSON.stringify(nodeEnv) },
+    write: !pruneSsrCss,
     metafile: true,
     external: platform === 'node' ? serverExternal : sharedReact,
     plugins,
   })
+  // esbuild must process CSS modules in both targets to produce identical class names.
+  const excluded = pruneSsrCss ? omitSsrCssOutputs(result.metafile.outputs) : new Set<string>()
+  if (result.outputFiles) {
+    for (const file of result.outputFiles) {
+      if (excluded.has(fromRoot(root, file.path))) continue
+      await mkdir(dirname(file.path), { recursive: true })
+      await writeFile(file.path, file.contents, { signal })
+    }
+  }
   const outputs = clientOutputs(root, dir, result.metafile, entries)
   const loader = outputs.map(({ entry, file }) => `${JSON.stringify(entry.id)}: () => import(${JSON.stringify(`./${file}`)})`)
   await mkdir(dir, { recursive: true })
@@ -153,7 +185,11 @@ async function compileClients(
   return {
     entry: `${target}/index.mjs`,
     outputs,
-    files: [...Object.keys(result.metafile.outputs).map((path) => fromRoot(staging, resolve(root, path))), `${target}/index.mjs`],
+    files: [
+      ...Object.keys(result.metafile.outputs).filter(path => !excluded.has(path))
+        .map(path => fromRoot(staging, resolve(root, path))),
+      `${target}/index.mjs`,
+    ],
   }
 }
 
@@ -256,8 +292,8 @@ export async function buildRscModule(options: BuildRscModuleOptions) {
     const refs = [...clients.values()].sort((left, right) => left.id.localeCompare(right.id))
     const clientPlugins = [sources(), rscStyles(root, options.moduleId, options.buildId, options.signal)]
     const [ssrBuild, browserBuild] = await Promise.allSettled([
-      compileClients(root, staging, 'ssr', refs, clientPlugins, nodeEnv),
-      compileClients(root, staging, 'browser', refs, clientPlugins, nodeEnv),
+      compileClients(root, staging, 'ssr', refs, clientPlugins, nodeEnv, options),
+      compileClients(root, staging, 'browser', refs, clientPlugins, nodeEnv, options),
     ])
     if (ssrBuild.status === 'rejected' && browserBuild.status === 'rejected') {
       throw new AggregateError([ssrBuild.reason, browserBuild.reason], 'RSC SSR and browser builds failed')

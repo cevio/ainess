@@ -50,11 +50,15 @@ console.log(manifest.entries)
 
 客户端组件可导入普通 CSS 或 `*.module.css`。同名局部类在不同构建里各自生效，普通选择器和 `:global` 遵循页面的层叠顺序。样式表中的相对 `url()` 资源随构建发布，查询参数和片段保留。使用 `url('/assets/banner.svg')` 一类根相对路径时，由应用在对应地址提供文件。
 
+SSR 和浏览器继续使用同一 CSS Modules 局部名称。SSR 默认保留 JavaScript 可达的文件，浏览器仍提供入口样式和 CSS 关联资源。如果 Node 代码需要动态读取旧构建的私有 `ssr/` 样式文件或关联资源，构建时设置 `retainSsrCssAssets: true`。
+
 自行装配页面时，按 `manifest.styles` 顺序加载新构建的入口样式。没有入口样式的构建返回空数组。用清单的公开文件提供资源请求，包括样式内引用的字体和图像。
 
 函数调用中，`root` 默认当前工作目录，`source`、`outputDir` 支持绝对路径或相对 `root` 的路径。`moduleId`、`buildId`、入口名必须以 ASCII 字母或数字开头，可继续使用字母、数字、点、下划线和连字符，长度最多 128。输入作为组件参数传入。仅服务器使用的请求上下文和取消信号从 `getRscRenderContext()` 读取。 [请求作用域](rsc.md)
 
 构建在目标旁的暂存目录写入产物，校验清单后原子发布。输出目录由应用或部署方管理，目标必须是新目录。失败或取消清理本次暂存产物。`signal` 取消文件操作并阻止发布，已启动的编译在结束后完成清理。并行发布同一路径只有一个构建成功。
+
+自定义构建器可从 `@ainess/rsc-build/publish` 导入 `publishDirectory(output, prepare, options)` 用同一原子发布机制。调用方在 `prepare(staging)` 中生成完整非空产物，提供暂存前缀、冲突与清理错误工厂，并可指定父目录准备函数和取消信号。 [发布入口契约](https://github.com/cevio/ainess/blob/main/packages/rsc-build/README.md#为构建器发布目录)
 
 ## 从组件传递 Server Functions
 

@@ -3,7 +3,7 @@ import { watch, type BigIntStats, type FSWatcher } from 'node:fs'
 import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { parseConfigDocument, parseConfigNamespace, type ConfigDocument } from '@ainess/config-center-client/protocol'
+import { parseConfigDocument, parseConfigNamespace, type ConfigDocument } from '@ainess/config-center-shared'
 import { parseDocument } from 'yaml'
 
 const suffix = '.config.yaml'

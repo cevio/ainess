@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { EventEmitter, once } from 'node:events'
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -328,4 +329,49 @@ test('the dev hook tracks Model changes until its cleanup function runs', { time
   await rm(join(directory, 'products.model.mts'))
   await delay(150)
   assert.equal(await readFile(output, 'utf8'), declaration)
+})
+
+test('the next Model update succeeds when the error reporter throws', { timeout: 6_000 }, async (t) => {
+  const project = await mkdtemp(fileURLToPath(new URL('.typegen-', import.meta.url)))
+  t.after(() => rm(project, { recursive: true, force: true }))
+  const config = join(project, 'ainess.models.json')
+  const directory = join(project, 'src', 'models')
+  const manifest = join(project, 'dist', 'models', '.ainess-models.json')
+  const original = join(directory, 'orders.model.ts')
+  const conflicting = join(directory, 'orders.model.js')
+  await mkdir(directory, { recursive: true })
+  await writeFile(config, '{}')
+  await writeFile(original, 'export default {}')
+
+  const events = new EventEmitter()
+  const reported = once(events, 'reported')
+  const reportingFailure = new Error('diagnostic output unavailable')
+  const emitWarning = t.mock.method(process, 'emitWarning', () => {})
+  const reporter = t.mock.fn((/** @type {unknown} */ error) => {
+    events.emit('reported', error)
+    throw reportingFailure
+  })
+  const stop = await watchModelTypes(config, reporter)
+  try {
+    await writeFile(conflicting, 'export default {}')
+    const [error] = await reported
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /orders\.model\.js.*orders\.model\.ts.*orders\.model\.js/)
+    assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')).files, ['orders.model.js'])
+
+    await rm(conflicting)
+    await rename(original, join(directory, 'invoices.model.ts'))
+    const signal = AbortSignal.timeout(3_000)
+    while (!JSON.parse(await readFile(manifest, 'utf8')).files.includes('invoices.model.js')) {
+      await delay(25, undefined, { signal })
+    }
+    assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')).files, ['invoices.model.js'])
+    assert.equal(reporter.mock.callCount(), 1)
+    assert.equal(emitWarning.mock.callCount(), 1)
+    const [warning] = emitWarning.mock.calls[0].arguments
+    assert.ok(warning instanceof AggregateError)
+    assert.deepEqual(warning.errors, [error, reportingFailure])
+  } finally {
+    await stop()
+  }
 })

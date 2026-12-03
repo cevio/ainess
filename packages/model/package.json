@@ -1,6 +1,6 @@
 {
   "name": "@ainess/model",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "publishConfig": {
     "access": "public"
   },
@@ -25,6 +25,7 @@
   },
   "dependencies": {
     "@ainess/loader": "workspace:*",
+    "@ainess/runtime": "workspace:*",
     "@standard-schema/spec": "1.1.0"
   },
   "peerDependencies": {

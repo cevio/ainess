@@ -2,7 +2,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import type { Socket } from 'node:net'
 import { refuseUpgrade } from './connection.js'
-import { integerOption } from './options.js'
+import { integerOption, timerOption } from './options.js'
 import type { Upgrade, WebSocketListenerOptions } from './types.js'
 
 export interface Ingress {
@@ -17,7 +17,7 @@ export function createListener(
 ) {
   const { host } = options
   const port = integerOption('port', options.port, 0, 65_535)
-  const shutdownTimeoutMs = integerOption('shutdownTimeoutMs', options.shutdownTimeoutMs ?? 30_000, 0)
+  const shutdownTimeoutMs = timerOption('shutdownTimeoutMs', options.shutdownTimeoutMs ?? 30_000, 0)
   const sockets = new Set<Socket>()
   const server = createServer((_request, response) => response.writeHead(404).end())
   let closing: Promise<void> | undefined

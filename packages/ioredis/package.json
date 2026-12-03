@@ -1,6 +1,6 @@
 {
   "name": "@ainess/ioredis",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "publishConfig": {
     "access": "public"
   },
@@ -33,6 +33,7 @@
   },
   "dependencies": {
     "@ainess/loader": "workspace:*",
+    "@ainess/runtime": "workspace:*",
     "@types/redis-errors": "1.2.3",
     "quayside": "1.4.0",
     "redlimit": "2.1.0",

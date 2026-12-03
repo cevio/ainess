@@ -1,3 +1,5 @@
+import { backoffDelay, isTimerDelay } from '@ainess/runtime'
+
 export type WebSocketClientMessage = string | Uint8Array
 
 export interface WebSocketClientCloseInfo {
@@ -28,8 +30,8 @@ export interface WebSocketClientOptions {
 
 const terminalCloseCodes = new Set([1000, 1002, 1003, 1007, 1008, 1009, 1010])
 
-function integerOption(name: string, value: number, min: number): number {
-  if (!Number.isInteger(value) || value < min || value > 2_147_483_647) {
+export function integerOption(name: string, value: number, min: number): number {
+  if (!isTimerDelay(value, min)) {
     throw new RangeError(`${name} must be an integer from ${min} to 2147483647`)
   }
   return value
@@ -118,8 +120,7 @@ export function connectWebSocketTransport(
     const eligible = shouldReconnect ? shouldReconnect(close) : !terminalCloseCodes.has(close.code)
     if (stopped || !eligible) return stop()
 
-    const ceiling = Math.min(maxDelay, initialDelay * 2 ** Math.min(attempts++, 31))
-    const delay = Math.max(1, Math.floor(ceiling * (0.5 + Math.random() * 0.5)))
+    const delay = backoffDelay(initialDelay, maxDelay, attempts++, Math.floor)
     retryTimer = setTimeout(() => {
       try {
         open()

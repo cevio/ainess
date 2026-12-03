@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import test from 'node:test'
 import { http, httpListener } from '@ainess/http'
+import { openRscArtifact } from '@ainess/rsc/artifact'
 import { RSC_FLIGHT_RUNTIME, RSC_MANIFEST } from '@ainess/rsc/manifest'
 import { Context } from '@deepseek-ai/cordis'
 import { prepareRscHostBuilds } from '../dist/builds.js'
@@ -123,6 +124,17 @@ test('requires a verified compatible artifact and rejects duplicate registered i
   await assert.rejects(prepareRscHostBuilds([first], prefix, AbortSignal.abort(reason)), error => error === reason)
   await rm(join(first.directory, 'server.mjs'))
   await assert.rejects(prepareRscHostBuilds([first], prefix), /missing.*server\.mjs/)
+})
+
+test('a preverified artifact is bound to its deployment directory and cannot be replaced by a copy', async t => {
+  const first = await artifact(t, 'first')
+  const second = await artifact(t, 'second')
+  const verified = await openRscArtifact(first.directory)
+  const registered = { ...first, directory: verified.root, artifact: verified }
+  const builds = await prepareRscHostBuilds([registered], prefix)
+  assert.equal(builds.lookup({ moduleId: 'catalog', buildId: 'first' })?.manifest, verified.manifest)
+  await assert.rejects(prepareRscHostBuilds([{ ...registered, artifact: { ...verified } }], prefix), /openRscArtifact/)
+  await assert.rejects(prepareRscHostBuilds([{ ...registered, directory: second.directory }], prefix), /directory.*match/)
 })
 
 test('supports render-only builds and keeps declared functions unavailable without a registered provider', async t => {

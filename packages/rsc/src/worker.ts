@@ -1,6 +1,8 @@
 import { addAbortListener, once } from 'node:events'
 import { ReadableStream, type ReadableStreamDefaultController, type ReadableStreamDefaultReader } from 'node:stream/web'
 import { MessageChannel, type MessagePort, parentPort, Worker } from 'node:worker_threads'
+import { isTimerDelay } from '@ainess/runtime'
+import { assertVerifiedRscArtifact, type VerifiedRscArtifact } from './artifact.js'
 import { RscFunctionError, type RscFunctionInvoker, type RscFunctionRequest } from './functions.js'
 import { RscRenderError, type RscRenderer, type RscRenderRequest, type RscRenderStream } from './renderer.js'
 
@@ -67,12 +69,20 @@ async function waitControl(worker: Worker, signal: AbortSignal): Promise<Control
   }
 }
 
+/** Runs an already verified immutable publication in a local React Server Component Worker. */
+export async function startRscArtifactWorker<Input = unknown, RequestContext = unknown>(
+  artifact: VerifiedRscArtifact, options?: Omit<RscWorkerOptions, 'workerData'>,
+): Promise<RscWorker<Input, RequestContext>> {
+  assertVerifiedRscArtifact(artifact)
+  return startRscWorker(new URL('./artifact-worker.js', import.meta.url), { ...options, workerData: artifact })
+}
+
 /** Starts an RSC runtime in a separate React module environment inside the current deployment. */
 export async function startRscWorker<Input = unknown, RequestContext = unknown>(
   entry: string | URL, options: RscWorkerOptions = {},
 ): Promise<RscWorker<Input, RequestContext>> {
   const { signal, execArgv = ['--conditions=react-server'], workerData, shutdownTimeoutMs = 5_000 } = options
-  if (!Number.isInteger(shutdownTimeoutMs) || shutdownTimeoutMs < 0 || shutdownTimeoutMs > 2_147_483_647) {
+  if (!isTimerDelay(shutdownTimeoutMs, 0)) {
     throw new RangeError('Invalid RSC worker shutdown timeout')
   }
   signal?.throwIfAborted()

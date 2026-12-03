@@ -1,6 +1,6 @@
 # @ainess/websocket-shared
 
-命名 WebSocket 端点的公共协议。`@ainess/websocket` 和 `@ainess/websocket-client` 使用同一套帧和流类型。本包使用浏览器和 Node.js 共有的 JavaScript API，运行时依赖为空。
+命名 WebSocket 端点的公共协议。`@ainess/websocket` 和 `@ainess/websocket-client` 使用同一套帧和流类型。本包使用浏览器和 Node.js 共有的 JavaScript API，通过 `@ainess/runtime` 复用可取消等待。
 
 ## 公开入口
 
@@ -11,13 +11,14 @@
 | `hasStreamingInput(mode)`、`hasStreamingOutput(mode)` | 判断调用的输入和输出方向是否为流。 |
 | `WebSocketFrame`、`encodeWebSocketFrame(frame)`、`decodeWebSocketFrame(message)` | 编码器按 JavaScript JSON 规则生成文本。解码器验证消息类型与信封，非法消息抛出 `WebSocketEndpointError('PROTOCOL_ERROR')`。业务数据可省略。 |
 | `WebSocketEndpointError` | 暴露错误 `code`、`message` 和可选 `cause`。线协议只发送应用公开的 `code` 和 `message`。 |
-| `WebSocketStreamQueue<Value>` | `push()` 入队，`next()` 或 `for await` 读取。分片和并发读者各自按到达顺序排队，单次入队和取出为常数操作。`end()` 让已入队数据读完，`discard()` 清空队列并结束读取，`fail(reason, { drain? })` 拒绝读取。`drain: true` 保留已入队数据，读完后报告错误。 |
-| `waitWithAbort(work, signal)` | 等待一个已开始的异步操作。信号取消时以 `signal.reason` 拒绝等待，异步操作结束时清理信号监听。 |
+| `WebSocketBufferBudget(maxBytes, maxMessages)` | 多个队列可以共享同一容量。`reserve(bytes)` 尝试占用一个分片及对应字节，返回布尔值。调用方用 `release(bytes, messages = 1)` 归还已成功预订的容量。 |
+| `WebSocketStreamQueue<Value>(budget?)` | `push(value)` 按零字节入队，达到分片上限时抛出 `RangeError`。需要按帧计费时，用 `tryPush(value, bytes)` 判断是否接收。有等待读者时直接交付。`next()` 和 `for await` 按顺序读取并归还容量。`end()` 让已入队数据读完。`discard()` 清空队列并结束读取。`fail(reason, { drain? })` 拒绝读取，`drain: true` 会先交付已入队分片。 |
+| `waitWithAbort(work, signal)` | 等待一个已开始的异步操作。信号取消时以 `signal.reason` 拒绝等待。等待结束时清理信号监听，并继续观察原任务的结果。 |
 | `pumpWebSocketStream(source, signal, write)` | 顺序消费 `AsyncIterable` 并等待当前的写入操作。信号取消时停止等待读写，以 `signal.reason` 拒绝，并对已经创建的迭代器调用 `return()`。持续就绪的输入会让出事件循环，给传输层处理回复和取消的机会。 |
 
 ## 消息规范
 
-一条 WebSocket 文本消息承载一个 JSON 对象。客户端在每条连接上为方法调用分配递增的正十进制字符串 `id`。同一连接的多个调用可以交错传输，同一调用的分片按收到的顺序读取。协议按收到的帧直接入队，使用调用结束和连接关闭释放队列。
+一条 WebSocket 文本消息承载一个 JSON 对象。客户端在每条连接上为方法调用分配递增的正十进制字符串 `id`。同一连接的多个调用可以交错传输，同一调用的分片按收到的顺序读取。接收端决定本地排队容量和终态后的处理规则。
 
 | `type` | 方向 | 字段和行为 |
 | --- | --- | --- |

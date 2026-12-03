@@ -35,12 +35,17 @@ for (const { file, value } of tasks) {
 | 从 `@ainess/loader` 导入 | 用法 |
 | --- | --- |
 | `scanModules(options)` | 扫描并返回 `Promise<readonly ModuleFile[]>`。可先检查路径、排序后的清单或筛选需要导入的文件。 |
+| `resolveModuleFiles(options, relativePaths)` | 只检查清单列出的路径，按清单顺序返回符合相同后缀及普通文件规则的 `ModuleFile[]`。 |
 | `importModules(files, decode, signal?)` | 按输入顺序导入并解码。`decode(value: unknown, file: ModuleFile)` 可同步或异步返回 `T`。返回 `Promise<readonly { file: ModuleFile; value: T }[]>`。 |
 | `loadModules(options, decode)` | 组合全量扫描与导入。全部候选都需要加载时直接调用。 |
 
 `LoadModulesOptions` 的 `directory` 是工作目录相对路径、绝对路径或 `file:` URL。`suffix` 是非空字面文件名后缀，如 `task`，匹配 `.<suffix><extension>`。`extensions` 接受字符串数组，默认 `['.js', '.mjs']`。传入自定义数组会替换默认值，格式错误时抛出 `TypeError`。扫描只收集普通文件，大小写敏感，包含隐藏目录并跳过目录内的符号链接。目录不存在、根路径是文件或目录读取失败时会拒绝。
 
 `ModuleFile` 提供 `absolutePath`、用 `/` 分段的 `relativePath`，以及去掉后缀和扩展名的 `stem`。例如 `tasks/health.task.mjs` 在上例中的 `relativePath` 是 `health.task.mjs`，`stem` 是 `health`。扫描按相对路径排序。
+
+扫描根目录可以经由符号链接访问。记录的 `absolutePath` 保留传入的目录路径，原始记录在 `importModules()` 中使用扫描时解析到的真实目录。筛选后直接传入记录即可保留这一行为，切换链接后重新扫描会使用新目录。
+
+手头已有构建清单时，可以用 `resolveModuleFiles({ directory, suffix: 'task' }, ['health.task.mjs'])`。它使用 `/` 分隔的相对路径，跳过缺失、不匹配及经过内部符号链接的条目，选中路径的其他 I/O 错误正常传播。调用方可对照返回的 `relativePath` 报告必须存在却缺失的产物。原始记录保留这次解析得到的真实根目录。
 
 `scanModules()` 只读目录。需要在执行模块前校验整批路径时，先扫描，校验后再用 `importModules()` 处理选定的文件。导入会执行模块顶层代码，并遵循 Node 的 ESM 缓存语义。把注册、连接和其他可清理的资源交给消费方，便于在导入或解码失败后回收。缺少默认导出、导入失败或解码失败时，错误带文件相对路径和 `cause`。
 

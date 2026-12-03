@@ -1,3 +1,5 @@
+import { flightVersions } from './flight/generated-runtime.js'
+
 export const RSC_MANIFEST = 'rsc-manifest.json'
 
 export interface RscRuntimeCompatibility {
@@ -9,9 +11,7 @@ export interface RscRuntimeCompatibility {
 
 export const RSC_FLIGHT_RUNTIME = Object.freeze({
   format: 'ainess-webpack-flight-v1',
-  react: '19.3.1',
-  reactDom: '19.3.1',
-  flight: '19.3.1',
+  ...flightVersions,
 } satisfies RscRuntimeCompatibility)
 
 export interface RscArtifactFile {

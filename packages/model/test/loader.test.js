@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import fs, { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { models } from '@ainess/model'
 import { loadModels } from '@ainess/model/loader'
+import { prepareModelBuild } from '@ainess/model/typegen'
 import { Context } from '@deepseek-ai/cordis'
 import { ordersModel } from './fixtures/orders.js'
 
@@ -23,6 +25,91 @@ async function createHarness(t) {
   const registry = await app.plugin(models).await()
   return { app, directory, registry }
 }
+
+test('Model build and configured loading only inspect the selected artifacts', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, async (t) => {
+  const { app, directory } = await createHarness(t)
+  const config = join(directory, 'ainess.models.json')
+  const source = join(directory, 'src/models')
+  const output = join(directory, 'dist/models')
+  const stale = join(output, 'old-release')
+  await mkdir(source, { recursive: true })
+  await mkdir(output, { recursive: true })
+  await writeFile(config, '{}')
+  const module = `export { ordersModel as default } from ${fixture}`
+  await writeFile(join(source, 'orders.model.mjs'), module)
+  await writeFile(join(output, 'orders.model.mjs'), module)
+  const publish = await prepareModelBuild(config)
+  await publish()
+  await mkdir(stale, { mode: 0o000 })
+  try {
+    await t.test('publishes while an unrelated subtree is unreadable', async () => {
+      await publish()
+    })
+    await t.test('loads the selected Model from the existing manifest', async () => {
+      const registered = await loadModels(app, { config })
+      assert.deepEqual(registered.map(({ name }) => name), ['orders'])
+    })
+  } finally {
+    await chmod(stale, 0o700)
+  }
+})
+
+test('configured Model validation and loading retain the selected release directory', async (t) => {
+  const { app, directory } = await createHarness(t)
+  const source = join(directory, 'src/models')
+  const first = join(directory, 'first')
+  const second = join(directory, 'second')
+  const current = join(directory, 'current')
+  const config = join(directory, 'ainess.models.json')
+  await Promise.all([source, join(first, 'models'), join(second, 'models')].map(path => mkdir(path, { recursive: true })))
+  await writeFile(config, JSON.stringify({ runtimeRoot: 'current' }))
+  await writeFile(join(source, 'orders.model.mjs'), `export { ordersModel as default } from ${fixture}`)
+  await writeFile(join(first, 'models/orders.model.mjs'), `export { ordersModel as default } from ${fixture}`)
+  await writeFile(join(second, 'models/orders.model.mjs'), `export { resourceModel as default } from ${fixture}`)
+  await symlink(first, current, 'junction')
+  const publish = await prepareModelBuild(config)
+  const manifestPath = 'models/.ainess-models.json'
+
+  /** @param {import('node:test').TestContext} subtest @param {string} suffix */
+  function changeCurrentAfterReading(subtest, suffix) {
+    const original = fs.readFile
+    let changed = false
+    /** @param {Parameters<typeof fs.readFile>} args */
+    async function readThenSwitch(...args) {
+      const result = await Reflect.apply(original, fs, args)
+      if (!changed && typeof args[0] === 'string' && args[0].endsWith(suffix)) {
+        changed = true
+        await rm(current)
+        await symlink(second, current, 'junction')
+      }
+      return result
+    }
+    const read = subtest.mock.method(fs, 'readFile', readThenSwitch)
+    syncBuiltinESMExports()
+    subtest.after(() => {
+      read.mock.restore()
+      syncBuiltinESMExports()
+    })
+  }
+
+  await t.test('publishes to the validated directory if the link switches after validation', async (subtest) => {
+    changeCurrentAfterReading(subtest, 'models.generated.d.ts')
+    await publish()
+    assert.deepEqual(JSON.parse(await readFile(join(first, manifestPath), 'utf8')).files, ['orders.model.mjs'])
+    await assert.rejects(readFile(join(second, manifestPath)), { code: 'ENOENT' })
+  })
+
+  await rm(current)
+  await symlink(first, current, 'junction')
+  await publish()
+  await t.test('imports from the release whose manifest was read', async (subtest) => {
+    changeCurrentAfterReading(subtest, '.ainess-models.json')
+    const registrations = await loadModels(app, { config })
+    assert.deepEqual(registrations.map(({ name }) => name), ['orders'])
+  })
+})
 
 test('loads Model definitions by their declared names and keeps each registration accessible', async (t) => {
   const { app, directory } = await createHarness(t)

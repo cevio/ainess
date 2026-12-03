@@ -1,7 +1,20 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
 import test from 'node:test'
-import { pumpWebSocketStream, WebSocketStreamQueue } from '@ainess/websocket-shared'
+import { pumpWebSocketStream, WebSocketBufferBudget, WebSocketStreamQueue } from '@ainess/websocket-shared'
+
+test('budgeted push reports a full queue and capacity returns once the buffered chunk is read', async () => {
+  const budget = new WebSocketBufferBudget(64, 1)
+  const queue = new WebSocketStreamQueue(budget)
+  queue.push('first')
+  assert.throws(() => queue.push('overflow'), RangeError)
+  assert.deepEqual(await queue.next(), { done: false, value: 'first' })
+  queue.push('next')
+  queue.end()
+  queue.push('after terminal')
+  assert.deepEqual(await queue.next(), { done: false, value: 'next' })
+  assert.deepEqual(await queue.next(), { done: true, value: undefined })
+})
 
 test('delivers chunks to concurrent readers in order and ends the remaining reads', async () => {
   const queue = new WebSocketStreamQueue()

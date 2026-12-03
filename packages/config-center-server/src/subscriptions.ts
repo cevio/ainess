@@ -3,10 +3,10 @@ import { addAbortListener } from 'node:events'
 import { isDeepStrictEqual } from 'node:util'
 import {
   configMessageFrames, configMessageLimit, configPathKey, encodeConfigMessage, isConfigPathPrefix, readConfigPath,
-} from '@ainess/config-center-client/protocol'
+} from '@ainess/config-center-shared'
 import type {
   ConfigChange, ConfigDocument, ConfigEntry, ConfigPath, ConfigSnapshot, ConfigWatchRequest,
-} from '@ainess/config-center-client/protocol'
+} from '@ainess/config-center-shared'
 import type { RpcPeer } from '@ainess/rpc'
 import jsonPatch from 'fast-json-patch'
 

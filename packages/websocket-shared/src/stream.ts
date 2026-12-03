@@ -1,5 +1,8 @@
+import { waitForSignal } from '@ainess/runtime'
+
 interface QueueNode<Value> {
   readonly value: Value
+  readonly bytes: number
   next?: QueueNode<Value>
 }
 
@@ -8,6 +11,36 @@ interface Reader<Value> {
   reject(error: unknown): void
   next?: Reader<Value>
 }
+
+export class WebSocketBufferBudget {
+  private bytes = 0
+  private messages = 0
+
+  constructor(private readonly maxBytes: number, private readonly maxMessages: number) {}
+
+  reserve(bytes: number): boolean {
+    if (this.messages >= this.maxMessages || this.bytes + bytes > this.maxBytes) return false
+    this.messages++
+    this.bytes += bytes
+    return true
+  }
+
+  release(bytes: number, messages = 1): void {
+    this.messages -= messages
+    this.bytes -= bytes
+  }
+}
+
+interface Reservation {
+  budget: WebSocketBufferBudget
+  bytes: number
+  messages: number
+}
+
+// Explicit reads and discards release capacity immediately. Abandoned, completed streams release it on collection.
+const reservations = typeof FinalizationRegistry === 'function'
+  ? new FinalizationRegistry<Reservation>(({ budget, bytes, messages }) => { budget.release(bytes, messages) })
+  : undefined
 
 class Fifo<Node extends { next?: Node }> {
   private first?: Node
@@ -36,17 +69,42 @@ export class WebSocketStreamQueue<Value> implements AsyncIterable<Value> {
   private readonly values = new Fifo<QueueNode<Value>>()
   private readonly readers = new Fifo<Reader<Value>>()
   private terminal?: { error?: { reason: unknown } }
+  private readonly reservation?: Reservation
+
+  constructor(budget?: WebSocketBufferBudget) {
+    if (budget) {
+      this.reservation = { budget, bytes: 0, messages: 0 }
+      reservations?.register(this, this.reservation)
+    }
+  }
 
   push(value: Value): void {
-    if (this.terminal) return
+    if (!this.tryPush(value, 0) && !this.terminal) throw new RangeError('WebSocket stream buffer limit exceeded')
+  }
+
+  tryPush(value: Value, bytes: number): boolean {
+    if (this.terminal) return false
     const reader = this.readers.shift()
-    if (reader) return reader.resolve({ value, done: false })
-    this.values.push({ value })
+    if (reader) {
+      reader.resolve({ value, done: false })
+      return true
+    }
+    const reservation = this.reservation
+    if (reservation) {
+      if (!reservation.budget.reserve(bytes)) return false
+      reservation.bytes += bytes
+      reservation.messages++
+    }
+    this.values.push({ value, bytes })
+    return true
   }
 
   next(): Promise<IteratorResult<Value>> {
     const node = this.values.shift()
-    if (node) return Promise.resolve({ value: node.value, done: false })
+    if (node) {
+      this.release(node.bytes, 1)
+      return Promise.resolve({ value: node.value, done: false })
+    }
     if (this.terminal?.error) return Promise.reject(this.terminal.error.reason)
     if (this.terminal) return Promise.resolve({ value: undefined, done: true })
     return new Promise((resolve, reject) => { this.readers.push({ resolve, reject }) })
@@ -61,14 +119,14 @@ export class WebSocketStreamQueue<Value> implements AsyncIterable<Value> {
   }
 
   discard(): void {
-    this.values.clear()
+    this.clearValues()
     this.terminal = undefined
     this.end()
   }
 
   fail(reason: unknown, { drain = false }: { drain?: boolean } = {}): void {
     this.terminal = { error: { reason } }
-    if (!drain) this.values.clear()
+    if (!drain) this.clearValues()
     for (let reader = this.readers.shift(); reader; reader = this.readers.shift()) {
       reader.reject(reason)
     }
@@ -77,25 +135,23 @@ export class WebSocketStreamQueue<Value> implements AsyncIterable<Value> {
   [Symbol.asyncIterator](): AsyncIterator<Value> {
     return { next: () => this.next() }
   }
+
+  private release(bytes: number, messages: number): void {
+    const reservation = this.reservation
+    if (!reservation) return
+    reservation.budget.release(bytes, messages)
+    reservation.bytes -= bytes
+    reservation.messages -= messages
+  }
+
+  private clearValues(): void {
+    this.values.clear()
+    if (this.reservation) this.release(this.reservation.bytes, this.reservation.messages)
+  }
 }
 
 export function waitWithAbort<Value>(work: PromiseLike<Value>, signal: AbortSignal): Promise<Value> {
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason)
-    const cleanup = () => signal.removeEventListener('abort', abort)
-    if (signal.aborted) abort()
-    else signal.addEventListener('abort', abort, { once: true })
-    void Promise.resolve(work).then(
-      value => {
-        cleanup()
-        resolve(value)
-      },
-      error => {
-        cleanup()
-        reject(error)
-      },
-    )
-  })
+  return waitForSignal(work, signal)
 }
 
 export async function pumpWebSocketStream<Value>(

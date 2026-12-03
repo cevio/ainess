@@ -4,7 +4,8 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import test from 'node:test'
-import { verifyRscArtifact } from '@ainess/rsc/artifact'
+import { openRscArtifact, verifyRscArtifact } from '@ainess/rsc/artifact'
+import { startRscArtifactWorker } from '@ainess/rsc/worker'
 import { assertRscCompatibility, parseRscManifest, RSC_MANIFEST } from '@ainess/rsc/manifest'
 
 const source = 'export const entries = {}'
@@ -38,6 +39,13 @@ test('a module with several named entries can have a server-only artifact', asyn
   const directory = await artifact(t)
   assert.deepEqual(parseRscManifest(manifest), manifest)
   assert.deepEqual(await verifyRscArtifact(directory), manifest)
+})
+
+test('a local artifact Worker requires a verified immutable handle', async t => {
+  const verified = await openRscArtifact(await artifact(t))
+  assert.ok(Object.isFrozen(verified))
+  assert.ok(Object.isFrozen(verified.manifest))
+  await assert.rejects(startRscArtifactWorker(structuredClone(verified)), /openRscArtifact/)
 })
 
 test('manifest validates version, safe paths, unique entries and declared targets', () => {

@@ -69,7 +69,7 @@ const listener = app.plugin(httpListener, { host: '127.0.0.1', port: 0 })
 
 | 导入入口 | 接口 | 用法 |
 | --- | --- | --- |
-| `@ainess/websocket` | `websocket`、`WebSocketOptions`、`WebSocketService` | 安装 `websocket` 服务，可通过 `routes` 装配目录。消费插件声明 `inject: ['websocket']`。 |
+| `@ainess/websocket` | `websocket`、`WebSocketOptions`、`WebSocketNamedEndpointLimits`、`WebSocketService` | 安装 `websocket` 服务，可通过 `routes` 装配目录，通过 `named` 配置命名端点容量。消费插件声明 `inject: ['websocket']`。 |
 | `@ainess/websocket` | `websocketListener`、`WebSocketListenerOptions` | 使用 `{ host?, port, shutdownTimeoutMs? }` 挂载独立入口。`port: 0` 使用空闲端口，省略 `host` 时由 Node 选择绑定地址。`shutdownTimeoutMs` 默认 `30_000` 毫秒，接受 `0` 到 `2_147_483_647`。同一服务可装配一个独立监听器。 |
 | `@ainess/websocket` | `defineWebSocketEndpoint()`、`defineWebSocketMethod()` | 定义同一端点的命名方法、事件和中间件。通过 `WebSocketMethodMode` 声明数据流方向。 |
 | `@ainess/websocket/http` | `websocketHttp` | 安装共享端口适配器。Fiber 自动注入 `http` 和 `websocket`，在卸载时撤销 Upgrade 注册并清理该入口的连接。 |
@@ -81,6 +81,7 @@ const listener = app.plugin(httpListener, { host: '127.0.0.1', port: 0 })
 | --- | --- | --- |
 | `maxPayload` | `1_048_576` 字节 | 原生路由单条入站消息的最大长度。超长消息关闭对应连接。 |
 | `maxBufferedBytes` | `4_194_304` 字节 | 原生路由的入站队列字节数及本地发送积压上限。发送超出上限时 `send()` 拒绝。 |
+| `named` | 见下文 | 命名端点的每连接容量，两个入口共用同一配置。 |
 | `heartbeatIntervalMs` | `30_000` 毫秒 | 每隔此时长发送 ping。到下一轮仍未收到 pong 时结束连接，`0` 关闭心跳。 |
 | `handshakeTimeoutMs` | `5_000` 毫秒 | 路由认领 Upgrade 后等待鉴权和握手的时限，早于 `101` 超时返回 `408`。 |
 | `closeTimeoutMs` | `5_000` 毫秒 | 主动关闭连接、卸载端点、适配器或服务的等待上限。关闭监听器使用对应入口的 `shutdownTimeoutMs`。`0` 表示尽快结束剩余连接。 |
@@ -102,11 +103,22 @@ const listener = app.plugin(httpListener, { host: '127.0.0.1', port: 0 })
 
 用 `defineWebSocketEndpoint(options)` 生成 `WebSocketRoute<State>`。同一个路径下的 `methods` 和 `events` 分别按名称分发。服务端用 `WebSocketMethodMode.Unary`、`ClientStream`、`ServerStream` 或 `Bidi` 声明方法的流向，省略 `mode` 时等待单响应。两端共用枚举和 JSON 帧协议。 [消息规范](../websocket-shared/README.md#消息规范)
 
+命名端点使用 `WebSocketOptions.named` 中的独立上限。各字段接受 1 至 2,147,483,647 的整数，可单独覆盖。
+
+| 命名端点选项 | 每连接默认值 | 行为 |
+| --- | --- | --- |
+| `maxPayload` | `4_194_304` 字节 | 单条入站 WebSocket 消息上限，包含协议 JSON 信封。超限时向客户端发送 `1009`。 |
+| `maxBufferedBytes` | `8_388_608` 字节 | 分别限制入站事件与上行分片队列合计字节、以及本地发送积压。队列按消息编码后的字节数计算，发送计入帧头。超限以 `1013` 关闭。 |
+| `maxQueuedMessages` | `4_096` 条 | 等待消费的事件与上行分片合计条数，超限以 `1013` 关闭。 |
+| `maxConcurrentCalls` | `128` 个 | 同时执行的方法调用上限，额外的调用收到 `RESOURCE_EXHAUSTED`。已取消的任务在结束执行时释放名额。 |
+
+消费、取消和关闭会释放对应队列的容量。应用可以通过 `use(websocket, { named: { maxConcurrentCalls: 32 } })` 自定义服务的命名调用上限。
+
 - `WebSocketEndpointOptions` 可提供 `authorize`、`methods`、`events`、`middlewares`、`onOpen`、`onClose` 和 `onError`。`WebSocketEndpointContext` 提供鉴权后的 `connection.state` 和向当前连接发送事件的 `emit(name, data?)`。`onOpen` 和 `onClose` 异步通知连接状态，业务依赖的握手初始状态可以在 `authorize` 中准备。`onError` 异步观察业务和事件异常，后续事件可以继续处理。
 - 方法的 `schema` 校验启动数据，`inputSchema` 在消费时校验上行流块。Schema 使用 `StandardSchemaV1`，例如业务应用可传入 Zod Schema。`defineWebSocketMethod()` 根据传入的 Schema 推导 `handle(data, ctx)` 的入参类型。显式指定具体的 Schema 泛型时，需要同时传入对应的 Schema。方法上下文 `WebSocketMethodContext` 的 `signal` 属于本次调用。`ClientStream` 和 `Bidi` 的类型提供 `ctx.input` 和 `inputSchema`，`ServerStream` 和 `Bidi` 的 handler 返回 `AsyncIterable`。 [Standard Schema](https://standardschema.dev/)
-- `middlewares` 是按声明顺序执行的 `WebSocketEndpointMiddleware` 数组，每项必须是函数。`WebSocketMiddlewareContext` 提供 `kind`、`name`、解析后的 `data` 和调用上下文。中间件应在本次执行完成前最多调用一次 `next()`。同步中间件可以调用 `next()` 后把等待交给分发器。用 `await next()` 包住执行过程，并可捕获下游异常。执行完成前未调用 `next()` 会拦截事件，方法收到 `REQUEST_BLOCKED`。输出流全部发送完后，`next()` 才完成。连接鉴权在握手阶段执行，分片、结束和取消由帧分发器处理。
+- `middlewares` 是按声明顺序执行的 `WebSocketEndpointMiddleware` 数组，每项必须是函数。`WebSocketMiddlewareContext` 提供 `kind`、`name`、解析后的 `data` 和调用上下文。中间件应在本次执行完成前最多调用一次 `next()`。分发器等待已启动的下游工作并传播未处理的异常。中间件可用 `await next()` 捕获下游异常。执行完成前未调用 `next()` 会拦截事件，方法收到 `REQUEST_BLOCKED`。输出流全部发送完后，`next()` 才完成。连接鉴权在握手阶段执行，分片、结束和取消由帧分发器处理。
 - handler 和中间件可以抛出 `WebSocketEndpointError('FORBIDDEN')` 来指定公开错误，要求 `code` 是非空字符串、`message` 是字符串。其他异常通过 `INTERNAL_ERROR` 结束对应调用，原始异常交给 `onError`。
-- 方法按调用 ID 独立运行，帧分发可以同时推进。事件保持入站顺序，即使中间件抛出异常，下一个事件也会等待已启动的下游工作结束。调用完成时，服务端在写入终态帧之前释放上行队列，随后到达的上行分片会被丢弃。取消或断线时，调用停止等待异步 Schema 校验和流读写。连接关闭时清空尚未处理的事件。应用可以把方法或连接的取消信号传给下游。 [可运行的调用与事件示例](../../skills/ainess/references/websocket.md#按文件装配命名端点)
+- 方法按调用 ID 独立运行，帧分发可以同时推进。事件保持入站顺序，即使中间件抛出异常，下一个事件也会等待已启动的下游工作结束。调用完成时，服务端在写入终态帧之前释放上行队列，随后到达的上行分片会被丢弃。取消或断线时，调用停止等待异步 Schema 校验和流读写。如果异步处理器随后交出响应流，服务端尝试调用其迭代器的 `return()`，期间不拉取分片。连接关闭时清空尚未处理的事件。应用可以把方法或连接的取消信号传给下游。 [可运行的调用与事件示例](../../skills/ainess/references/websocket.md#按文件装配命名端点)
 
 ## 按目录装配
 

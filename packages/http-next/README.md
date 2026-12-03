@@ -77,7 +77,7 @@ export default defineApp({
 
 ## 开发与生产
 
-- 适配器等待 `next.prepare()`，随后 HTTP 插件绑定端口。Next.js 管理 App Router、RSC、Server Actions、静态资源与 HMR。Next 在首次处理自己的 HTTP 请求时注册原生 Upgrade 回调，适配器通过 `PreparedHttp.onUpgrade` 转交共享监听器上未被业务协议处理器认领的连接。通过 `websocketHttp` 装配业务 WebSocket 也使用此端口。 [WebSocket 挂载](../websocket/README.md#挂载到-http)
+- 适配器等待 `next.prepare()`，随后 HTTP 插件绑定端口。若初始化期间取消，HTTP 先结束等待，Next 初始化返回时回收该实例。Next.js 管理 App Router、RSC、Server Actions、静态资源与 HMR。Next 在首次处理自己的 HTTP 请求时注册原生 Upgrade 回调，适配器通过 `PreparedHttp.onUpgrade` 转交共享监听器上未被业务协议处理器认领的连接。通过 `websocketHttp` 装配业务 WebSocket 也使用此端口。 [WebSocket 挂载](../websocket/README.md#挂载到-http)
 - 准备失败时尝试关闭 Next runtime。停止应用时由 HTTP 先排空并关闭连接，再关闭 Next runtime。
 - 开发编译器拥有进程级资源，应用以新进程完成开发态重启。使用 `ainess start` 时，进程收到退出信号后清理监听器与根 Fiber，再退出。程序入口先等待 `listener.dispose()` 和 `app.fiber.dispose()`，结束旧进程后由进程管理器启动新进程。
 - 生产前先构建实际项目。快速开始中的 `web` 目录可在应用根运行 `pnpm exec next build web`，然后用 `NODE_ENV=production pnpm exec ainess start` 启动。

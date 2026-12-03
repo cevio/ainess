@@ -6,4 +6,5 @@
 - 运行时复用 `@ainess/rpc` 与 `@ainess/registry-shared`。服务声明、RPC 名称和数据校验来自共享包。Cordis 由宿主提供，插件从 `@deepseek-ai/cordis` 引用 `Context` 类型。
 - 注册按服务和地址匹配。接入的控制连接将 TCP KeepAlive 的初始空闲阈值配置为 5 秒，实际探测受平台限制。每条 RPC 连接拥有自己的登记，重复注册保持幂等，部分注销和断线仅移除该连接的登记。服务目录按连接索引登记以便断线清理，同时按服务索引去重后的候选地址。
 - `list` 捕获请求开始时的地址快照，按 RPC 帧分批交付。`pick` 沿每个服务的候选地址链表等权轮询，按本次 `exclude` 跳过地址，从选中的下一个候选继续。所有候选均被排除时返回 `null` 并保留游标。成员变化时从下一有效地址继续，单个地址的摘除不扫描其他候选。
+- Cordis 启动监听使用 `@ainess/runtime/cordis`。
 - 根目录执行 `pnpm --filter @ainess/registry-server... run build`，再运行 `node --test packages/registry-server/test/registry-server.test.js`。真实 TCP 用例覆盖多连接归属、断线清理、轮询、多帧快照、Cordis 卸载和启动取消后的端口重新绑定。使用 `pnpm test` 验证整个工作区。

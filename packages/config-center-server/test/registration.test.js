@@ -7,6 +7,20 @@ import test from 'node:test'
 import { ConfigCenterServer } from '@ainess/config-center-server'
 import { RpcMode, RpcPeer, RpcServer } from '@ainess/rpc'
 
+test('validates local intervals before attempting a cancelled or offline Registry connection', async () => {
+  const socket = await RpcServer.listen({ host: '127.0.0.1', port: 0 })
+  const registry = socket.address
+  await socket.close()
+
+  for (const option of ['heartbeatMs', 'debounceMs', 'rescanIntervalMs']) {
+    for (const signal of [undefined, AbortSignal.abort()]) {
+      await assert.rejects(ConfigCenterServer.listen({ registry, [option]: 0, signal }), {
+        name: 'RangeError', message: `${option} must be an integer from 1 to 2147483647`,
+      })
+    }
+  }
+})
+
 test('cancels pending Registry registration and closes the bound port', { timeout: 5000 }, async (t) => {
   const local = { host: '127.0.0.1', port: 0 }
   const events = new EventEmitter()

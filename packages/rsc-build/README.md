@@ -33,6 +33,8 @@ const manifest = await buildRscModule({
 
 新构建的 `manifest.styles` 按顺序列出页面应加载的浏览器入口样式，未生成样式时为 `[]`。宿主按清单顺序创建样式表链接。CSS 中 `url()` 指向的文件仅作为公开资源提供，即使扩展名为 `.css` 也是如此。
 
+SSR 继续编译 CSS Modules 以保留相同的局部名称，默认发布 SSR JavaScript 可达的文件，浏览器仍发布样式和 CSS 引用的公开资源。若现有 Node 代码用动态路径读取旧构建的私有 `ssr/` 样式副本或 CSS 资源，设置 `retainSsrCssAssets: true` 沿用旧布局。
+
 ## Server Functions
 
 在单独的源文件顶部声明 `'use server'`，导出普通异步函数。服务端组件导入函数，经组件属性把引用传给客户端组件。水合后客户端可以调用该引用，或把它接到 React 表单和 `useActionState`。构建器为每个函数导出生成 ID，写入 `manifest.functions`，同名函数在不同构建中的调用各自分发。可执行实现随服务端产物部署。
@@ -49,6 +51,14 @@ ainess-rsc verify ./artifacts/first
 ```
 
 CLI 以调用目录解析配置文件或校验目录。配置中的 `root` 以配置文件目录为基准，省略时使用配置文件目录。命令成功时在标准输出打印清单 JSON，错误使用标准错误和非零退出码。构建及校验会响应 `SIGINT` 和 `SIGTERM`，构建会清理本次拥有的暂存目录。
+
+构建暂存目录复用 RSC 验件器的普通文件遍历和 SHA-256 摘要。发布时写入完整清单，并将暂存目录原子发布到新路径。
+
+## 为构建器发布目录
+
+`@ainess/rsc-build/publish` 提供 `publishDirectory(output, prepare, options)`，供拥有自己文件布局和清单的构建器复用。传入绝对目标路径及 `async prepare(staging)`，在本次独有的暂存目录内完成全部文件写入，留下非空的可发布目录。发布成功后返回 `prepare` 的结果。
+
+`options.stagingPrefix` 指定本次暂存目录的名称前缀。目标父目录由调用方准备，也可传入 `prepareParent(parent)` 创建。可选 `signal` 在建目录和原子切换前检查取消。失败时只删除本次暂存目录。已有目标的错误由 `outputExists(output)` 创建，清理也失败时由 `cleanupFailed(failure, cleanupError)` 创建包含两次失败的错误。独立 RSC 构建和网站构建通过该入口发布各自的清单。
 
 ## 验证
 

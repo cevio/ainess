@@ -3,6 +3,10 @@ packages:
 
 catalog:
   '@deepseek-ai/cordis': 4.1.0
+  react: 19.3.1
+  react-dom: 19.3.1
+  react-is: 19.3.1
+  react-server-dom-webpack: 19.3.1
 
 allowBuilds:
   esbuild@0.28.2: false

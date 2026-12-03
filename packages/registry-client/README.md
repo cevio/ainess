@@ -32,8 +32,8 @@ try {
 | 接口 | 契约 |
 | --- | --- |
 | `RegistryClient.connect(address, options?)` | 建连并等待 RPC 握手，返回 `Promise<RegistryClient>`。首次失败直接拒绝。可用 `options.signal` 取消首次建连。 |
-| `client.discovery.register(request)` | 将一批可装入单个 RPC 请求帧的服务提交给 Registry，确认后返回 `Promise<RegisterResponse>`。其中 `registered` 是本次确认的服务 ID。客户端按地址合并并保存已确认的登记。 |
-| `client.discovery.unregister(request)` | 从本地恢复清单撤销指定服务。在线时按帧大小分批撤销，等待服务端确认，再完成 `Promise<void>`。离线时完成本地撤销。 |
+| `client.discovery.register(request, options?)` | 将一批可装入单个 RPC 请求帧的服务提交给 Registry，确认后返回 `Promise<RegisterResponse>`。其中 `registered` 是本次确认的服务 ID。客户端按地址合并并保存已确认的登记。 |
+| `client.discovery.unregister(request, options?)` | 从本地恢复清单撤销指定服务。在线时按帧大小分批撤销，等待服务端确认，再完成 `Promise<void>`。离线时完成本地撤销。 |
 | `client.discovery.list(query)` | 收齐一次有限响应流，返回 `Promise<RpcAddress[]>`。Registry 无匹配项时返回空数组，流失败时拒绝。 |
 | `client.discovery.pick(query, options?)` | 返回 `Promise<RpcAddress \| null>`。Registry 按服务等权轮询，跳过本次 `exclude` 中的地址，无可选实例时返回 `null`。可通过 `options.signal` 取消该次 RPC，此时以 `CANCELLED` 拒绝，控制连接可继续使用。 |
 | `client.state` | 只读的 `RegistryClientState`，值为 `ready`、`reconnecting` 或 `closed`。 |
@@ -42,6 +42,8 @@ try {
 | `registry(ctx, options)` | Cordis 插件，选项为 `RegistryOptions` 的 `{ address, timeoutMs? }`。握手完成后提供 `ctx.registryClient`。 |
 
 `RegistryClientOptions.timeoutMs` 设置单次 Registry RPC 的时限，包括重连后的每批登记，默认 `5000` 毫秒。接受 `1` 至 `2147483647` 的整数。首次建连时限由 RPC 握手约定决定。普通请求包含非法字段时抛出 `TypeError`，RPC 调用失败以 `RpcError` 报告。
+
+`RegistryWriteOptions.queueSignal` 用于取消尚未开始的登记或注销。进入队列前已取消时立即拒绝，排队期间取消时在轮到该操作时以 `CANCELLED` 拒绝，`cause` 保留信号原因。取消的操作不会修改本地恢复清单或发起 RPC。队列开始处理某项写入后，该项使用正常的完成及错误处理规则，包括注销的全部分批请求。
 
 `exclude` 接受 `readonly RpcAddress[]`。按原始主机名和端口精确匹配，排除只作用于这次选址。省略或传入空数组时，从服务的全部已登记实例中轮询。服务 ID 和排除地址编码成 UTF-8 JSON 后共享 65,512 字节的请求载荷上限。超出限额时返回 `INVALID_ARGUMENT`。
 

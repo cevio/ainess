@@ -27,43 +27,34 @@ export function needsHttp(selected: Selection): boolean {
   return selected.has('http') || selected.has('rsc') || selected.has('next')
 }
 
-const startApp = 'ainess start --config-file ./dist/ainess.config.js'
-const checkRsc = 'tsc -p tsconfig.rsc.json'
-const buildRsc = 'node scripts/build-rsc.mjs'
+const startApp = 'ainess-start --config-file ./dist/ainess.config.js'
+const buildApp = 'node scripts/build.mjs'
 
 async function renderPackage(name: string, selected: Selection, registry?: string): Promise<string> {
   const rsc = selected.has('rsc')
   const next = selected.has('next')
   const web = rsc || next
-  const dependencies = ['@ainess/cli', '@ainess/framework', '@ainess/model', '@deepseek-ai/cordis']
+  const dependencies = ['@ainess/app-start', '@ainess/framework', '@ainess/model', '@deepseek-ai/cordis']
   if (needsHttp(selected)) dependencies.push('@ainess/http')
   if (web) dependencies.push('cross-env', 'react', 'react-dom')
   for (const template of selected) dependencies.push(...templateDependencies[template])
 
   const devDependencies = ['@types/node', 'typescript']
   if (web) devDependencies.push('@types/react', '@types/react-dom')
+  if (rsc) devDependencies.push('@ainess/rsc-site-build')
   const resolved = await resolveVersions([...dependencies, ...devDependencies], registry)
   const packageVersions = (names: readonly string[]) =>
     Object.fromEntries([...new Set(names)].sort().map(dependency => [dependency, resolved.get(dependency)]))
 
-  const build = ['pnpm run build:server']
-  const scripts: Record<string, string> = { build: '', 'build:server': 'node scripts/build-server.mjs' }
-  if (next) {
-    scripts['build:next'] = 'cross-env NODE_ENV=production next build'
-    build.push('pnpm run build:next')
+  const buildOptions = (next ? ' --next' : '') + (rsc ? ' --rsc' : '')
+  const scripts: Record<string, string> = {
+    build: buildApp + buildOptions,
+    'build:server': web ? 'node scripts/build-server.mjs' : buildApp,
   }
-  if (rsc) {
-    scripts['build:rsc'] = `${checkRsc} && cross-env NODE_ENV=production ${buildRsc}`
-    build.push('pnpm run build:rsc')
-  }
-  scripts.build = build.join(' && ')
+  if (next) scripts['build:next'] = 'node scripts/build-next.mjs'
+  if (rsc) scripts['build:rsc'] = 'node scripts/build-rsc.mjs'
   scripts.start = web ? `cross-env NODE_ENV=production ${startApp}` : startApp
-  if (web) {
-    const dev = ['pnpm run build:server']
-    if (rsc) dev.push(checkRsc, `cross-env NODE_ENV=development ${buildRsc}`)
-    dev.push(`cross-env NODE_ENV=development ${startApp}`)
-    scripts.dev = dev.join(' && ')
-  }
+  if (web) scripts.dev = buildApp + ' --dev' + buildOptions + ' --'
   if (selected.has('micro')) scripts['check:rpc'] = 'node scripts/rpc-echo.mjs'
   return json({
     name,
@@ -93,7 +84,7 @@ function renderTsconfig(selected: Selection): string {
       noEmitOnError: true,
       skipLibCheck: true,
       rootDir: 'src',
-      outDir: 'dist/server/local',
+      outDir: 'dist/local',
     },
     include,
   })
@@ -107,11 +98,11 @@ function renderReadme(name: string, selected: Selection): string {
   const lines = [
     `# ${name}`, '',
     '```sh', 'pnpm install', 'pnpm build', 'pnpm start', '```', '',
-    '默认从 `src/models/` 编译 `*.model.ts` 并装配到 `ctx.models`。服务端每次构建独立发布，`dist/ainess.config.js` 指向最近一次完成的服务端构建。', '',
+    '默认从 `src/models/` 编译 `*.model.ts` 并装配到 `ctx.models`。`pnpm build` 完成全部选中组件后更新 `dist/ainess.config.js`，供下次启动使用。', '',
     '用 `pnpm run -- start --env-file .env` 传入环境文件。', '',
   ]
   if (selected.has('rsc') || selected.has('next')) {
-    lines.push('用 `pnpm dev` 启动网页开发模式。修改 Ainess 源码后重新运行该命令。', '')
+    lines.push('用 `pnpm dev` 启动独立开发构建。修改 Ainess 源码后重新运行该命令。单项构建命令生成诊断产物，发布应用请运行 `pnpm build`。', '')
   }
   if (selected.has('http')) lines.push('- HTTP API 可请求 `http://127.0.0.1:3000/api/health`。')
   if (selected.has('rsc')) lines.push('- Ainess RSC 页面位于 `http://127.0.0.1:3000/rsc`，组件位于 `src/view/`。')

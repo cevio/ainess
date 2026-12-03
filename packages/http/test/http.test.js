@@ -64,6 +64,65 @@ test('Cordis consumers register Koa middleware and routes with params and static
   await missing.text()
 })
 
+test('literal HTTP routes match encoded paths and release their aliases with the owner', async t => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http).await()
+  await app.plugin(httpListener, { host, port: 0 }).await()
+  /** @type {import('@ainess/http').HttpService} */
+  const service = app.http
+  const route = service.routeLiteral('GET', '/manual/guide:read+copy.txt', request => {
+    request.set('X-Request-Path', request.path)
+    request.body = 'guide'
+  })
+  const path = '/manual/' + encodeURIComponent('guide:read+copy.txt')
+  const url = origin(service) + path
+  const get = await fetch(url)
+  assert.equal(await get.text(), 'guide')
+  assert.equal(get.headers.get('x-request-path'), path)
+  assert.equal((await fetch(url, { method: 'HEAD' })).status, 200)
+  await route()
+  const missing = await fetch(url)
+  assert.equal(missing.status, 404)
+  await missing.text()
+})
+
+test('encoded literal routes use the router path normalization rules', async t => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http, {
+    router: { caseSensitive: false, ignoreTrailingSlash: true, ignoreDuplicateSlashes: true },
+  }).await()
+  const remove = app.http.routeLiteral('GET', '/Files/Week:1.txt', request => {
+    request.set('X-Route', 'literal')
+    request.set('X-Request-Path', request.path)
+    request.body = 'guide'
+  })
+  app.http.route('GET', '/Files/*', request => {
+    request.set('X-Route', 'wildcard')
+    request.body = 'fallback'
+  })
+  await app.plugin(httpListener, { host, port: 0 }).await()
+  const url = origin(app.http)
+  const paths = [
+    '/files/week:1.txt', '/files/week%3A1.txt',
+    '/Files/Week:1.txt/', '/Files/Week%3A1.txt/',
+    '/Files//Week:1.txt', '/Files//Week%3A1.txt',
+  ]
+  for (const method of ['GET', 'HEAD']) {
+    for (const path of paths) {
+      const response = await fetch(url + path, { method })
+      assert.equal(response.headers.get('x-route'), 'literal', `${method} ${path}`)
+      assert.equal(response.headers.get('x-request-path'), path)
+      await response.text()
+    }
+  }
+  await remove()
+  const fallback = await fetch(url + paths[1])
+  assert.equal(fallback.headers.get('x-route'), 'wildcard')
+  await fallback.text()
+})
+
 test('conflicting routes roll back registrations from the failed consumer', async (t) => {
   const app = new Context()
   t.after(() => app.fiber.dispose())
@@ -149,6 +208,79 @@ test('disposing a listener during preparation releases the handler without openi
   assert.equal(open.mock.callCount(), 0)
   assert.equal(cleaned.mock.callCount(), 1)
   assert.equal(app.http.address(), null)
+})
+
+test('cancels preparation immediately and disposes a handler that arrives after cancellation', {
+  timeout: 5_000,
+}, async (t) => {
+  const app = new Context()
+  const events = new EventEmitter()
+  const started = once(events, 'started', { signal: t.signal })
+  const released = once(events, 'release')
+  const opened = t.mock.fn()
+  const listenerReady = await app.plugin(http).await()
+  const listener = app.plugin(httpListener, {
+    host,
+    port: 0,
+    async prepare(server, handleHttp, signal) {
+      server.on('listening', opened)
+      events.emit('started', signal)
+      await released
+      return { handle: handleHttp, dispose: () => { events.emit('cleaned') } }
+    },
+  })
+  const cleaned = once(events, 'cleaned', { signal: t.signal })
+  try {
+    const [signal] = await started
+    const disposed = listener.dispose()
+    await Promise.race([
+      disposed,
+      once(AbortSignal.timeout(1_000), 'abort').then(() => assert.fail('Listener still waiting for preparation')),
+    ])
+    assert.equal(signal?.aborted, true)
+    assert.equal(listenerReady.ctx.http.address(), null)
+    const replacement = app.plugin(httpListener, { host, port: 0 })
+    await replacement.await()
+    assert.ok(app.http.address())
+    events.emit('release')
+    await cleaned
+    assert.equal(opened.mock.callCount(), 0)
+    assert.ok(app.http.address())
+  } finally {
+    events.emit('release')
+    await app.fiber.dispose()
+    await cleaned
+  }
+})
+
+test('reports a preparation error after cancellation and ignores the expected abort reason', async t => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http).await()
+  const report = t.mock.method(app.logger, 'error', () => {})
+  const cleanupFailure = new Error('adapter cleanup failed')
+  for (const fail of [false, true]) {
+    const events = new EventEmitter()
+    const started = once(events, 'started', { signal: AbortSignal.timeout(1_000) })
+    const released = once(events, 'release')
+    t.after(() => { events.emit('release') })
+    const listener = app.plugin(httpListener, {
+      host,
+      port: 0,
+      async prepare(_server, _handleHttp, signal) {
+        events.emit('started')
+        await released
+        if (fail) throw cleanupFailure
+        assert.ok(signal?.aborted)
+        throw signal.reason
+      },
+    })
+    await started
+    await listener.dispose()
+    events.emit('release')
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.deepEqual(report.mock.calls.map(call => call.arguments), [[cleanupFailure]])
 })
 
 test('retiring the HTTP provider during preparation prevents the old listener from binding', {
@@ -277,6 +409,39 @@ test('hands only unanswered route misses to the listener fallback after Koa unwi
   assert.equal(plain.headers.get('x-handler'), null)
   await plain.text()
 })
+
+for (const mode of ['handle', 'onRouteMiss']) {
+  test(`invokes PreparedHttp.${mode} with the adapter as its receiver`, async t => {
+    const app = new Context()
+    t.after(() => app.fiber.dispose())
+    await app.plugin(http).await()
+    await app.plugin(httpListener, {
+      host,
+      port: 0,
+      prepare(_server, handleHttp) {
+        const adapter = {
+          message: 'prepared response',
+          /** @type {import('@ainess/http').HttpHandler} */
+          respond(_request, response) {
+            response.end(this.message)
+          },
+          /** @type {import('@ainess/http').HttpHandler} */
+          handle(request, response) {
+            if (mode === 'handle') return this.respond(request, response)
+            return handleHttp(request, response)
+          },
+          /** @type {import('@ainess/http').HttpHandler} */
+          onRouteMiss(request, response) {
+            return this.respond(request, response)
+          },
+        }
+        return adapter
+      },
+    }).await()
+    const response = await fetch(origin(app.http))
+    assert.deepEqual([response.status, await response.text()], [200, 'prepared response'])
+  })
+}
 
 test('a response that stays open is disconnected at the shutdown deadline', { timeout: 5_000 }, async (t) => {
   const app = new Context()

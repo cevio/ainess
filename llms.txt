@@ -11,13 +11,15 @@
 ## 包文档
 
 - [@ainess/framework 配置对象与配置工厂、Cordis 插件与入口装配、启动回滚和清理](packages/framework/README.md)
+- [@ainess/app-start 轻量应用启动命令、环境文件与进程退出](packages/app-start/README.md)
 - [@ainess/cli ainess 命令、环境文件和 ESM 应用启动、注册中心、配置中心及进程信号](packages/cli/README.md)
 - [@ainess/create 组合 HTTP、RSC、Next.js、Micro 与 WebSocket，生成带 Model 的项目](packages/create/README.md)
 - [@ainess/http Koa 中间件、HTTP 路由、插件内 Controller 目录装配和请求取消](packages/http/README.md)
 - [@ainess/http-next 同一监听器上的 Ainess API、Next.js 和开发态重启](packages/http-next/README.md)
 - [@ainess/rsc 独立 React Server Components 构建加载与 Server Functions，通过 Worker 和 Micro 输出 Flight](packages/rsc/README.md)
 - [@ainess/rsc-build 命名 React 入口和 Server Functions 的独立构建](packages/rsc-build/README.md)
-- [@ainess/rsc-client 用 Controller TSX 生成页面入口并用 rscClient() 装配流式 SSR 网站](packages/rsc-client/README.md)
+- [@ainess/rsc-site-build 编译 Controller TSX、布局和客户端资产并发布 RSC 站点目录](packages/rsc-site-build/README.md)
+- [@ainess/rsc-client 装配已发布的 Controller 站点并运行流式 SSR 与水合](packages/rsc-client/README.md)
 - [@ainess/rsc-host 在 HTTP 上挂载独立构建、首访流式 SSR、整页和局部 Flight 更新、Server Functions](packages/rsc-host/README.md)
 - [@ainess/rsc-next App Router 页面内嵌独立构建及全页 HTML 脚本后置](packages/rsc-next/README.md)
 - [@ainess/websocket 用 routes 选项装配 WebSocket 目录，支持独立或共享入口、方法与事件、流和中间件](packages/websocket/README.md)
@@ -27,6 +29,7 @@
 - [@ainess/typeorm 用 Cordis 管理 TypeORM DataSource、仓储和事务](packages/typeorm/README.md)
 - [@ainess/ioredis 用 Cordis 管理 Redis 单节点、Sentinel 或 Cluster，并提供租约锁、限流、幂等与类型化读穿缓存](packages/ioredis/README.md)
 - [@ainess/loader 复用模块扫描、默认导出解码及文件路由解析](packages/loader/README.md)
+- [@ainess/runtime 退避计算、计时边界、可取消等待和 Cordis Fiber 就绪](packages/runtime/README.md)
 - [@ainess/rpc 在同一 TCP 连接两端发起和处理二进制 RPC，支持流式传输、运行时注册和调用结果观察](packages/rpc/README.md)
 - [@ainess/micro 在插件配置中装配 RPC 目录、Registry 和服务 ID，监听后登记并按服务名调用](packages/micro/README.md)
 - [@ainess/registry-server 提供服务登记、地址查询、支持排除地址的等权轮询选址和按连接清理](packages/registry-server/README.md)
@@ -34,6 +37,7 @@
 - [@ainess/registry-shared 维护 Registry RPC 协议和控制连接参数](packages/registry-shared/README.md)
 - [@ainess/config-center-server 独立配置目录、Registry 登记、YAML 热更新和只读 Watch 推送](packages/config-center-server/README.md)
 - [@ainess/config-center-client 通过 Registry 发现配置服务，订阅多文件并向 Cordis 注入配置](packages/config-center-client/README.md)
+- [@ainess/config-center-shared 配置 Watch 请求准备、快照、增量、心跳和路径协议](packages/config-center-shared/README.md)
 
 ## 组合示例
 

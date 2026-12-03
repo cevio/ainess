@@ -2,10 +2,12 @@
 
 公开入口、可运行装配和验证方式见[使用手册](README.md)。
 
-- 网站构建器从 Controller 的直接 JSX 调用发现页面。扫描期间不执行 Controller 工厂。文件扫描和路径来自 `@ainess/loader`，生成的页面适配器通过 `@ainess/rsc-build` 构建。
+- `rscClient()` 打开并验证站点 RSC 产物一次，通过同进程句柄装配默认 Worker 与 HTTP 宿主，通过 HTTP 字面路由挂载资源。
+- 网站编译归 [`@ainess/rsc-site-build`](../rsc-site-build/README.md)。本包的 `./manifest` 持有构建器和运行端共享的网站清单契约。旧 `./build` 的 `buildWeb()` 仅返回带迁移指引的拒绝。本包安装依赖只包含网站运行所需的 HTTP、RSC、RSC Host、Runtime、Cordis 及 React 相关包。
+- 发布包明确列出当前运行文件和声明，避免重新构建后将旧编译器残留发布。变更运行文件时同步更新发布文件列表。
 - 编译后的 Controller 调用绑定模块、构建和入口。HTTP 路由、校验、Controller 工厂和依赖注入由 `@ainess/http` 拥有。网站插件负责按正确顺序装配 Controller 和资产。应用负责业务数据、权限、页面和共享布局。
 - `renderPage()` 在当前 HTTP 请求的装配作用域找到对应发布，委托 `@ainess/rsc-host` 写入首屏 HTML 或 Flight。公开资源来自网站清单和 RSC 清单。SSR 与浏览器共用布局源文件和对应 React 版本。
 - 公开资源的转义路径按清单精确匹配，传给 HTTP 路由处理 GET 和 HEAD。启动时用与 React 对齐的 `react-is` 校验布局的组件类型。
 - `rscClient()` 返回名为 `rsc-client` 的插件，通过 Cordis Fiber 管理注册的路由、静态资源和默认 Worker。传入的渲染器和函数调用器由调用者管理。不要把业务页面、固定路由或注入服务写入网站机制。
-- 准备发布时观察 Fiber 卸载和依赖撤除。应用回滚或启动信号取消时结束布局和 Controller 导入等待，由 Fiber 回收资源。依赖恢复后，未卸载的插件可以重新装配。
-- 包内 `node:test` 覆盖静态识别、构建失败、产物和插件边界。生产 Chromium 用真实首页和商品详情 Controller 验证 SSR、水合和公开资源。
+- 准备发布时复用 `@ainess/runtime` 观察当前及上级 Fiber 的启动中断，也观察依赖撤除。上级配置替换、应用回滚或启动信号取消时结束旧装配的布局和 Controller 导入等待，由 Fiber 回收资源。依赖恢复后，未卸载的插件可以重新装配。
+- 包内 `node:test` 覆盖产物装配、迁移提示和插件边界。生产 Chromium 用真实首页和商品详情 Controller 验证 SSR、水合和公开资源。

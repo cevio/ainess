@@ -10,6 +10,8 @@
 
 `options.signal` 可取消首次拨号和握手，`timeoutMs` 默认 `5000` 毫秒，用于控制连接上的发现和登记 RPC。观察 `client.state` 可区分 `ready`、`reconnecting` 和 `closed`。离线注销更新本地恢复清单，重新就绪后仅恢复剩余登记。直接建连的应用等待 `client.close()`，插件装配随 Fiber 清理。
 
+`register(request, { queueSignal })` 和 `unregister(request, { queueSignal })` 可取消尚未开始的写入，以 `CANCELLED` 拒绝。队列已接手的写入继续完成，包括注销的剩余批次。
+
 ## 通过 Registry 发现服务
 
 宿主提供 `@ainess/registry-server`、`@ainess/registry-client`、`@ainess/rpc`、`@ainess/framework` 和 `@deepseek-ai/cordis`。将下例保存为 `registry.mjs`，用 `node registry.mjs` 验证业务 RPC 直连。

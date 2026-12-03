@@ -2,7 +2,7 @@
 
 `watchConfig(key, { subscriptions, parse, address? })` 创建 Cordis 插件。省略地址时使用宿主的 `registryClient` 发现 `config-center`。一次 Watch 可以订阅多个 `{ namespace, paths }`。`parse(snapshot)` 用 `readConfigValue(snapshot, namespace, path)` 提取并同步校验值，之后通过 `key` 提供类型化视图。 [Client 手册](https://github.com/cevio/ainess/blob/main/packages/config-center-client/README.md)
 
-消费插件用 `inject` 等待配置。`initial` 是这次启动的基准，`latest()` 读最新通过校验的候选，`onChange()` 注册后续更新。业务插件负责是否热更新或重启自己的资源。应用停机释放订阅、连接和重连等待。`/protocol` 向独立 Server 提供相同的 RPC 契约和编解码。
+消费插件用 `inject` 等待配置。`initial` 是这次启动的基准，`latest()` 读最新通过校验的候选，`onChange()` 注册后续更新。业务插件负责是否热更新或重启自己的资源。同一应用中同源、同订阅及同空闲期限的视图共用 Watch；共享流使用准备请求时已校验的订阅建立本地投影。最后一个视图退出时释放连接和重连等待。`/protocol` 向独立 Server 提供相同的 RPC 契约和编解码。
 
 ## 运行 Micro 和配置中心
 

@@ -4,6 +4,7 @@ import {
   decodeRegistryMessage, encodeRegistryListBatches, encodeRegistryMessage, parsePickQuery, parseRegistration,
   parseServiceQuery, registryKeepAliveInitialDelayMs, registryMethods,
 } from '@ainess/registry-shared'
+import { watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { RpcAddress } from '@ainess/registry-shared'
 import type { Context } from '@deepseek-ai/cordis'
 import { RegistryDirectory } from './directory.js'
@@ -92,9 +93,7 @@ export class RegistryServer {
 export async function registryServer(ctx: Context, address: RpcAddress): Promise<void> {
   await ctx.effect(async () => {
     const startup = new AbortController()
-    const stopWatching = ctx.on('internal/plugin', (fiber) => {
-      if (fiber === ctx.fiber && fiber.uid === null) startup.abort()
-    })
+    const stopWatching = watchStartupInterruption(ctx, () => startup.abort())
     let server: RegistryServer | undefined
     const close = async () => { await server?.close() }
     try {

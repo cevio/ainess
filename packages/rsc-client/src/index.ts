@@ -1,4 +1,3 @@
-import { addAbortListener } from 'node:events'
 import { createReadStream } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -7,13 +6,15 @@ import type { HttpRouteMiddleware, HttpService } from '@ainess/http'
 import { loadHttpControllers } from '@ainess/http/controllers'
 import { getHttpRequestSignal } from '@ainess/http/request-signal'
 import type { RscFunctionInvoker, RscRenderer, RscRenderRequest } from '@ainess/rsc'
-import { parseRscManifest, RSC_MANIFEST } from '@ainess/rsc/manifest'
-import { startRscWorker } from '@ainess/rsc/worker'
+import { openRscArtifact } from '@ainess/rsc/artifact'
+import { startRscArtifactWorker } from '@ainess/rsc/worker'
 import { mountRscHostRenderer, type RscHostActions, type RscHostRenderer } from '@ainess/rsc-host'
+import { waitForSignal } from '@ainess/runtime/abort'
+import { watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import { createElement, type ComponentType, type ReactElement, type ReactNode } from 'react'
 import { isValidElementType } from 'react-is'
-import { encodeWebAssetPath, parseWebManifest, WEB_MANIFEST, webMode, type WebManifest } from './manifest.js'
+import { parseWebManifest, WEB_MANIFEST, webMode, type WebManifest } from './manifest.js'
 
 export type { WebManifest } from './manifest.js'
 
@@ -82,58 +83,14 @@ async function prepareAssets(root: string, manifest: WebManifest, signal: AbortS
       if (request.method === 'HEAD') request.status = 200
       else request.body = createReadStream(file, { signal: getHttpRequestSignal() })
     }
-    // HTTP registers literal names. It normalizes the request URL and uses doubled colons for literals.
-    return { url, route: url.replaceAll(':', '::'), handle }
+    return { url, handle }
   }))
 }
 
-function attachAssetAliases(http: HttpService, assets: readonly { readonly url: string }[]): void {
-  const aliases = new Map<string, string>()
-  for (const { url } of assets) {
-    const literal = encodeURI(url)
-    if (literal !== encodeWebAssetPath(url)) aliases.set(url, literal)
-  }
-  if (!aliases.size) return
-  http.use(async (request, next) => {
-    if (request.method !== 'GET' && request.method !== 'HEAD') return next()
-    const original = request.path
-    // Leave path boundaries and the router's optional semicolon delimiter intact.
-    if (!original.includes('%') || /;|%(?:2f|3b|5c)/i.test(original)) return next()
-    let logical: string
-    try {
-      logical = decodeURIComponent(original)
-    } catch {
-      return next()
-    }
-    const literal = aliases.get(logical)
-    if (!literal || literal === original) return next()
-    // Preserve static route priority and explicit HEAD handling in the HTTP router.
-    request.path = literal
-    try {
-      await next()
-    } finally {
-      request.path = original
-    }
-  })
-}
-
-async function waitForStartup<T>(start: () => Promise<T>, signal: AbortSignal): Promise<T> {
-  signal.throwIfAborted()
-  let subscription: Disposable | undefined
-  const cancelled = new Promise<never>((_, reject) => {
-    subscription = addAbortListener(signal, () => reject(signal.reason))
-  })
-  try {
-    const result = await Promise.race([start(), cancelled])
-    signal.throwIfAborted()
-    return result
-  } finally {
-    subscription?.[Symbol.dispose]()
-  }
-}
-
 async function loadLayout(file: string, signal: AbortSignal): Promise<ComponentType<{ children?: ReactNode }>> {
-  const { default: Layout }: { default?: unknown } = await waitForStartup(() => import(pathToFileURL(file).href), signal)
+  signal.throwIfAborted()
+  const { default: Layout }: { default?: unknown } = await waitForSignal(import(pathToFileURL(file).href), signal)
+  signal.throwIfAborted()
   if ((typeof Layout !== 'function' && typeof Layout !== 'object') || !isValidElementType(Layout)) {
     throw new TypeError('The web layout must export a default component')
   }
@@ -181,15 +138,10 @@ export function rscClient(options: WebOptions) {
     async apply(ctx: Context) {
       const startup = new AbortController()
       const signal = options.signal ? AbortSignal.any([startup.signal, options.signal]) : startup.signal
-      // Cordis publishes disposal and service availability before waiting for in-flight effects.
-      const stopWatching = ctx.effect(function* () {
-        yield ctx.on('internal/plugin', (fiber) => {
-          if (fiber === ctx.fiber && fiber.uid === null) startup.abort()
-        })
-        yield ctx.on('internal/service', (name) => {
-          if (required.includes(name) && ctx.get(name) === undefined) startup.abort()
-        })
-      }, 'rscClient.prepare()')
+      const stopWatchingStartup = watchStartupInterruption(ctx, () => startup.abort())
+      const stopWatchingService = ctx.on('internal/service', (name) => {
+        if (required.includes(name) && ctx.get(name) === undefined) startup.abort()
+      })
       try {
         await ctx.effect(async function* () {
           signal.throwIfAborted()
@@ -198,8 +150,8 @@ export function rscClient(options: WebOptions) {
           const manifest = parseWebManifest(JSON.parse(manifestData))
           if (manifest.mode !== webMode()) throw new Error(`The web publication requires NODE_ENV mode ${manifest.mode}`)
           const rscDirectory = await publicationFile(root, manifest.rscDirectory)
-          const rscData = await readFile(join(rscDirectory, RSC_MANIFEST), { encoding: 'utf8', signal })
-          const rsc = parseRscManifest(JSON.parse(rscData))
+          const artifact = await openRscArtifact(rscDirectory, { signal })
+          const { manifest: rsc } = artifact
           const entries = new Set(manifest.pages.map(page => page.entryId))
           if (buildKey(rsc) !== buildKey(manifest.build) || [...entries].some(entry => !rsc.entries.includes(entry))) {
             throw new TypeError('Web manifest does not match its RSC publication')
@@ -211,30 +163,30 @@ export function rscClient(options: WebOptions) {
           let renderer = options.renderer
           let functions = options.functions
           if (!renderer) {
-            const worker = await startRscWorker(new URL('./worker.js', import.meta.url), {
-              workerData: rscDirectory, signal,
-            })
+            const worker = await startRscArtifactWorker(artifact, { signal })
             yield () => worker.close()
             renderer = worker
             functions ??= worker.functions
           }
           const host = await mountRscHostRenderer(ctx.http, {
-            builds: [{ directory: rscDirectory, renderer, functions }],
+            builds: [{ directory: artifact.root, artifact, renderer, functions }],
             assetsPath: `${manifest.assetBase}/rsc`, action: options.action, signal,
           })
           yield () => host.close()
-          for (const { route, handle } of assets) yield ctx.http.route('GET', route, handle)
-          attachAssetAliases(ctx.http, assets)
+          for (const { url, handle } of assets) yield ctx.http.routeLiteral('GET', url, handle)
           const controllers = await publicationFile(root, manifest.controllerDirectory)
           attachPages(ctx.http, buildKey(manifest.build), createPageRenderer(host, manifest, entries, Layout, options))
-          await waitForStartup(() => loadHttpControllers(ctx, { directory: controllers }), signal)
+          signal.throwIfAborted()
+          await waitForSignal(loadHttpControllers(ctx, { directory: controllers }), signal)
+          signal.throwIfAborted()
         }, 'rscClient()')
       } catch (error) {
         const cause = error instanceof Error ? error.cause : undefined
         if (!startup.signal.aborted || signal.reason !== startup.signal.reason ||
           (error !== signal.reason && cause !== signal.reason)) throw error
       } finally {
-        await stopWatching()
+        stopWatchingStartup()
+        await stopWatchingService()
       }
     },
   }

@@ -1,6 +1,6 @@
 # @ainess/cli
 
-提供 `ainess` 命令。CLI 用 Commander 解析参数，通过对应包的公开接口启停应用、注册中心和配置中心。将 CLI 安装在运行命令的工作区包或独立项目中。生产环境通过命令启动时，将 CLI 声明为运行时依赖。
+提供 `ainess` 命令。CLI 用 Commander 解析参数，通过对应包的公开接口启停应用、注册中心和配置中心。将 CLI 安装在运行命令的工作区包或独立项目中。生产环境通过 `ainess` 启动时，将 CLI 声明为运行时依赖。只需要应用启动命令时，可以安装 [@ainess/app-start](../app-start/README.md)。`ainess start` 和 `ainess-start` 共用启动与停机逻辑。
 
 ## 快速开始
 

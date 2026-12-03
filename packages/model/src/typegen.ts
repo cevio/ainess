@@ -3,7 +3,7 @@ import { readModelConfig, type ModelDirectoryConfig } from './config.js'
 import { writeModelDeclaration } from './declaration.js'
 import { scanModelFiles } from './files.js'
 import { readGeneratedFile } from './generated-file.js'
-import { runtimeModelPaths, scanRuntimeModels, writeModelManifest } from './manifest.js'
+import { resolveRuntimeDirectory, runtimeModelPaths, scanRuntimeModels, writeModelManifest } from './manifest.js'
 import { watchModelDirectory } from './watch.js'
 
 async function prepareConfiguredModels(config: ModelDirectoryConfig) {
@@ -20,11 +20,12 @@ export async function prepareModelBuild(location: string | URL): Promise<() => P
   const config = await readModelConfig(location)
   const { paths, declaration } = await prepareConfiguredModels(config)
   return async () => {
-    await scanRuntimeModels(config.loader, paths)
+    const runtime = await resolveRuntimeDirectory(config.loader)
+    await scanRuntimeModels(runtime, paths)
     if (await readGeneratedFile(config.typegen.output) !== declaration) {
       throw new Error(`Model declaration ${config.typegen.output} changed after preparing the build`)
     }
-    await writeModelManifest(config.loader.directory, paths)
+    await writeModelManifest(runtime.directory, paths)
   }
 }
 

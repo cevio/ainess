@@ -1,6 +1,6 @@
 {
   "name": "@ainess/registry-server",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publishConfig": {
     "access": "public"
   },
@@ -19,7 +19,8 @@
   },
   "dependencies": {
     "@ainess/rpc": "workspace:*",
-    "@ainess/registry-shared": "workspace:*"
+    "@ainess/registry-shared": "workspace:*",
+    "@ainess/runtime": "workspace:*"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "catalog:"

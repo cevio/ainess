@@ -1,3 +1,5 @@
+import { writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
@@ -47,4 +49,11 @@ export function createDecoder(loadModule, __rscMode) {
 
 export async function buildFlightCodecs(outDir: string): Promise<void> {
   await Promise.all([buildCodec(outDir, 'node', nodePrelude), buildCodec(outDir, 'browser', browserPrelude)])
+  const require = createRequire(import.meta.url)
+  const versions = {
+    react: require('react/package.json').version,
+    reactDom: require('react-dom/package.json').version,
+    flight: require('react-server-dom-webpack/package.json').version,
+  }
+  await writeFile(join(outDir, 'generated-runtime.js'), `export const flightVersions = ${JSON.stringify(versions)}\n`)
 }

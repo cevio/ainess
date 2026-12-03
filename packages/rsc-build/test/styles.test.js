@@ -5,6 +5,7 @@ import { dirname, join, posix } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { buildRscModule } from '@ainess/rsc-build'
+import { verifyRscArtifact } from '@ainess/rsc/artifact'
 
 /** @param {import('node:test').TestContext} t @param {Record<string, string>} files */
 async function fixture(t, files) {
@@ -23,16 +24,59 @@ async function fixture(t, files) {
   return root
 }
 
-/** @param {string} root @param {string} moduleId @param {string} buildId */
-async function publish(root, moduleId, buildId) {
+/** @param {string} root @param {string} moduleId @param {string} buildId @param {boolean} [retainSsrCssAssets] */
+async function publish(root, moduleId, buildId, retainSsrCssAssets) {
   const outputDir = join(root, moduleId, buildId)
   const manifest = await buildRscModule({
-    root, moduleId, buildId, outputDir, entries: { main: { source: 'page.jsx' } },
+    root, moduleId, buildId, outputDir, entries: { main: { source: 'page.jsx' } }, retainSsrCssAssets,
   })
   assert.equal(manifest.styles?.length, 1, 'one browser entry stylesheet')
   const [cssPath] = manifest.styles ?? []
   return { outputDir, manifest, cssPath, css: await readFile(join(outputDir, cssPath), 'utf8') }
 }
+
+test('SSR publishes JavaScript and matching CSS module names without duplicating browser CSS files', async t => {
+  const root = await fixture(t, {
+    'package.json': JSON.stringify({ imports: { '#asset': { node: './read-ssr.mjs', default: './read-browser.mjs' } } }),
+    'client.jsx': `'use client'; import styles from './tile.module.css'; import { readSvg } from '#asset';
+      export const tile = styles.tile;
+      export { readSvg };
+      export const loadLabel = () => import('./label.mjs');
+      export function Card() { return <button className={tile} /> }`,
+    'tile.module.css': '.tile { background: url(./tile.svg) }',
+    'tile.svg': '<svg/>',
+    'label.mjs': 'export const label = "dynamic JS"',
+    'read-browser.mjs': 'export function readSvg() { return null }',
+    'read-ssr.mjs': `import { readdirSync, readFileSync } from 'node:fs';
+      export function readSvg() {
+        const directory = new URL('./assets/', import.meta.url);
+        const [name] = readdirSync(directory);
+        return readFileSync(new URL(name, directory), 'utf8');
+      }`,
+  })
+  const { outputDir, manifest, css } = await publish(root, 'styled', 'current')
+  const styleFiles = manifest.files.filter(file => /\.(css|svg)$/.test(file.path))
+  assert.equal(styleFiles.length, 2)
+  assert.ok(styleFiles.every(file => file.public && file.path.startsWith('browser/')))
+  assert.deepEqual(await verifyRscArtifact(outputDir), manifest)
+
+  /** @param {string} root @param {string | undefined} target */
+  async function client(root, target) {
+    assert.ok(target)
+    const { clientModules } = await import(pathToFileURL(join(root, target)).href)
+    const [load] = Object.values(clientModules)
+    return load()
+  }
+  const ssr = await client(outputDir, manifest.targets.ssr)
+  const browser = await client(outputDir, manifest.targets.browser)
+  assert.equal(ssr.tile, browser.tile)
+  assert.ok(css.includes('.' + ssr.tile))
+  assert.equal((await ssr.loadLabel()).label, 'dynamic JS')
+
+  const legacy = await publish(root, 'styled', 'legacy', true)
+  assert.ok(legacy.manifest.files.some(file => file.path.startsWith('ssr/assets/') && file.path.endsWith('.svg')))
+  assert.equal((await client(legacy.outputDir, legacy.manifest.targets.ssr)).readSvg(), '<svg/>')
+})
 
 test('CSS keeps browser-owned URLs and publishes relative url() assets with their search and fragment', async t => {
   const root = await fixture(t, {

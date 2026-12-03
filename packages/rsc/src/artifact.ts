@@ -5,47 +5,64 @@ import { join, resolve } from 'node:path'
 import { parseRscManifest, RSC_MANIFEST } from './manifest.js'
 import type { RscArtifactFile, RscManifest } from './manifest.js'
 
-async function verifyFile(path: string, file: RscArtifactFile, signal?: AbortSignal): Promise<void> {
+export interface VerifiedRscArtifact {
+  readonly root: string
+  readonly manifest: RscManifest
+}
+
+const verifiedArtifacts = new WeakSet<VerifiedRscArtifact>()
+
+export function assertVerifiedRscArtifact(artifact: VerifiedRscArtifact): void {
+  if (!verifiedArtifacts.has(artifact)) throw new TypeError('Expected an artifact from openRscArtifact()')
+}
+
+export async function readRscArtifactFile(
+  root: string, path: string, { signal, sizeLimit }: { signal?: AbortSignal; sizeLimit?: number } = {},
+): Promise<Pick<RscArtifactFile, 'size' | 'sha256'>> {
   signal?.throwIfAborted()
   const hash = createHash('sha256')
   let size = 0
-  for await (const bytes of createReadStream(path, { signal })) {
+  for await (const bytes of createReadStream(join(root, path), { signal })) {
     size += bytes.length
-    if (size > file.size) throw new Error(`RSC artifact size mismatch: ${file.path}`)
+    if (sizeLimit !== undefined && size > sizeLimit) throw new Error(`RSC artifact size mismatch: ${path}`)
     hash.update(bytes)
   }
-  if (size !== file.size) throw new Error(`RSC artifact size mismatch: ${file.path}`)
-  if (hash.digest('hex') !== file.sha256) throw new Error(`RSC artifact SHA-256 mismatch: ${file.path}`)
+  return { size, sha256: hash.digest('hex') }
+}
+
+export function walkRscArtifactFiles(root: string, signal?: AbortSignal): AsyncIterable<string> {
+  async function* visit(prefix: string): AsyncGenerator<string> {
+    signal?.throwIfAborted()
+    const entries = await readdir(join(root, prefix), { withFileTypes: true })
+    for (const entry of entries) {
+      signal?.throwIfAborted()
+      const path = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (entry.isDirectory()) yield* visit(path)
+      else if (entry.isFile()) yield path
+      else throw new Error(`RSC artifact path is not a regular file: ${path}`)
+    }
+  }
+  return visit('')
 }
 
 async function verifyFiles(directory: string, manifest: RscManifest, signal?: AbortSignal): Promise<void> {
   const remaining = new Map(manifest.files.map((file) => [file.path, file]))
-  async function visit(prefix: string): Promise<void> {
-    signal?.throwIfAborted()
-    const entries = await readdir(join(directory, prefix), { withFileTypes: true })
-    for (const entry of entries) {
-      signal?.throwIfAborted()
-      const path = prefix ? `${prefix}/${entry.name}` : entry.name
-      if (entry.isDirectory()) {
-        await visit(path)
-        continue
-      }
-      if (!entry.isFile()) throw new Error(`RSC artifact path is not a regular file: ${path}`)
-      if (path === RSC_MANIFEST) continue
-      const file = remaining.get(path)
-      if (!file) throw new Error(`RSC artifact contains an undeclared file: ${path}`)
-      await verifyFile(join(directory, path), file, signal)
-      remaining.delete(path)
-    }
+  for await (const path of walkRscArtifactFiles(directory, signal)) {
+    if (path === RSC_MANIFEST) continue
+    const file = remaining.get(path)
+    if (!file) throw new Error(`RSC artifact contains an undeclared file: ${path}`)
+    const { size, sha256 } = await readRscArtifactFile(directory, path, { signal, sizeLimit: file.size })
+    if (size !== file.size) throw new Error(`RSC artifact size mismatch: ${path}`)
+    if (sha256 !== file.sha256) throw new Error(`RSC artifact SHA-256 mismatch: ${path}`)
+    remaining.delete(path)
   }
-  await visit('')
   if (remaining.size) throw new Error(`RSC artifact is missing a declared file: ${remaining.keys().next().value}`)
 }
 
-export async function verifyRscArtifact(
+export async function openRscArtifact(
   directory: string,
   { signal }: { signal?: AbortSignal } = {},
-): Promise<RscManifest> {
+): Promise<VerifiedRscArtifact> {
   signal?.throwIfAborted()
   try {
     const absoluteDirectory = resolve(directory)
@@ -56,9 +73,15 @@ export async function verifyRscArtifact(
     const manifest = parseRscManifest(JSON.parse(await readFile(file, { encoding: 'utf8', signal })))
     await verifyFiles(root, manifest, signal)
     signal?.throwIfAborted()
-    return manifest
+    const artifact = Object.freeze({ root, manifest })
+    verifiedArtifacts.add(artifact)
+    return artifact
   } catch (error) {
     signal?.throwIfAborted()
     throw error
   }
+}
+
+export async function verifyRscArtifact(directory: string, options?: { signal?: AbortSignal }): Promise<RscManifest> {
+  return (await openRscArtifact(directory, options)).manifest
 }

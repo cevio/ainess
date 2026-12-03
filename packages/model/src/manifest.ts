@@ -1,4 +1,6 @@
+import { realpath } from 'node:fs/promises'
 import { extname, join } from 'node:path'
+import { resolveModuleFiles } from '@ainess/loader'
 import type { ModelDirectoryConfig } from './config.js'
 import { scanModelFiles, toJavaScriptPath } from './files.js'
 import { readGeneratedFile, writeGeneratedFile } from './generated-file.js'
@@ -44,12 +46,22 @@ async function readModelManifest(directory: string): Promise<readonly string[] |
   }
 }
 
-export async function scanRuntimeModels(options: RuntimeDirectory, paths?: readonly string[]) {
-  paths ??= await readModelManifest(options.directory)
-  if (paths?.length === 0) return []
-  const files = await scanModelFiles(options)
-  if (!paths) return files
+export async function resolveRuntimeDirectory(options: RuntimeDirectory): Promise<RuntimeDirectory> {
+  const directory = await realpath(options.directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+    return options.directory
+  })
+  return { ...options, directory }
+}
 
+export async function scanRuntimeModels(options: RuntimeDirectory, paths?: readonly string[]) {
+  if (!paths) {
+    options = await resolveRuntimeDirectory(options)
+    paths = await readModelManifest(options.directory)
+  }
+  if (!paths) return scanModelFiles(options)
+  if (!paths.length) return []
+  const files = await resolveModuleFiles({ ...options, suffix: 'model' }, paths)
   const indexed = new Map(files.map(file => [file.relativePath, file]))
   return paths.map(path => {
     const file = indexed.get(path)

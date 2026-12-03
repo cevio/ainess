@@ -1,10 +1,12 @@
 import { BlockList, isIPv4, isIPv6 } from 'node:net'
 import { networkInterfaces } from 'node:os'
-import type { RegistrationRequest, RegistryClient } from '@ainess/registry-client'
+import { setTimeout as delay } from 'node:timers/promises'
+import type { RegistrationRequest, RegistryClient, RegistryDiscovery } from '@ainess/registry-client'
 import { RpcError, RpcServer, type RpcAddress, type RpcServerOptions } from '@ainess/rpc'
+import { backoffDelay } from '@ainess/runtime'
+import { watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import { internalIpV4 } from 'internal-ip'
-import { watchStartupInterruption } from './startup.js'
 
 const benchmarking = new BlockList()
 benchmarking.addSubnet('198.18.0.0', 15)
@@ -15,7 +17,9 @@ export interface MicroServerOptions extends Omit<RpcServerOptions, 'host' | 'por
   host?: string
   port?: number
   services: RegistrationRequest['services']
-  registry: Pick<RegistryClient, 'discovery' | 'localAddress'>
+  registry: Pick<RegistryClient, 'localAddress'> & {
+    readonly discovery: Pick<RegistryDiscovery, 'register' | 'unregister'>
+  }
 }
 
 export interface MicroServer {
@@ -49,9 +53,11 @@ function checkStartup(signal?: AbortSignal): void {
   }
 }
 
-export async function listenMicro(
-  { host, port = 0, services, registry, signal, ...options }: MicroServerOptions,
-): Promise<MicroServer> {
+type MicroServices = RegistrationRequest['services']
+
+async function bindMicro(
+  { host, port = 0, registry, signal, ...options }: Omit<MicroServerOptions, 'services'>,
+) {
   checkStartup(signal)
   const { discovery, localAddress } = registry
   const bindHost = host ?? (process.env.MICRO_HOST?.trim() || await localIPv4(localAddress))
@@ -60,32 +66,76 @@ export async function listenMicro(
   const registrationHost = wildcard ? await localIPv4(localAddress) : bindHost
   checkStartup(signal)
   const server = await RpcServer.listen({ ...options, host: bindHost, port, signal })
-  let registration: RegistrationRequest | undefined
+  let address: RpcAddress
+  try {
+    checkStartup(signal)
+    address = server.address
+  } catch (error) {
+    await closeAfterFailure(error, () => server.close())
+    throw error
+  }
+  const endpoint = { host: registrationHost, port: address.port }
+  const acknowledged = new Set<string>()
   let closing: Promise<void> | undefined
+
+  async function withdraw(services: MicroServices, queueSignal?: AbortSignal) {
+    if (!services.length) return
+    await discovery.unregister({ ...endpoint, services }, queueSignal && { queueSignal })
+    for (const service of services) acknowledged.delete(service)
+  }
+
+  async function publish(services: MicroServices, queueSignal?: AbortSignal) {
+    const { registered } = await discovery.register({ ...endpoint, services }, queueSignal && { queueSignal })
+    for (const service of registered) acknowledged.add(service)
+    checkStartup(signal)
+  }
+
+  async function setServices(services: MicroServices | undefined, queueSignal?: AbortSignal): Promise<boolean> {
+    checkStartup(signal)
+    // Let Registry validate the full initial request, including explicit empty and invalid values.
+    if (services !== undefined && (!acknowledged.size || !Array.isArray(services))) {
+      await publish(services, queueSignal)
+      return true
+    }
+
+    const desired = new Set(services)
+    const removed = [...acknowledged].filter(service => !desired.has(service))
+    if (removed.length) await withdraw(removed, queueSignal)
+
+    checkStartup(signal)
+    // A newer selection can replace this one while Registry confirms the withdrawal.
+    if (queueSignal?.aborted) return false
+    const added = [...desired].filter(service => !acknowledged.has(service))
+    if (added.length) await publish(added, queueSignal)
+    return true
+  }
+
   const shutdown = async () => {
     try {
-      if (registration) await discovery.unregister(registration)
+      await withdraw([...acknowledged])
     } finally {
       await server.close()
     }
   }
   const close = () => closing ??= shutdown()
+  return { address, close, setServices }
+}
 
+async function closeAfterFailure(error: unknown, close: () => Promise<void>): Promise<void> {
   try {
-    checkStartup(signal)
-    const address = server.address
-    const endpoint = { host: registrationHost, port: address.port }
-    checkStartup(signal)
-    const { registered } = await discovery.register({ ...endpoint, services })
-    registration = { ...endpoint, services: registered }
-    checkStartup(signal)
+    await close()
+  } catch (cleanupError) {
+    throw new AggregateError([error, cleanupError], 'Micro listener startup and cleanup failed', { cause: error })
+  }
+}
+
+export async function listenMicro({ services, ...options }: MicroServerOptions): Promise<MicroServer> {
+  const { address, close, setServices } = await bindMicro(options)
+  try {
+    await setServices(services)
     return { address, close }
   } catch (error) {
-    try {
-      await close()
-    } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], 'Micro listener startup and cleanup failed', { cause: error })
-    }
+    await closeAfterFailure(error, close)
     throw error
   }
 }
@@ -94,33 +144,92 @@ export const microListener = {
   name: 'micro-listener',
   inject: ['microControllers', 'registryClient'],
   async apply(ctx: Context, { services: listenerServices, ...options }: MicroListenerOptions = {}): Promise<void> {
-    const services = ctx.get('microServices') ?? listenerServices
-    if (services === undefined) throw new TypeError('micro.services is required to start a Micro listener')
+    const selected = () => ctx.get('microServices') ?? listenerServices
+    let desired = selected()
+    if (desired === undefined) throw new TypeError('micro.services is required to start a Micro listener')
 
     await ctx.effect(async () => {
       const methods = ctx.microControllers
       const registry = ctx.registryClient
+      let binding: Awaited<ReturnType<typeof bindMicro>> | undefined
+      let registered: MicroServices | undefined
+      let needsUpdate = false
+      let running: Promise<void> | undefined
       const startup = new AbortController()
-      const stopWatchingStartup = watchStartupInterruption(ctx, () => startup.abort())
+      const { signal } = startup
+      let changing: AbortController | undefined
+
+      const interrupt = () => {
+        startup.abort()
+        changing?.abort()
+      }
+      const stopWatchingStartup = watchStartupInterruption(ctx, interrupt)
       const stopWatchingServices = ctx.on('internal/service', (name) => {
-        if (name === 'microControllers' && ctx.get(name) !== methods) startup.abort()
-        if (name === 'registryClient' && ctx.get(name) !== registry) startup.abort()
+        if (name === 'microControllers' && ctx.get(name) !== methods) interrupt()
+        if (name === 'registryClient' && ctx.get(name) !== registry) interrupt()
+        if (name !== 'microServices' || signal.aborted) return
+        const next = selected()
+        if (next === desired) return
+        desired = next
+        changing?.abort()
+        if (binding && !running) void refresh(true).catch(error => ctx.logger.error(error))
       })
 
+      async function reconcile(retry: boolean) {
+        let attempts = 0
+        try {
+          while (!signal.aborted && binding && (needsUpdate || registered !== desired)) {
+            const services = desired
+            needsUpdate = true
+            const change = changing = new AbortController()
+            try {
+              if (await binding.setServices(services, change.signal)) {
+                registered = services
+                needsUpdate = false
+              }
+              attempts = 0
+            } catch (error) {
+              if (signal.aborted && error instanceof RpcError && error.code === 'CANCELLED') return
+              if (!signal.aborted && change.signal.aborted) {
+                attempts = 0
+                continue
+              }
+              const temporary = error instanceof RpcError &&
+                (error.code === 'UNAVAILABLE' || error.code === 'DEADLINE_EXCEEDED')
+              if (!retry || !temporary) throw error
+              await delay(backoffDelay(100, 1_000, attempts++), undefined, { signal, ref: false }).catch(error => {
+                if (!signal.aborted) throw error
+              })
+            } finally {
+              changing = undefined
+            }
+          }
+        } finally {
+          running = undefined
+        }
+      }
+
+      const refresh = (retry: boolean) => running ??= Promise.resolve().then(() => reconcile(retry))
+      const close = async () => {
+        interrupt()
+        stopWatchingServices()
+        await running?.catch(() => {})
+        await binding?.close()
+      }
+
       try {
-        const server = await listenMicro({
-          ...options, services, methods, registry, signal: startup.signal,
-        })
-        if (startup.signal.aborted) await server.close()
-        else return server.close
+        binding = await bindMicro({ ...options, methods, registry, signal })
+        await refresh(false)
+        if (signal.aborted) await close()
+        return close
       } catch (error) {
-        const cancelled = startup.signal.aborted && error instanceof RpcError && error.code === 'CANCELLED'
+        const cancelled = signal.aborted && error instanceof RpcError && error.code === 'CANCELLED'
+        await closeAfterFailure(error, close)
         if (!cancelled) throw error
+        return close
       } finally {
         stopWatchingStartup()
-        stopWatchingServices()
       }
-      return () => {}
     }, 'micro.listen()')
   },
 }

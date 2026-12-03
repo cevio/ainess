@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import files, { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -9,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { defineApp, use } from '@ainess/framework'
 import { http, httpListener } from '@ainess/http'
 import { renderPage, rscClient } from '@ainess/rsc-client'
-import { buildWeb } from '@ainess/rsc-client/build'
+import { buildWeb } from '../../rsc-site-build/dist/index.js'
 import { Context } from '@deepseek-ai/cordis'
 import { createElement } from 'react'
 
@@ -53,6 +54,28 @@ async function publishShop(t, publicFiles = {}) {
   await buildWeb({ root, outputDir: directory, layout: 'src/web/layout.tsx', moduleId: 'shop', buildId: 'abort' })
   return directory
 }
+
+test('default site startup reads its RSC manifest once in the host', async t => {
+  const directory = await publishShop(t)
+  const manifest = join(await realpath(directory), 'rsc', 'rsc-manifest.json')
+  let reads = 0
+  const originalRead = files.readFile
+  /** @param {Parameters<typeof files.readFile>} args */
+  function observeRead(...args) {
+    if (String(args[0]) === manifest) reads++
+    return Reflect.apply(originalRead, files, args)
+  }
+  const read = t.mock.method(files, 'readFile', observeRead)
+  syncBuiltinESMExports()
+  t.after(() => {
+    read.mock.restore()
+    syncBuiltinESMExports()
+  })
+
+  const app = await defineApp({ plugins: { http: use(http), site: use(rscClient({ directory })) } }).start()
+  t.after(() => app.stop())
+  assert.equal(reads, 1)
+})
 
 test('rejects an invalid layout export during startup', async t => {
   const directory = await publishShop(t)
@@ -230,5 +253,40 @@ test('removing an injected service cancels the pending startup and permits react
     assert.deepEqual(await response.json(), { status: 'ready' })
   } finally {
     await ctx.fiber.dispose()
+  }
+})
+
+test('updating a parent cancels the old layout wait and starts the replacement site', { timeout: 10_000 }, async t => {
+  const previous = await publishShop(t)
+  const replacement = await publishShop(t)
+  const importStarted = 'ainess:web:test:parent-update-import'
+  await pauseImport(join(previous, 'layout.mjs'), importStarted)
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await ctx.plugin(http).await()
+  const entered = once(process, importStarted, { signal: t.signal })
+  const parent = ctx.plugin({
+    /** @param {Context} child @param {string} directory */
+    async apply(child, directory) {
+      await child.plugin(rscClient({ directory })).await()
+    },
+  }, previous)
+  const [release] = await Promise.race([entered, parent.await().then(() => assert.fail('Started before import'))])
+  const deadline = new AbortController()
+  const updated = parent.update(replacement, true)
+  try {
+    await Promise.race([updated, delay(1_500, undefined, { signal: deadline.signal }).then(() => {
+      assert.fail('Parent update still waiting for the old layout import')
+    })])
+    await ctx.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+    const address = ctx.http.address()
+    assert.ok(address)
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/health`)
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { status: 'ready' })
+  } finally {
+    deadline.abort()
+    release()
+    await updated
   }
 })

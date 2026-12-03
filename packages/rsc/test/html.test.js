@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { constants, createGzip } from 'node:zlib'
-import { createRscHtmlOrderTransform, createRscHtmlScriptCollector } from '@ainess/rsc/html'
+import { createRscHtmlOrderTransform, createRscHtmlScriptCollector, isRscDeferredScriptLimit } from '@ainess/rsc/html'
 
 /**
  * @param {readonly (Buffer | string)[]} chunks
@@ -21,6 +21,13 @@ async function transform(chunks, options) {
   })
   return Buffer.concat(output)
 }
+
+test('a deferred script limit accepts omission and positive safe integer byte counts', () => {
+  for (const value of [undefined, 1, Number.MAX_SAFE_INTEGER]) assert.equal(isRscDeferredScriptLimit(value), true)
+  for (const value of [null, 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '1024']) {
+    assert.equal(isRscDeferredScriptLimit(value), false)
+  }
+})
 
 test('moves all script byte sequences after body markup without reserializing UTF-8 or HTML tokens', async () => {
   const head = '\uFEFF<!DoCtYpE html>\r\n<html><head>'

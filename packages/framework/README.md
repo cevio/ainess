@@ -1,6 +1,6 @@
 # @ainess/framework
 
-用 `defineApp()` 装配一个 Cordis 应用。把数据库、注册器、业务插件和路由放在 `plugins`，把监听器等开始接收工作的插件放在 `entries`。宿主应用依赖 `@ainess/framework` 和兼容的 `@deepseek-ai/cordis`。下例还使用 [`@ainess/http`](../http/README.md)。
+用 `defineApp()` 装配一个 Cordis 应用。把数据库、注册器、业务插件和路由放在 `plugins`，把监听器等开始接收工作的插件放在 `entries`。宿主应用依赖 `@ainess/framework` 和兼容的 `@deepseek-ai/cordis`。框架通过 `@ainess/runtime` 复用配置工厂的可取消等待和启动时限检查。下例还使用 [`@ainess/http`](../http/README.md)。
 
 ## 快速开始
 
@@ -42,7 +42,7 @@ try {
 }
 ```
 
-从命令行运行这份配置时，使用 [@ainess/cli](../cli/README.md)。
+安装 [@ainess/app-start](../app-start/README.md) 后可运行 `pnpm exec ainess-start`。完整 [@ainess/cli](../cli/README.md) 也提供 `ainess start`。
 
 在同一监听器上提供 API 和 Next.js 页面时，在 `plugins` 中通过 `http.controllers` 加载 Controller，将 `httpNext()` 传给 `httpListener` 的 `prepare`。使用 `routing: 'koa-first'` 时，未命中的请求可交给 Next.js。使用 TypeORM 或 Redis 的应用可在 `plugins` 安装对应插件，Framework 会等待它们就绪再启动入口。 [共享监听器](../http-next/README.md#选项与分流) · [TypeORM](../typeorm/README.md) · [Redis](../ioredis/README.md)
 
@@ -58,13 +58,13 @@ Micro 客户端使用 `ctx.registryClient.discovery`。启动后可调用 `runni
 
 为现有 Next 监听入口设置 `prepare: httpNext({ dir, routing: 'koa-first' })`，其中 `dir` 是 Next 应用目录。使用此模式时省略 `apiPrefix`。RSC Controller 和 HTTP API 由 Ainess 处理，Next 接收未命中的请求。停机时先排空 HTTP 入口，再释放 RSC 插件持有的渲染资源。 [Next 应用与 HTTP 入口](../http-next/README.md#快速开始)
 
-开发态可从应用目录运行 `NODE_ENV=development pnpm exec ainess start`，构建 RSC 时也使用此模式。向 CLI 发送 `SIGINT` 或 `SIGTERM` 后，它会等待入口与插件清理，再结束进程。Next.js 开发态重启在新进程中进行。 [Next.js 开发与生产](../http-next/README.md#开发与生产)
+开发态可从应用目录运行 `NODE_ENV=development pnpm exec ainess-start`，构建 RSC 时也使用此模式。向命令进程发送 `SIGINT` 或 `SIGTERM` 后，它会等待入口与插件清理，再结束进程。Next.js 开发态重启在新进程中进行。 [Next.js 开发与生产](../http-next/README.md#开发与生产)
 
 ## 配置工厂
 
 配置可以由同步或异步函数返回。同步函数适合在每次启动时重新读取环境变量。异步函数可以先读取配置文件，再返回插件和入口的配置。
 
-在应用目录创建内容为 `3000` 的 `port.txt`。以下配置可保存为 `ainess.config.mjs`，通过 `ainess start` 启动。
+在应用目录创建内容为 `3000` 的 `port.txt`。以下配置可保存为 `ainess.config.mjs`，通过 `ainess-start` 启动。
 
 ```js
 import { readFile } from 'node:fs/promises'

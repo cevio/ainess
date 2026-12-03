@@ -1,8 +1,6 @@
-export interface RscNextBrowserBuild {
-  readonly moduleId: string
-  readonly buildId: string
-  readonly url: string
-}
+import type { RscBrowserBuild } from '@ainess/rsc/modules'
+
+export interface RscNextBrowserBuild extends RscBrowserBuild {}
 
 export interface RscNextFragment {
   /** A unique ID within the page, also used as the React identifier prefix for the fragment. */

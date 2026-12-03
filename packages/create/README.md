@@ -22,7 +22,7 @@ pnpm start
 | `micro` | `src/controllers/echo.rpc.ts` | 运行 `pnpm check:rpc hello`，通过 Registry 发现服务并收到 `hello`。 |
 | `websocket` | `src/controllers/echo.ws.ts` | 连接 `ws://127.0.0.1:3002/ws/echo` 并发送消息。组合含 HTTP 入口时使用端口 `3000`。 |
 
-`src/models/app.model.ts` 提供 `models.app.status`，HTTP 健康检查直接调用这个 Model。用 `Ctrl+C` 等待入口和插件清理。 [Model 装配](../model/README.md#按目录装配) · [CLI 停机](../cli/README.md#等待失败与退出)
+`src/models/app.model.ts` 提供 `models.app.status`，HTTP 健康检查直接调用这个 Model。`pnpm start` 通过 `ainess-start` 启动应用，用 `Ctrl+C` 等待入口和插件清理。生成项目的启动命令依赖 `@ainess/app-start`。需要额外运行独立注册中心或配置中心时可以安装完整 CLI。 [Model 装配](../model/README.md#按目录装配) · [启动命令](../app-start/README.md) · [服务命令](../cli/README.md)
 
 ## 多选装配
 
@@ -30,9 +30,15 @@ pnpm start
 
 HTTP 可设 `HTTP_HOST`、`HTTP_PORT`。独立 WebSocket 可设 `WEBSOCKET_HOST`、`WEBSOCKET_PORT`。Micro 可设 `MICRO_HOST`、`MICRO_PORT`，默认在 `127.0.0.1:3001` 监听，并启动端口 `9900` 的本地 Registry。连接独立 Registry 时设置 `REGISTRY_LISTEN=false`、`REGISTRY_HOST` 和 `REGISTRY_PORT`。
 
-`pnpm build` 将服务端编译到新的 `dist/server/build-*`，成功后原子更新启动入口 `dist/ainess.config.js`。删除 Controller 或 Model 后重建，下一次启动从新目录加载。服务端编译失败时保留上一份入口。用 `pnpm run -- start --env-file .env` 在导入配置前加载环境变量。 [CLI 选项](../cli/README.md#命令)
+`pnpm build` 为本次应用构建分配新的 `dist/releases/build-*`，生成服务端及所选的 RSC、Next.js 产物。全部成功后原子更新 `dist/ainess.config.js`。每个应用入口从自己的发布目录装配组件，构建失败会清理本次目录并保留上次发布。并发成功的构建各自完成，最后更新入口的一次供下次启动使用。删除 Controller 或 Model 后重建，新启动的应用从新目录加载。已经启动的进程持有旧发布，等对应进程退出后可清理旧目录。用 `pnpm run -- start --env-file .env` 在导入配置前加载环境变量。 [启动选项](../app-start/README.md#启动应用)
 
-Next 从项目根构建，使用 `next.config.mjs` 指定的 `tsconfig.next.json`。RSC 的 `dist/rsc/<mode>/current` 指向该模式最后一次成功构建。服务端和 RSC 的旧发布可在对应进程停止后清理。网页模板的 `pnpm dev` 以开发模式运行，Next 管理页面 HMR，Ainess 源码变更可重新执行开发命令。
+生产和单项 Next 构建使用本次构建目录下的 `next/` 作为项目目录。它复制 `public/`，并用 Next 的文件追踪复制 `next.config.mjs` 及可追踪的本地依赖。追踪范围取最近的工作区，独立项目使用应用父目录。应用根目录可以通过 `pnpm-workspace.yaml` 的 `packages` 或 `package.json` 的 `workspaces` 声明自身工作区。配置可以用相对路径引用该范围内的兄弟目录，发布副本保留文件之间的相对位置。配置通过文件相对路径计算的 `turbopack.root` 和 `outputFileTracingRoot` 对应原工作区中的目录。Next 从这份配置分别求值构建和生产启动阶段，生产重启继续使用同一发布的配置和静态文件。npm 依赖由应用的安装目录提供。Next 生成的 `next-env.d.ts` 和 `.next/` 也在本次目录中。应用根目录的 `tsconfig.next.json` 通过 `dist/ainess.config.js` 读取当前生产发布的 Next 路由类型，可用 `pnpm exec tsc -p tsconfig.next.json` 验证。
+
+网页模板的 `pnpm dev` 在独立目录构建服务端和所选 RSC，然后用该目录启动开发进程。Next 开发进程直接监听项目根下的 `src/app/`，在本次目录生成开发产物和路由类型，开发配置直接加载这些类型。Next 还会写项目根下的 `next-env.d.ts`，生成的项目已将其加入 Git 忽略列表，开发和生产类型配置均使用各自的声明来源。可用 `pnpm run -- dev --env-file .env` 传入环境文件。修改 Ainess 源码后重新运行开发命令。
+
+网页项目的 `pnpm build:server`、`pnpm build:next` 和 `pnpm build:rsc` 分别构建已安装的组件，并打印 `dist/artifacts/build-*` 下的产物位置。发布应用使用 `pnpm build`。纯服务端项目的 `pnpm build:server` 也可完成发布。
+
+RSC 模板把 `@ainess/rsc-site-build` 作为开发依赖，构建时调用 `buildWeb()`。发布生成的目录后，生产环境可以只安装运行依赖，再用 `pnpm start` 装配 `@ainess/rsc-client`。 [站点构建](../rsc-site-build/README.md)
 
 ## 作为函数使用
 
@@ -43,16 +49,16 @@ const project = await createProject({ directory: './my-app', templates: ['http',
 console.log(project.directory, project.templates)
 ```
 
-`createProject({ directory, templates?, registry? })` 返回 `Promise<CreatedProject>`，包含绝对 `directory`、`name` 和去重排序后的 `templates`。目录可以尚未创建或为空，最后一个路径段用作小写包名。每次创建先查询 registry 的 `latest`，再按已选包的约束挑选兼容发布。RSC 和 Next 组合时使用兼容同一 React 版本的 Next 发布。`registry` 可以传 HTTP(S) URL，默认从 `npm_config_registry`、`NPM_CONFIG_REGISTRY` 或公共 npm registry 取值。Registry 连接失败、HTTP 408、429 或 5xx 时重试一次。
+`createProject({ directory, templates?, registry? })` 返回 `Promise<CreatedProject>`，包含绝对 `directory`、`name` 和去重排序后的 `templates`。目录可以尚未创建或为空，最后一个路径段用作小写包名。每次创建先查询 registry 的 `latest`，按选定模板的依赖约束取兼容版本。发生冲突时会尝试降低参与冲突的包版本，包括 Ainess 适配器。Next 和 RSC 组合时共享一组 React 运行时。`registry` 可以传 HTTP(S) URL，默认从 `npm_config_registry`、`NPM_CONFIG_REGISTRY` 或公共 npm registry 取值。Registry 连接失败、HTTP 408、429 或 5xx 时重试一次。
 
 目标非空时在查询 registry 前拒绝生成。未知选项、空模板列表、依赖解析失败或文件写入冲突也会拒绝生成。写入失败时回收本次创建的文件和空目录。
 
 ## 验证
 
 ```sh
-pnpm --filter @ainess/cli --filter @ainess/create build
+pnpm build
 node --test packages/create/test/create-project.test.js
 pnpm --filter @ainess/create test:packed
 ```
 
-测试检查 31 种组合、版本选择、同时创建同一目标和 Commander 入口。打包测试从当前代码打包并安装 creator 和 CLI，在临时独立项目中验证五个单项、`rsc,next`、原四项组合和全选。应用从环境文件读取监听配置，测试发送实际 HTTP、RPC 和 WebSocket 请求，并检查正常退出和端口释放。
+测试检查 31 种组合、版本回退、同时创建同一目标和 Commander 入口。打包测试在本地测试 registry 提供当前构建的应用启动与 CLI 等打包产物，再用打包的 creator 生成独立项目，验证五个单项、`rsc,next`、四项组合和全选。HTTP 项目清空安装目录后重新安装生产依赖，验证实际启动和依赖范围。测试覆盖构建失败回滚、单项构建、并发发布和独立开发入口，并向应用发送实际 HTTP、RPC 和 WebSocket 请求，检查正常退出和端口释放。

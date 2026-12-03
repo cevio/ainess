@@ -1,6 +1,6 @@
 # @ainess/ioredis
 
-宿主提供兼容的 ioredis 版本。用 `use(ioredis, options)` 安装，消费者声明 `inject: ['ioredis']` 并复用 `ctx.ioredis`。单节点或 Sentinel 直接传 `RedisOptions`。Cluster 使用 `{ startupNodes, clusterOptions }`，节点认证和 TLS 配置放入 `clusterOptions.redisOptions`。集群多键命令所用的键应在同一槽位。首次连接失败由启动任务报告，运行期按原生 ioredis 策略重连，关闭归提供者。 [ioredis 手册](https://github.com/cevio/ainess/blob/main/packages/ioredis/README.md)
+宿主提供兼容的 ioredis 版本。用 `use(ioredis, options)` 安装，消费者声明 `inject: ['ioredis']` 并复用 `ctx.ioredis`。单节点或 Sentinel 直接传 `RedisOptions`。Cluster 使用 `{ startupNodes, clusterOptions }`，节点认证和 TLS 配置放入 `clusterOptions.redisOptions`。集群多键命令所用的键应在同一槽位。首次连接失败由启动任务报告，运行期按原生 ioredis 策略重连。卸载或替换仍在启动的提供者及上层插件时，提供者中断旧握手并关闭连接。 [ioredis 手册](https://github.com/cevio/ainess/blob/main/packages/ioredis/README.md)
 
 ## 执行 Redis 命令
 

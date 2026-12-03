@@ -1,0 +1,8 @@
+# @ainess/rsc-site-build 开发指引
+
+公开接口、产物和验证见[使用手册](README.md)。
+
+- 主入口导出 `buildWeb()`、`BuildWebOptions` 和 `WebManifest`。应用只在构建环境安装本包，部署时由 `@ainess/rsc-client` 装配网站产物。
+- 编译器静态发现 `renderPage(request, <Page />)` 调用。Controller 路由投影复用 `@ainess/http/controllers`，扫描复用 `@ainess/loader`。同一编译按解析后的页面文件共享源码检查，每个调用保留自己的诊断位置。
+- 网站清单归运行端 `@ainess/rsc-client/manifest`，页面 Flight 编译和目录发布归 `@ainess/rsc-build`。本包编译网站布局和水合入口、复制公开资产并组装网站发布目录。输出父目录由应用准备。取消或失败只清理本次暂存目录。
+- 应用提供与 RSC 产物兼容的 React 运行时。本包依赖 esbuild、Oxc、`react-is`、HTTP、Loader、RSC、RSC Build、RSC Client 和 RSC Host。用根目录 `pnpm test` 验证源码识别、取消、发布与真实网站装配。

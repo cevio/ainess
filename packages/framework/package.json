@@ -1,6 +1,6 @@
 {
   "name": "@ainess/framework",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "publishConfig": {
     "access": "public"
   },
@@ -14,6 +14,9 @@
   },
   "scripts": {
     "build": "tsc"
+  },
+  "dependencies": {
+    "@ainess/runtime": "workspace:*"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "catalog:"

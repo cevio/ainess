@@ -19,6 +19,7 @@ export type {
   WebSocketHandshake,
   WebSocketListenerOptions,
   WebSocketMessage,
+  WebSocketNamedEndpointLimits,
   WebSocketOptions,
   WebSocketRoute,
 } from './types.js'

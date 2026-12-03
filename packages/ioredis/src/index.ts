@@ -1,3 +1,4 @@
+import { watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import { Cluster, Redis, type ClusterNode, type ClusterOptions, type RedisOptions } from 'ioredis'
 
@@ -76,17 +77,18 @@ export async function ioredis(ctx: Context, options: IoredisOptions = {}): Promi
       : undefined
 
     // Cordis drains the startup task before it runs the effect disposer.
-    const stopWatching = ctx.on('internal/plugin', (fiber) => {
-      if (fiber !== ctx.fiber || fiber.uid !== null) return
+    let interrupted = false
+    const stopWatching = watchStartupInterruption(ctx, async () => {
+      interrupted = true
       stopClusterStartup?.()
-      return disconnect()
+      await disconnect()
     })
     try {
       const connecting = client.connect()
       await (clusterStopped ? Promise.race([connecting, clusterStopped]) : connecting)
     } catch (error) {
       await disconnect()
-      if (ctx.fiber.uid !== null) throw error
+      if (!interrupted && ctx.fiber.uid !== null) throw error
     } finally {
       stopWatching()
       if (stopClusterStartup) client.off('end', stopClusterStartup)

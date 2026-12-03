@@ -10,15 +10,6 @@ const parsePort = String.raw`function port(name: string, fallback: number): numb
   return parsed
 }`
 
-const loadRsc = `  const mode = process.env.NODE_ENV === 'production' ? 'production' : 'development'
-  const releases = new URL('dist/rsc/' + mode + '/', root)
-  const buildId = (await readFile(new URL('current', releases), { encoding: 'utf8', signal })
-    .catch(cause => { throw new Error('RSC publication is unavailable. Run pnpm build or pnpm dev.', { cause }) }))
-    .trim()
-  if (!isRscIdentifier(buildId)) throw new Error('Invalid RSC publication build ID')
-  const publication = fileURLToPath(new URL(buildId + '/', releases))
-`
-
 export function renderAppConfig(name: string, selected: Selection): string {
   const http = selected.has('http')
   const rsc = selected.has('rsc')
@@ -28,11 +19,14 @@ export function renderAppConfig(name: string, selected: Selection): string {
   const httpHost = needsHttp(selected)
 
   const imports: string[] = []
-  if (rsc) imports.push("import { readFile } from 'node:fs/promises'")
   if (rsc || next) imports.push("import { fileURLToPath } from 'node:url'")
   imports.push("import { defineApp, use } from '@ainess/framework'", "import { models } from '@ainess/model'")
   const setup: string[] = [parsePort]
-  if (rsc || next) setup.push("const root = new URL('../../../', import.meta.url)")
+  if (next) setup.push(
+    "const nextDir = fileURLToPath(new URL('../next/', import.meta.url))",
+    "const projectDir = fileURLToPath(new URL('../../../../', import.meta.url))",
+  )
+  if (rsc) setup.push("const publication = fileURLToPath(new URL('../rsc/', import.meta.url))")
   if ((http && !rsc) || micro || websocket) {
     setup.push("const controllers = new URL('./controllers/', import.meta.url)")
   }
@@ -51,20 +45,12 @@ export function renderAppConfig(name: string, selected: Selection): string {
     ]
     if (next) {
       imports.push("import { httpNext } from '@ainess/http-next'")
-      options.push(
-        '  prepare: httpNext({',
-        '    dir: fileURLToPath(root),',
-        "    routing: 'koa-first',",
-        '  }),',
-      )
+      options.push('  prepare: prepareNext,')
     }
     entries.push(['http: use(httpListener, {', ...options, '}),'].join('\n'))
   }
   if (rsc) {
-    imports.push(
-      "import { isRscIdentifier } from '@ainess/rsc/manifest'",
-      "import { rscClient } from '@ainess/rsc-client'",
-    )
+    imports.push("import { rscClient } from '@ainess/rsc-client'")
     const inject = http ? ', inject: modelDependencies' : ''
     plugins.push(`rsc: use(rscClient({ directory: publication${inject} })),`)
   }
@@ -100,15 +86,18 @@ export function renderAppConfig(name: string, selected: Selection): string {
     }
   }
 
-  const indent = rsc ? '  ' : ''
+  const indent = next ? '  ' : ''
   const groups = indentLines(`  plugins: {
 ${indentLines(plugins.join('\n'), '    ')}
   },
   entries: {
 ${indentLines(entries.join('\n'), '    ')}
   },`, indent)
-  const app = rsc
-    ? `export default defineApp(async ({ signal }) => {\n${loadRsc}  return {\n${groups}\n  }\n})`
+  const app = next
+    ? `export default defineApp(() => {
+  const dev = process.env.NODE_ENV === 'development'
+  const prepareNext = httpNext({ dir: dev ? projectDir : nextDir, dev, routing: 'koa-first' })
+  return {\n${groups}\n  }\n})`
     : `export default defineApp({\n${groups}\n})`
   return [imports.join('\n'), ...setup, app, ''].join('\n\n').trimEnd() + '\n'
 }

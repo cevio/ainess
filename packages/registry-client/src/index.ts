@@ -1,9 +1,10 @@
 import type { RpcAddress } from '@ainess/registry-shared'
+import { watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import { RegistryClient } from './client.js'
 
 export { RegistryClient }
-export type { RegistryClientOptions, RegistryClientState, RegistryDiscovery } from './client.js'
+export type { RegistryClientOptions, RegistryClientState, RegistryDiscovery, RegistryWriteOptions } from './client.js'
 export type { PickQuery, RegistrationRequest, RegisterResponse, RpcAddress, ServiceQuery } from '@ainess/registry-shared'
 
 export interface RegistryOptions {
@@ -20,9 +21,7 @@ declare module '@deepseek-ai/cordis' {
 export async function registry(ctx: Context, options: RegistryOptions): Promise<void> {
   await ctx.effect(async () => {
     const startup = new AbortController()
-    const stopWatching = ctx.on('internal/plugin', (fiber) => {
-      if (fiber === ctx.fiber && fiber.uid === null) startup.abort()
-    })
+    const stopWatching = watchStartupInterruption(ctx, () => startup.abort())
     let client: RegistryClient | undefined
     const close = async () => { await client?.close() }
     try {

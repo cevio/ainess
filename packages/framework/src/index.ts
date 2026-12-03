@@ -1,4 +1,5 @@
-import { addAbortListener } from 'node:events'
+import { isTimerDelay } from '@ainess/runtime'
+import { waitForSignal } from '@ainess/runtime/abort'
 import type { Context, Fiber, Plugin } from '@deepseek-ai/cordis'
 import { startApp, type ConfiguredPlugin } from './start.js'
 
@@ -50,15 +51,7 @@ export function defineApp(config: AppConfig | AppConfigFactory): AppDefinition {
 async function resolveConfig(factory: AppConfigFactory, signal?: AbortSignal): Promise<AppConfig> {
   if (!signal) return factory({})
   signal.throwIfAborted()
-  let abort: ReturnType<typeof addAbortListener> | undefined
-  try {
-    return await new Promise<AppConfig>((resolve, reject) => {
-      abort = addAbortListener(signal, () => reject(signal.reason))
-      void Promise.resolve(factory({ signal })).then(resolve, reject)
-    })
-  } finally {
-    abort?.[Symbol.dispose]()
-  }
+  return waitForSignal(new Promise<AppConfig>(resolve => resolve(factory({ signal }))), signal)
 }
 
 function readConfig(config: AppConfig) {
@@ -69,8 +62,7 @@ function readConfig(config: AppConfig) {
     }
   }
   const { startupTimeoutMs } = config
-  if (startupTimeoutMs !== undefined
-    && (!Number.isInteger(startupTimeoutMs) || startupTimeoutMs < 1 || startupTimeoutMs > 2_147_483_647)) {
+  if (startupTimeoutMs !== undefined && !isTimerDelay(startupTimeoutMs)) {
     throw new RangeError('startupTimeoutMs must be an integer from 1 to 2147483647')
   }
   return {

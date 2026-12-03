@@ -186,6 +186,18 @@ catalogs:
     '@deepseek-ai/cordis':
       specifier: 4.1.0
       version: 4.1.0
+    react:
+      specifier: 19.3.1
+      version: 19.3.1
+    react-dom:
+      specifier: 19.3.1
+      version: 19.3.1
+    react-is:
+      specifier: 19.3.1
+      version: 19.3.1
+    react-server-dom-webpack:
+      specifier: 19.3.1
+      version: 19.3.1
 
 importers:
 
@@ -204,8 +216,21 @@ importers:
         specifier: 7.0.2
         version: 7.0.2
 
+  packages/app-start:
+    dependencies:
+      commander:
+        specifier: 15.1.0
+        version: 15.1.0
+    devDependencies:
+      '@ainess/framework':
+        specifier: workspace:^
+        version: link:../framework
+
   packages/cli:
     dependencies:
+      '@ainess/app-start':
+        specifier: workspace:*
+        version: link:../app-start
       '@ainess/config-center-server':
         specifier: workspace:*
         version: link:../config-center-server
@@ -234,12 +259,18 @@ importers:
 
   packages/config-center-client:
     dependencies:
+      '@ainess/config-center-shared':
+        specifier: workspace:*
+        version: link:../config-center-shared
       '@ainess/registry-client':
         specifier: workspace:*
         version: link:../registry-client
       '@ainess/rpc':
         specifier: workspace:*
         version: link:../rpc
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: 'catalog:'
@@ -247,9 +278,9 @@ importers:
 
   packages/config-center-server:
     dependencies:
-      '@ainess/config-center-client':
+      '@ainess/config-center-shared':
         specifier: workspace:*
-        version: link:../config-center-client
+        version: link:../config-center-shared
       '@ainess/micro':
         specifier: workspace:*
         version: link:../micro
@@ -259,6 +290,9 @@ importers:
       '@ainess/rpc':
         specifier: workspace:*
         version: link:../rpc
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       fast-json-patch:
         specifier: 3.1.2
         version: 3.1.2
@@ -266,12 +300,21 @@ importers:
         specifier: ^2.9.1
         version: 2.9.1
     devDependencies:
+      '@ainess/config-center-client':
+        specifier: workspace:*
+        version: link:../config-center-client
       '@ainess/framework':
         specifier: workspace:*
         version: link:../framework
       '@deepseek-ai/cordis':
         specifier: 'catalog:'
         version: 4.1.0
+
+  packages/config-center-shared:
+    dependencies:
+      '@ainess/rpc':
+        specifier: workspace:*
+        version: link:../rpc
 
   packages/create:
     dependencies:
@@ -287,6 +330,10 @@ importers:
         version: 7.8.0
 
   packages/framework:
+    dependencies:
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: 'catalog:'
@@ -297,6 +344,9 @@ importers:
       '@ainess/loader':
         specifier: workspace:*
         version: link:../loader
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       '@standard-schema/spec':
         specifier: 1.1.0
         version: 1.1.0
@@ -342,10 +392,10 @@ importers:
         specifier: 16.4.6
         version: 16.4.6(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       react:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1
       react-dom:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1(react@19.3.1)
 
   packages/ioredis:
@@ -353,6 +403,9 @@ importers:
       '@ainess/loader':
         specifier: workspace:*
         version: link:../loader
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       '@types/redis-errors':
         specifier: 1.2.3
         version: 1.2.3
@@ -393,6 +446,9 @@ importers:
       '@ainess/rpc':
         specifier: workspace:*
         version: link:../rpc
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       internal-ip:
         specifier: ^9.0.0
         version: 9.0.0
@@ -409,6 +465,9 @@ importers:
       '@ainess/loader':
         specifier: workspace:*
         version: link:../loader
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       '@standard-schema/spec':
         specifier: 1.1.0
         version: 1.1.0
@@ -437,6 +496,9 @@ importers:
       '@ainess/rpc':
         specifier: workspace:*
         version: link:../rpc
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
     devDependencies:
       '@ainess/framework':
         specifier: workspace:*
@@ -456,6 +518,9 @@ importers:
       '@ainess/rpc':
         specifier: workspace:*
         version: link:../rpc
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: 'catalog:'
@@ -467,10 +532,17 @@ importers:
         specifier: workspace:*
         version: link:../rpc
 
-  packages/rpc: {}
+  packages/rpc:
+    dependencies:
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
 
   packages/rsc:
     dependencies:
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       parse5-html-rewriting-stream:
         specifier: 8.1.1
         version: 8.1.1
@@ -506,13 +578,13 @@ importers:
         specifier: 0.28.2
         version: 0.28.2
       react:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1
       react-dom:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1(react@19.3.1)
       react-server-dom-webpack:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(webpack@5.113.0(esbuild@0.28.2)(postcss@8.5.23)(sharp@0.35.5(@types/node@26.6.6)))
 
   packages/rsc-build:
@@ -558,13 +630,13 @@ importers:
         specifier: 1.65.1
         version: 1.65.1
       react:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1
       react-dom:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1(react@19.3.1)
       react-server-dom-webpack:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(webpack@5.113.0(esbuild@0.28.2)(postcss@8.5.23)(sharp@0.35.5(@types/node@26.6.6)))
 
   packages/rsc-client:
@@ -572,38 +644,29 @@ importers:
       '@ainess/http':
         specifier: workspace:^
         version: link:../http
-      '@ainess/loader':
-        specifier: workspace:^
-        version: link:../loader
       '@ainess/rsc':
         specifier: workspace:^
         version: link:../rsc
-      '@ainess/rsc-build':
-        specifier: workspace:^
-        version: link:../rsc-build
       '@ainess/rsc-host':
         specifier: workspace:^
         version: link:../rsc-host
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       '@deepseek-ai/cordis':
         specifier: 'catalog:'
         version: 4.1.0
-      esbuild:
-        specifier: 0.28.2
-        version: 0.28.2
-      oxc-parser:
-        specifier: 0.161.0
-        version: 0.161.0
       react:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1
       react-dom:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1(react@19.3.1)
       react-is:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1
       react-server-dom-webpack:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(webpack@5.113.0(esbuild@0.28.2)(postcss@8.5.23)(sharp@0.35.5(@types/node@26.6.6)))
     devDependencies:
       '@ainess/framework':
@@ -624,6 +687,9 @@ importers:
       '@ainess/rsc':
         specifier: workspace:^
         version: link:../rsc
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
     devDependencies:
       '@ainess/framework':
         specifier: workspace:^
@@ -662,13 +728,13 @@ importers:
         specifier: 1.65.1
         version: 1.65.1
       react:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1
       react-dom:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1(react@19.3.1)
       react-server-dom-webpack:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(webpack@5.113.0(esbuild@0.28.2)(postcss@8.5.23)(sharp@0.35.5(@types/node@26.6.6)))
 
   packages/rsc-next:
@@ -676,6 +742,9 @@ importers:
       '@ainess/rsc':
         specifier: workspace:^
         version: link:../rsc
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
     devDependencies:
       '@ainess/http':
         specifier: workspace:^
@@ -705,14 +774,54 @@ importers:
         specifier: 1.65.1
         version: 1.65.1
       react:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1
       react-dom:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1(react@19.3.1)
       react-server-dom-webpack:
-        specifier: 19.3.1
+        specifier: 'catalog:'
         version: 19.3.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(webpack@5.113.0(esbuild@0.28.2)(postcss@8.5.23)(sharp@0.35.5(@types/node@26.6.6)))
+
+  packages/rsc-site-build:
+    dependencies:
+      '@ainess/http':
+        specifier: workspace:^
+        version: link:../http
+      '@ainess/loader':
+        specifier: workspace:^
+        version: link:../loader
+      '@ainess/rsc':
+        specifier: workspace:^
+        version: link:../rsc
+      '@ainess/rsc-build':
+        specifier: workspace:^
+        version: link:../rsc-build
+      '@ainess/rsc-client':
+        specifier: workspace:^
+        version: link:../rsc-client
+      '@ainess/rsc-host':
+        specifier: workspace:^
+        version: link:../rsc-host
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+      oxc-parser:
+        specifier: 0.161.0
+        version: 0.161.0
+      react-is:
+        specifier: 'catalog:'
+        version: 19.3.1
+    devDependencies:
+      '@ainess/framework':
+        specifier: workspace:^
+        version: link:../framework
+
+  packages/runtime:
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: 'catalog:'
+        version: 4.1.0
 
   packages/typeorm:
     devDependencies:
@@ -731,6 +840,9 @@ importers:
       '@ainess/loader':
         specifier: workspace:^
         version: link:../loader
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       '@ainess/websocket-shared':
         specifier: workspace:^
         version: link:../websocket-shared
@@ -756,11 +868,18 @@ importers:
 
   packages/websocket-client:
     dependencies:
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       '@ainess/websocket-shared':
         specifier: workspace:^
         version: link:../websocket-shared
 
-  packages/websocket-shared: {}
+  packages/websocket-shared:
+    dependencies:
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
 
 packages:
 

@@ -9,13 +9,15 @@
 | `@ainess/rsc-next` | `withRscNextContentFirst(prepare, { maxDeferredScriptBytes? }?)` 返回可交给 Ainess `httpListener` 的 `HttpPrepare`，提供 HTML 排序和 Next 请求作用域。也导出 `RscNextFragment`、`RscNextNavigationFragment` 和 `RscNextBrowserBuild`。 |
 | `@ainess/rsc-next/fragment` | `prepareRscNextRouteFragment(renderer, request, options)` 在 Next 请求内选择 HTML 或导航 Flight，结果传给 `RscNextIsland`。`prepareRscNextFragment()` 显式生成 HTML 和 Flight 快照。`prepareRscNextNavigationFragment()` 显式准备可随 Next RSC 响应传送的字节流。 |
 | `@ainess/rsc-next/client` | `<RscNextDocument>{children}</RscNextDocument>` 在根布局协调全页脚本与 Next 水合。`<RscNextIsland fragment={fragment} runtimeUrl={url} className={className} />` 挂载独立区块。`runtimeUrl` 指向应用提供的浏览器 ESM。 |
-| `@ainess/rsc-next/browser` | `hydrateRscNextIsland(element, fragment, signal, options?)` 水合首屏 HTML。`mountRscNextIsland(element, fragment, signal, options?)` 在导航 Flight 根模型就绪时挂载。两者返回清理函数，并接受 `{ onRecoverableError?, loadBuild? }`。默认按构建 URL 导入索引。自定义 `loadBuild(build)` 时返回该构建的索引或其 Promise。 |
+| `@ainess/rsc-next/browser` | `hydrateRscNextIsland(element, fragment, signal, options?)` 水合首屏 HTML。`mountRscNextIsland(element, fragment, signal, options?)` 在导航 Flight 根模型就绪时挂载。两者返回可重复调用的清理函数，并接受 `{ onRecoverableError?, loadBuild? }`。默认按构建 URL 导入索引。自定义 `loadBuild(build)` 时返回该构建的索引或其 Promise。 |
 
 本版适配 Next.js `16.4.6`，独立 Ainess 构建使用 React、React DOM 和 `react-server-dom-webpack` `19.3.1`。运行服务端适配需要 Node `^22.13.0 || >=24.11.0`。Next Server Component 中调用区块准备函数时，将 `@ainess/rsc-next` 加入 `serverExternalPackages`，使该入口在普通 Node React 环境运行。 [Next.js 配置文档](https://nextjs.org/docs/app/api-reference/config/next-config-js/serverExternalPackages)
 
+直接使用浏览器入口时，传入 `signal` 取消等待和请求，退出区块时调用返回的清理函数。清理会取消该区块仍在执行的 Server Functions 并卸载 React 根。应用管理传入的信号以及共用它的其他区块。`RscNextIsland` 组件会随 React 生命周期完成区块清理。
+
 ## 全页 HTML 顺序
 
-Next 应用从区块使用的同一份已验证清单读取 `manifest.styles ?? []`，按数组顺序输出 `<link rel="stylesheet">`。将每条路径用 `path.split('/').map(encodeURIComponent).join('/')` 逐段编码，再拼到应用为这份构建挂载的资源基址。字段缺省或为空数组时无需输出样式链接。
+用 `getRscBuildAssets(await openRscArtifact(directory), assetBase)` 取得构建入口和已经编码的 `styles` URL。页面按顺序输出样式链接。空样式数组无需输出链接。
 
 ```js
 import { httpNext } from '@ainess/http-next'
@@ -47,7 +49,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 
 独立区块可从组件输出 JSON 数据脚本和普通脚本。首次加载页面时，区块脚本随整页脚本在正文之后到达。浏览器按位置标记将同一个脚本节点放回所属区块，再开始水合，保留该节点的执行状态。HTML 快照插入时遵循 `innerHTML` 语义。新的导航 Flight 由浏览器 React 根渲染，新的流会创建新的区块根，同一已挂载片段可复用。需要在每次挂载时执行的逻辑可放到客户端组件的 effect 中。
 
-脚本预算 `maxDeferredScriptBytes` 默认每份 HTML 4 MiB。超限或输入无法保持结构时结束该响应，已经收到的 HTML 可能只包含前半段。应用通过浏览器运行时加载脚本。依赖固定 DOM 位置的脚本应使用 Next 的脚本加载入口或从应用的浏览器模块加载。Next 的水合及 Suspense 内容替换会在脚本到达后发生，普通 HTML 可以先到达浏览器。 [Next.js 流式渲染文档](https://nextjs.org/docs/app/guides/streaming)
+脚本预算 `maxDeferredScriptBytes` 默认每份 HTML 4 MiB，需为正安全整数。配置无效时，`withRscNextContentFirst()` 会在装配 HTTP 适配器前抛出 `TypeError`。超限或输入无法保持结构时结束该响应，已经收到的 HTML 可能只包含前半段。应用通过浏览器运行时加载脚本。依赖固定 DOM 位置的脚本应使用 Next 的脚本加载入口或从应用的浏览器模块加载。Next 的水合及 Suspense 内容替换会在脚本到达后发生，普通 HTML 可以先到达浏览器。 [Next.js 流式渲染文档](https://nextjs.org/docs/app/guides/streaming)
 
 正文按输入块转发，例如 `<p>` 中的文字可以在 `</p>` 到来前发送。解析器跨输入块识别标记，单个尚未完成的标记最多缓存 256 KiB（例如特别长的属性或注释）。结束标签及其后的空白和注释最多缓存 64 KiB。脚本文本分块解析并在页尾输出。模板或 SVG、MathML 中的嵌套脚本依赖原上下文，会使该文档的转换失败。
 
@@ -56,7 +58,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 `runtimeUrl` 和默认加载的 `browserBuild.url` 均按区块所在文档的基址解析。Next 的 `assetPrefix`、Ainess 浏览器运行时及构建资源可以使用不同来源。跨来源 ESM 由相应资源服务提供 CORS 响应头。
 
 - 应用按验证过的产物登记 `RscRenderer`，用现有 Worker 或 Micro 连接，并将 `{ target: { moduleId, buildId, entryId }, input, context, signal? }` 传给 `prepareRscNextRouteFragment()`。使用 Next 的 `await connection()` 让区块在请求期间执行，用 `getHttpRequestSignal()` 提供 `request.signal`，并将准备结果作为 `fragment` 传给 `RscNextIsland`。每个区块选一个页面内唯一的 `id`，服务端 Flight、SSR 与浏览器运行时都用它作为 React ID 前缀。
-- 对含客户端组件的构建，用 `loadRscSsrBuild()` 提供 `ssrBuild`，并传入同一构建的 `browserBuild: { moduleId, buildId, url }`。用现有公开资源处理器提供该 URL 和对应资源。另以 `actionPath` 指定同源的 Ainess 函数端点，应用沿用现有宿主授权规则。
+- 对含客户端组件的构建，把 `getRscBuildAssets()` 返回的 `ssrBuild` 和 `browserBuild` 传给区块。用现有公开资源处理器提供该 URL 和对应资源。另以 `actionPath` 指定同源的 Ainess 函数端点，应用沿用现有宿主授权规则。
 - 在装配时加载并保留不可变的 `ssrBuild` 对象。复用同一对象时，同一 React 模式下的区块请求共享 SSR 解码器和模块解析缓存。失败的模块解析允许重试，各次请求单独消费自己的 Flight 流。
 - `maxInlineFlightBytes` 默认每区块 1 MiB 原始 Flight。捕获的 Flight 编成 Base64 并随 Next 的区块属性传递。构建不匹配、超限或渲染失败会拒绝该区块的准备。请求取消时关闭这次渲染流。已启用整页顺序处理时，内联 Flight 及 Next 自身的脚本还会计入文档脚本预算。
 - 使用 `withRscNextContentFirst()` 装配时，路由准备函数识别 Next 的 GET RSC 请求。此时返回 `{ kind: 'navigation', id, flight, mode, browserBuild?, actionPath? }`，其中 `flight` 是由 Next 的响应消费的原生字节流。区块无需在服务端生成 HTML。普通页面请求、原生 Server Actions 和监听器作用域外的调用走 HTML 准备逻辑。自行装配请求类型时可显式调用 `prepareRscNextNavigationFragment()`。 [Next 请求表示和缓存键](https://nextjs.org/docs/app/guides/cdn-caching)

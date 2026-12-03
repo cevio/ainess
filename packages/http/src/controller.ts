@@ -1,3 +1,4 @@
+import { hasStandardSchemaValidator } from '@ainess/runtime'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 import type { HttpRouteMiddleware } from './index.js'
 
@@ -26,7 +27,7 @@ export function defineController<Input>(
 ): HttpRouteMiddleware {
   const options = 'handle' in controller ? controller : { handle: controller, schema: undefined }
   if (typeof options.handle !== 'function') throw new TypeError('Controller handle must be a function')
-  if (options.schema !== undefined && typeof options.schema?.['~standard']?.validate !== 'function') {
+  if (options.schema !== undefined && !hasStandardSchemaValidator(options.schema)) {
     throw new TypeError('Controller schema must provide Standard Schema validation')
   }
   return async (request) => {

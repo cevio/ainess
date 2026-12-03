@@ -3,14 +3,17 @@
 公开接口和路由示例见[使用手册](README.md)。
 
 - `http` 是 Cordis 服务插件。消费插件声明 `inject: ['http']`，通过 `ctx.http.use()` 和 `ctx.http.route()` 注册 Koa 中间件与显式路由。每次注册归调用方 Fiber，卸载时撤销。`ctx.http.route()` 返回该路由的清理函数。Koa 负责请求与响应，find-my-way 负责匹配。
+- `ctx.http.routeLiteral(method, path, ...middleware)` 将字面路径及其等效 URI 编码交给同一个 HTTP 路由器处理，沿用其大小写与斜杠配置。请求对象保留原始路径，注册与别名随调用方 Fiber 撤销。Controller 运行时和构建工具可复用 `@ainess/http/controllers` 的 `resolveHttpFileRoute()`。
+
 - `defineController(handle)` 和 `defineController({ schema?, handle })` 都生成路由中间件。带有 `handle` 属性的可调用对象也按配置处理。声明时验证 `handle` 和可选 `schema` 的调用形态。`handle` 接收原始 Koa 上下文和 `{ params, query, body }`。提供 Standard Schema 时，先校验一次，再把解析结果作为第二个参数。校验失败抛出 `400`，校验问题附在错误的 `issues` 上。返回值为 `undefined` 时保留 handler 设置的响应。`body` 由前置解析中间件提供。
+- Controller 声明复用 `@ainess/runtime` 的 Standard Schema 能力检查。验证执行和 HTTP 错误映射由本包负责。
 - `@ainess/http/controllers` 的 `loadHttpControllers(ctx, { directory, prefix?, extensions? })` 由消费插件在 `apply()` 中等待。插件声明 `http` 以及各工厂需要的服务注入。默认扫描 `*.controller.js` 和 `*.controller.mjs`。模块默认导出同步工厂，接收调用方 `ctx` 并返回单个 `{ method, middlewares }` 或这些定义组成的非空数组。
 - 常规装配把目录配置放在 `HttpOptions.controllers`。`http` 用同一个路由器加载目录，等待工厂依赖就绪和路由注册完成后才公开 HTTP 服务。目录失败通过 `Fiber.await()` 传播，启动期卸载或配置更新触发的重启会取消旧目录装配。
 - `httpControllers({ directory, prefix?, extensions?, inject? })` 可作为独立 Cordis 插件挂到已安装的 HTTP 服务。两种配置共用目录实现，通过 `inject` 数组声明该批 Controller 工厂需要的其他服务，并在创建插件时校验该数组。
-- 目录装配复用 `@ainess/loader` 的扫描和文件路由语法。先校验整批路径，再导入模块并检查 Controller 定义。文件目录中的 `(group)` 段从 URL 中省略。批量注册归调用方 Fiber，冲突时回滚本批，错误包含文件路径及原因。`[...name]` 只匹配非空剩余路径，并将其作为字符串放在 `request.params[name]`。更具体的通配路由没有剩余路径时，路由器继续寻找同方法的匹配。加载期间卸载插件或撤销必需服务会跳过后续模块导入、剩余工厂及本批注册。
-- `httpListener` 依赖 `http`。应用完成路由装配后再安装监听插件，并用 `Fiber.await()` 等待端口绑定。可选的 `prepare(server, handleHttp)` 在监听前运行，可返回请求处理函数、`onRouteMiss` 和 `onUpgrade` 回退及清理函数。`ctx.http.address()` 返回实际监听地址。
+- 目录装配复用 `@ainess/loader` 的扫描和文件路由语法。先校验整批路径，再导入模块并检查 Controller 定义。文件目录中的 `(group)` 段从 URL 中省略。批量注册归调用方 Fiber，冲突时回滚本批，错误包含文件路径及原因。`[...name]` 只匹配非空剩余路径，并将其作为字符串放在 `request.params[name]`。更具体的通配路由没有剩余路径时，路由器继续寻找同方法的匹配。使用 `@ainess/runtime/cordis` 检查作用域代际。加载期间卸载插件、更新触发重启或撤销必需服务，会跳过后续模块导入、剩余工厂及本批注册。
+- `httpListener` 依赖 `http`。应用完成路由装配后再安装监听插件，并用 `Fiber.await()` 等待端口绑定。可选的 `prepare(server, handleHttp, signal?)` 在监听前运行，可返回请求处理函数、`onRouteMiss` 和 `onUpgrade` 回退及清理函数。调用这些方法时保留适配器对象作为 `this`。监听器传入启动信号，取消时结束等待并在迟到结果返回后调用其 `dispose`。迟到的适配器错误通过 Cordis 日志报告，信号原因除外。`ctx.http.address()` 返回实际监听地址。
 - `onRouteMiss` 随监听 Fiber 生效。请求到达路由器且未匹配时，Koa 中间件链先完成。未接管响应且原始请求流可继续读取时，HTTP 才把原生请求和响应交给回退函数。匹配路由的响应和中间件主动设置的响应归 Koa 处理。
 - `ctx.http.registerUpgrade(handle)` 将协议处理器归属到调用方 Fiber。监听器按请求到达时的注册顺序分发原生 Upgrade，跳过已撤销的处理器。首个同步返回 `true` 的处理方接管 socket。`PreparedHttp.onUpgrade` 处理剩余 Upgrade，未认领的请求返回 `404`，处理器抛错或给出非布尔值时关闭 socket。协议可用共享监听器的 `signal` 感知排空开始。受管处理方可在监听器关闭期限内发送协议关闭帧。回退适配器连接随 HTTP 响应排空后关闭。受管分发独占 Node Server 的 `'upgrade'` 事件，适配器通过公开入口接入。
 - 监听 Fiber 管理 Node HTTP Server、连接和关闭期限。应用先等待监听 Fiber 排空并释放适配器，再卸载根 Fiber。启动失败时释放已获取的资源，保留原始错误。提供者在准备期间卸载时，监听 Fiber 回收已准备的处理函数。
 - `@ainess/http/request-signal` 提供 Node 服务端的 `getHttpRequestSignal()`。监听器为每个请求创建一个信号，连接提前关闭时触发，响应正常完成时清理监听器。相同 Node 运行环境中的适配器和已打包模块共享同一个请求异步上下文。请求上下文之外返回 `undefined`。
-- Cordis 由宿主提供。包依赖 `@ainess/loader`、Koa、koa-compose、find-my-way 和 `@standard-schema/spec` 类型。运行根目录 `pnpm test` 验证真实请求、Controller 校验与目录装配、并发请求取消隔离、注册归属、启动回滚、Upgrade 分发和关闭顺序。
+- Cordis 由宿主提供。包依赖 `@ainess/loader`、`@ainess/runtime` 的 Cordis 装配辅助、Koa、koa-compose、find-my-way 和 `@standard-schema/spec` 类型。运行根目录 `pnpm test` 验证真实请求、Controller 校验与目录装配、并发请求取消隔离、注册归属、启动回滚、Upgrade 分发和关闭顺序。

@@ -1,21 +1,9 @@
+import { hasStandardSchemaValidator } from '@ainess/runtime'
+import type { DependencyName as Dependency, InjectedServices } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 
-type Dependency = keyof Context & string
 export const mountOperation = Symbol('mountModelOperation')
-
-// A dependency is required only when it appears in every possible inject tuple.
-type IncludesDependency<Inject extends readonly Dependency[], Name extends Dependency> =
-  Inject extends readonly [infer First, ...infer Rest extends readonly Dependency[]]
-    ? [First] extends [Name] ? true : IncludesDependency<Rest, Name>
-    : false
-
-type RequiredDependency<Inject extends readonly Dependency[]> = {
-  [Name in Inject[number]]: IncludesDependency<Inject, Name> extends true ? Name : never
-}[Inject[number]]
-
-type InjectedServices<Inject extends readonly Dependency[]> = Pick<Context, RequiredDependency<Inject>>
-  & Partial<Pick<Context, Exclude<Inject[number], RequiredDependency<Inject>>>>
 
 export interface ModelCall<Caller = unknown> {
   readonly caller: Caller
@@ -49,7 +37,7 @@ export function defineModelOperation<
 ): ModelOperationDefinition<ModelOperation<Schema, Caller, Output>> {
   const { schema, execute } = options
   if (typeof execute !== 'function') throw new TypeError('Model operation execute must be a function')
-  if (typeof schema?.['~standard']?.validate !== 'function') {
+  if (!hasStandardSchemaValidator(schema)) {
     throw new TypeError('Model operation schema must provide Standard Schema validation')
   }
   if (options.inject !== undefined && !Array.isArray(options.inject)) {

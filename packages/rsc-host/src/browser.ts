@@ -1,11 +1,12 @@
 import { restoreRscHtmlScripts } from '@ainess/rsc/html/browser'
 import { createRscBrowserDecoder, createRscHttpFunctionTransport } from '@ainess/rsc/flight/browser'
 import { createRscClientModuleLoader } from '@ainess/rsc/flight/modules'
+import { waitForSignal } from '@ainess/runtime'
 import { hydrateRoot, type HydrationOptions } from 'react-dom/client'
 import { createRscNavigationImportMaps } from './browser-import-maps.js'
 import { attachRscHostNavigation, type RscHostBrowserRoot, type RscHostNavigationPage } from './browser-navigation.js'
 import {
-  composePage, pagePayloadId, pageRootId, waitForSignal, type RscHostLayout, type RscHostPagePayload,
+  composePage, pagePayloadId, pageRootId, type RscHostLayout, type RscHostPagePayload,
 } from './page-shape.js'
 
 export type { RscHostLayout } from './page-shape.js'

@@ -1,3 +1,4 @@
+import { captureFiberScope } from '@ainess/runtime/cordis'
 import { importModules } from '@ainess/loader'
 import type { Context } from '@deepseek-ai/cordis'
 import { readModelConfig } from './config.js'
@@ -15,18 +16,12 @@ export async function loadModelDirectory(
 ): Promise<readonly ModelRegistration<string>[]> {
   const loading = new AbortController()
   const { signal } = loading
-  const epochs = new Map([[ctx.fiber, ctx.fiber['_runner'].epoch]])
-  for (let fiber = ctx.fiber.parent.fiber; !epochs.has(fiber); fiber = fiber.parent.fiber) {
-    epochs.set(fiber, fiber['_runner'].epoch)
-  }
-  const owners = [...epochs]
-  // Cordis can defer teardown until a superseded activation yields.
-  const isCancelled = () => signal.aborted
-    || owners.some(([fiber, epoch]) => fiber.uid === null || fiber['_runner'].epoch !== epoch)
+  const scope = captureFiberScope(ctx)
+  const isCancelled = () => signal.aborted || !scope.isCurrent()
   const stopPreparing = ctx.effect(function* () {
     yield () => loading.abort()
     yield ctx.on('internal/plugin', (fiber) => {
-      if (fiber.uid === null && epochs.has(fiber)) loading.abort()
+      if (fiber.uid === null && scope.owns(fiber)) loading.abort()
     })
     yield ctx.on('internal/service', (name) => {
       if ((name === 'models' || Object.hasOwn(ctx.fiber.inject, name)) && ctx.get(name) === undefined) {

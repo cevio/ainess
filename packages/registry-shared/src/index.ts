@@ -1,4 +1,4 @@
-import { rpcPayloadLimit } from '@ainess/rpc'
+import { isRpcDialAddress, rpcPayloadLimit } from '@ainess/rpc'
 import type { RpcAddress } from '@ainess/rpc'
 
 export type { RpcAddress } from '@ainess/rpc'
@@ -51,9 +51,7 @@ export function decodeRegistryMessage(bytes: Uint8Array): unknown {
   }
 }
 
-export function registryAddressKey({ host, port }: RpcAddress): string {
-  return JSON.stringify([host, port])
-}
+export { rpcAddressKey as registryAddressKey } from '@ainess/rpc'
 
 function record(value: unknown): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -81,12 +79,13 @@ function readServices(value: unknown, label: string): string[] {
 }
 
 function readAddress(value: Record<string, unknown>): RpcAddress {
-  const host = readString(field(value, 'host'), 'host')
-  const port = field(value, 'port')
-  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65_535) {
+  const host = field(value, 'host')
+  const address = { host, port: field(value, 'port') }
+  if (!isRpcDialAddress(address)) {
+    readString(host, 'host')
     throw new TypeError('Expected port to be an integer from 1 to 65535')
   }
-  return { host, port }
+  return address
 }
 
 function registrationPrefix({ host, port }: RpcAddress): string {

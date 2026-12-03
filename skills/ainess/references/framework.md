@@ -28,7 +28,7 @@ export default defineApp({
 })
 ```
 
-程序入口可将以下内容保存为 `check.mjs`。运行 `node check.mjs` 应输出 `{ ok: true }`。也可用 CLI 运行同一份配置。 [启动命令](cli.md)
+程序入口可将以下内容保存为 `check.mjs`。运行 `node check.mjs` 应输出 `{ ok: true }`。也可使用 `ainess-start` 运行同一份配置。 [启动命令](app-start.md)
 
 ```js
 import app from './ainess.config.mjs'
@@ -53,4 +53,4 @@ try {
 
 WebSocket 在 `plugins` 中通过 `use(websocket, { routes })` 装配目录，独立端口在 `entries` 中通过 `use(websocketListener, { host, port })` 启动。 [WebSocket 目录装配](websocket.md#按文件装配命名端点)
 
-Controller RSC 页面先用 `buildWeb()` 生成发布目录，再在 `plugins` 中通过 `use(rscClient({ directory }))` 装配。页面复用 `entries` 中的 `httpListener`，可与 `httpNext()` 共用同一端口。 [RSC 网站装配](rsc-client.md)
+Controller RSC 页面先用 `@ainess/rsc-site-build` 的 `buildWeb()` 生成发布目录，再在 `plugins` 中通过 `use(rscClient({ directory }))` 装配。页面复用 `entries` 中的 `httpListener`，可与 `httpNext()` 共用同一端口。 [网站构建](rsc-site-build.md) · [网站装配](rsc-client.md)

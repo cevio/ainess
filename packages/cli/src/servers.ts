@@ -1,3 +1,5 @@
+import { watchShutdown } from '@ainess/app-start/command'
+
 interface ListenAddress {
   host: string
   port: number
@@ -12,14 +14,7 @@ async function serve(
   label: string,
   listen: (signal: AbortSignal) => Promise<ListeningServer | undefined>,
 ): Promise<void> {
-  const startup = new AbortController()
-  const { signal } = startup
-  const shutdown = new Promise<void>(resolve => {
-    signal.addEventListener('abort', () => resolve(), { once: true })
-  })
-  const stop = () => startup.abort()
-  process.on('SIGINT', stop)
-  process.on('SIGTERM', stop)
+  const { signal, shutdown, dispose } = watchShutdown()
   let server: ListeningServer | undefined
   try {
     server = await listen(signal)
@@ -36,8 +31,7 @@ async function serve(
     try {
       await server?.close()
     } finally {
-      process.off('SIGINT', stop)
-      process.off('SIGTERM', stop)
+      dispose()
     }
   }
 }

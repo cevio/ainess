@@ -1,70 +1,57 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import test from 'node:test'
-import {
-  configMessageFrames, decodeConfigMessages, decodeConfigWatchRequest, encodeConfigMessage,
-  encodeConfigWatchRequest, readConfigValue,
-} from '@ainess/config-center-client/protocol'
+import { readConfigValue, watchConfig } from '@ainess/config-center-client'
+import * as compatibility from '@ainess/config-center-client/protocol'
+import * as shared from '@ainess/config-center-shared'
+import { RpcMode, RpcServer } from '@ainess/rpc'
+import { Context } from '@deepseek-ai/cordis'
 
-/** @template T @param {AsyncIterable<T>} source */
-async function collect(source) {
-  const values = []
-  for await (const value of source) values.push(value)
-  return values
-}
+test('the compatibility subpath exports the shared configuration protocol', () => {
+  assert.deepEqual({ ...compatibility }, { ...shared })
+})
 
-test('combines subscriptions for the same namespace and rejects directory paths', () => {
-  const request = {
-    subscriptions: [
-      { namespace: 'app.local', paths: [['rpc', 'port']] },
-      { namespace: 'app.local', paths: [['limits', 'qps'], ['rpc', 'port']] },
-      { namespace: 'shared', paths: [['flags']] },
-    ],
-  }
-  assert.deepEqual(decodeConfigWatchRequest(encodeConfigWatchRequest(request)), {
-    subscriptions: [
-      { namespace: 'app.local', paths: [['rpc', 'port'], ['limits', 'qps']] },
-      { namespace: 'shared', paths: [['flags']] },
-    ],
+test('the pooled watch projects subscriptions without parsing its own request bytes', { timeout: 5_000 }, async t => {
+  const path = ['limits', 'requests']
+  const subscriptions = [{ namespace: 'api', paths: [path, [...path]] }]
+  const request = shared.encodeConfigWatchRequest({ subscriptions })
+  const requestText = Buffer.from(request).toString('utf8')
+  const parseJson = t.mock.method(JSON, 'parse')
+  let watches = 0
+  const server = await RpcServer.listen({
+    host: '127.0.0.1', port: 0,
+    methods: [{
+      name: shared.configWatchMethod,
+      mode: RpcMode.ServerStream,
+      async *handle({ data, signal }) {
+        watches++
+        assert.deepEqual(Buffer.from(data), Buffer.from(request))
+        const aborted = once(signal, 'abort')
+        yield* shared.configMessageFrames(shared.encodeConfigMessage({
+          type: 'snapshot', epoch: 'test', revision: 1,
+          configs: [{ namespace: 'api', values: [{ path, value: 42 }] }],
+        }))
+        await aborted
+      },
+    }],
   })
-  assert.throws(() => decodeConfigWatchRequest(Buffer.from(
-    '{"subscriptions":[{"namespace":"../app","paths":[["port"]]}]}',
-  )), /namespace/)
-})
-
-test('rejects sparse JavaScript paths before opening a watch', () => {
-  const path = ['limits']
-  path.length = 2
-  assert.throws(() => encodeConfigWatchRequest({ subscriptions: [{ namespace: 'app', paths: [path] }] }),
-    /string segments/)
-})
-
-test('reassembles a Unicode snapshot spanning multiple RPC frames', async () => {
-  /** @type {import('@ainess/config-center-client/protocol').ConfigSnapshot} */
-  const snapshot = {
-    type: 'snapshot', epoch: 'test', revision: 12,
-    configs: [{ namespace: 'app', values: [{ path: ['text'], value: '值'.repeat(40_000) }] }],
+  const ctx = new Context()
+  try {
+    const first = ctx.plugin(watchConfig('first', {
+      address: server.address, subscriptions, parse: snapshot => readConfigValue(snapshot, 'api', path),
+    }))
+    const second = ctx.plugin(watchConfig('second', {
+      address: server.address, subscriptions: [{ namespace: 'api', paths: [path] }],
+      parse: snapshot => String(readConfigValue(snapshot, 'api', path)),
+    }))
+    await Promise.all([first.await(), second.await()])
+    assert.equal(ctx.get('first').initial, 42)
+    assert.equal(ctx.get('second').initial, '42')
+    assert.equal(watches, 1)
+    assert.equal(parseJson.mock.calls.filter(({ arguments: [text] }) => text === requestText).length, 0)
+  } finally {
+    parseJson.mock.restore()
+    await ctx.fiber.dispose()
+    await server.close()
   }
-  const frames = [...configMessageFrames(encodeConfigMessage(snapshot))]
-  assert.ok(frames.length > 1)
-  async function* source() { yield* frames }
-  assert.deepEqual(await collect(decodeConfigMessages(source())), [snapshot])
-  async function* truncated() { yield frames[0] }
-  await assert.rejects(collect(decodeConfigMessages(truncated())), /Incomplete/)
-})
-
-test('reads selected values by namespace and keeps null distinct from missing paths', () => {
-  /** @type {import('@ainess/config-center-client/protocol').ConfigSnapshot} */
-  const snapshot = {
-    type: 'snapshot', epoch: 'test', revision: 12,
-    configs: [
-      { namespace: 'billing', values: [{ path: ['limits'], value: { qps: 120, region: null, hosts: ['one'] } }] },
-      { namespace: 'shared', values: [{ path: ['limits', 'qps'], value: 200 }] },
-    ],
-  }
-  assert.equal(readConfigValue(snapshot, 'billing', ['limits', 'qps']), 120)
-  assert.equal(readConfigValue(snapshot, 'shared', ['limits', 'qps']), 200)
-  assert.equal(readConfigValue(snapshot, 'billing', ['limits', 'region']), null)
-  assert.equal(readConfigValue(snapshot, 'billing', ['limits', 'hosts', '0']), 'one')
-  assert.equal(readConfigValue(snapshot, 'billing', ['limits', 'hosts', 'length']), undefined)
-  assert.equal(readConfigValue(snapshot, 'billing', ['limits', 'toString']), undefined)
 })

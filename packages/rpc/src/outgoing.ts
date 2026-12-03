@@ -1,4 +1,5 @@
 import { isAnyArrayBuffer, isUint8Array } from 'node:util/types'
+import { isTimerDelay } from '@ainess/runtime'
 import { observeAbort } from './abort.js'
 import { deferred } from './deferred.js'
 import type { Deferred } from './deferred.js'
@@ -134,7 +135,7 @@ export class OutgoingCalls {
       throw new RpcError('INVALID_ARGUMENT', 'RPC response check must be a function')
     }
     const timeoutMs = options?.timeoutMs
-    if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 0x7fffffff)) {
+    if (timeoutMs !== undefined && !isTimerDelay(timeoutMs)) {
       throw new RpcError('INVALID_ARGUMENT', 'Invalid RPC call timeout')
     }
     const openDeadline = options?.openDeadline

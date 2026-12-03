@@ -413,6 +413,49 @@ test('a withdrawal queued during registration removes the confirmed service befo
   assert.deepEqual(await client.discovery.list({ service: 'orders' }), [])
 })
 
+test('queue cancellation preserves started writes and skips pending ledger changes before replay', async (t) => {
+  const entered = deferred()
+  const acknowledgement = deferred()
+  t.after(() => acknowledgement.resolve(undefined))
+  const server = await startRegistry(t, {
+    async register(request) {
+      if (request.services.includes('orders')) {
+        entered.resolve(undefined)
+        await acknowledgement.promise
+      }
+    },
+  })
+  const client = await RegistryClient.connect(server.address)
+  t.after(() => client.close())
+
+  const active = new AbortController()
+  const queued = new AbortController()
+  const accepted = client.discovery.register(orders, { queueSignal: active.signal })
+  await entered.promise
+  const removing = client.discovery.unregister(orders, { queueSignal: queued.signal })
+  const adding = client.discovery.register(refunds, { queueSignal: queued.signal })
+  const reason = new Error('superseded')
+  const cancelled = Promise.all([
+    assert.rejects(removing, { code: 'CANCELLED', cause: reason }),
+    assert.rejects(adding, { code: 'CANCELLED', cause: reason }),
+  ])
+
+  active.abort()
+  queued.abort(reason)
+  acknowledgement.resolve(undefined)
+  assert.deepEqual(await accepted, { registered: ['orders'] })
+  await cancelled
+  assert.equal(client.state, 'ready')
+  assert.deepEqual(await client.discovery.list({ service: 'orders' }), [address])
+  assert.deepEqual(await client.discovery.list({ service: 'refunds' }), [])
+
+  await server.disconnect()
+  await waitFor(() => client.state === 'reconnecting')
+  await waitFor(() => client.state === 'ready')
+  assert.deepEqual(await client.discovery.list({ service: 'orders' }), [address])
+  assert.deepEqual(await client.discovery.list({ service: 'refunds' }), [])
+})
+
 test('closing during replay cancels the candidate connection and leaves the client closed', async (t) => {
   let restoring = false
   const server = await startRegistry(t, {

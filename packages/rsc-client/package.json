@@ -1,11 +1,19 @@
 {
   "name": "@ainess/rsc-client",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
-  "files": ["dist"],
+  "files": [
+    "dist/builder.js",
+    "dist/builder.d.ts",
+    "dist/index.js",
+    "dist/index.d.ts",
+    "dist/manifest.js",
+    "dist/manifest.d.ts"
+  ],
   "exports": {
     ".": "./dist/index.js",
-    "./build": "./dist/builder.js"
+    "./build": "./dist/builder.js",
+    "./manifest": "./dist/manifest.js"
   },
   "scripts": {
     "build": "tsc",
@@ -14,19 +22,16 @@
   "engines": { "node": "^22.13.0 || >=24.11.0" },
   "dependencies": {
     "@ainess/http": "workspace:^",
-    "@ainess/loader": "workspace:^",
     "@ainess/rsc": "workspace:^",
-    "@ainess/rsc-build": "workspace:^",
     "@ainess/rsc-host": "workspace:^",
-    "esbuild": "0.28.2",
-    "oxc-parser": "0.161.0",
-    "react-is": "19.3.1"
+    "@ainess/runtime": "workspace:*",
+    "react-is": "catalog:"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "catalog:",
-    "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "react-server-dom-webpack": "19.3.1"
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "react-server-dom-webpack": "catalog:"
   },
   "devDependencies": {
     "@ainess/framework": "workspace:^",

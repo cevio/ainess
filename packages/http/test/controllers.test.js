@@ -316,11 +316,12 @@ test('stops the controller batch when a factory disposes its own scope', async (
   await missing.text()
 })
 
-for (const owner of ['controller', 'dependency']) {
-  test(`disposing the ${owner} during a module import skips later imports and routes`, {
+for (const interruption of ['controller disposal', 'dependency disposal', 'controller update']) {
+  test(`${interruption} during a module import skips later imports and routes`, {
     timeout: 5_000,
   }, async (t) => {
-    const directory = await mkdtemp(join(tmpdir(), 'ainess-controller-dispose-'))
+    const directory = await mkdtemp(join(tmpdir(), 'ainess-controller-interruption-'))
+    const replacement = join(directory, 'replacement')
     const key = `ainess-controller-test:${directory}`
     const gate = new EventEmitter()
     Reflect.set(globalThis, key, gate)
@@ -351,25 +352,35 @@ for (const owner of ['controller', 'dependency']) {
       Reflect.get(globalThis, ${JSON.stringify(key)}).emit('later-import')
       export default () => ({ method: 'GET', middlewares: [() => {}] })
     `)
+    await mkdir(replacement)
+    await writeFile(join(replacement, 'new.controller.mjs'), `
+      export default () => ({ method: 'GET', middlewares: [request => { request.body = 'updated' }] })
+    `)
     await app.plugin(http).await()
     const dependency = await provideGreeting(app)
     await app.plugin(httpListener, { host, port: 0 }).await()
     const importing = once(gate, 'importing', { signal: AbortSignal.timeout(3_000) })
     const routes = app.plugin({
       inject: ['http', 'greeting'],
-      apply(ctx) {
-        return loadHttpControllers(ctx, { directory })
+      /** @param {Context} ctx @param {import('@ainess/http/controllers').HttpControllersOptions} options */
+      apply(ctx, options) {
+        return loadHttpControllers(ctx, options)
       },
-    })
+    }, { directory, extensions: ['.mjs'] })
     await importing
-    const disposed = (owner === 'controller' ? routes : dependency).dispose()
+    const interrupt = interruption === 'controller update'
+      ? routes.update({ directory: replacement, extensions: ['.mjs'] }, true)
+      : (interruption === 'controller disposal' ? routes : dependency).dispose()
     gate.emit('continue')
-    await disposed
+    await interrupt
     await routes.await()
     assert.equal(laterImport.mock.callCount(), 0)
     assert.equal(factory.mock.callCount(), 0)
     const missing = await fetch(origin(app))
     assert.equal(missing.status, 404)
     await missing.text()
+    if (interruption === 'controller update') {
+      assert.equal(await (await fetch(origin(app) + '/new')).text(), 'updated')
+    }
   })
 }

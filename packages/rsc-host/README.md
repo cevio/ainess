@@ -16,12 +16,12 @@
 
 | 选项 | 契约 |
 | --- | --- |
-| `builds` | 以 `{ directory, renderer, functions? }` 注册不可变产物。宿主从实际清单读取模块、构建、入口和函数 ID。同一个模块可以同时注册多个不同的构建。渲染器实现 `RscRenderer`，函数调用器实现 `RscFunctionInvoker`。 |
+| `builds` | 以 `{ directory, renderer, functions?, artifact? }` 注册不可变产物。可传同一进程的 `openRscArtifact()` 句柄，并以 `artifact.root` 作为 `directory`。宿主从实际清单读取模块、构建、入口和函数 ID。同一个模块可以同时注册多个不同的构建。渲染器实现 `RscRenderer`，函数调用器实现 `RscFunctionInvoker`。 |
 | `assetsPath` | 公开资源的根相对路径，如 `/rsc-assets`。占用其下的 GET 和 HEAD，按版本提供清单中的公开文件。路径使用字母、数字、点、下划线、连字符和 `~`，每段有实际名称。 |
 | `pages` | 每页指定 `path`、浏览器入口 `clientEntry` 和 `resolve(request, signal)`。该回调返回 `{ slots, title?, lang?, nonce? }`。每个 slot 指定 `{ target: { moduleId, buildId, entryId }, input, context }`。宿主按 slot 的位置为每次渲染分配独立的 React ID 前缀。可选 `importMap` 解析浏览器裸模块名，可选 `layout(views)` 渲染有序的 slot。 |
 | `action` | 可选 `{ path, authorize, maxRequestBytes? }`。在这条 POST 路由上，宿主先调用 `authorize(request, target)`，再读取参数并分派到匹配的模块、构建和函数。回调返回服务端上下文，也可抛出 HTTP 错误。请求参数默认至多 64 KiB。 |
 | `maxInlineFlightBytes` | 页面允许内联的原始 Flight 字节总数，默认 1 MiB，需为正安全整数。超限会停止当前页面流并取消渲染。 |
-| `maxDeferredScriptBytes` | 每个页面内组件脚本的原始 HTML 总字节预算，默认 4 MiB，需为正安全整数。超限会取消页面渲染。 |
+| `maxDeferredScriptBytes` | 每个页面内组件脚本的原始 HTML 总字节预算，默认 4 MiB，需为正安全整数。配置无效时，挂载以 `TypeError` 拒绝。超限会取消页面渲染。 |
 | `signal` | 启动信号。取消会阻止发布路由或回滚本次注册。 |
 
 页面的浏览器入口可用根相对路径或 HTTP URL。页面回调可读取应用自己的身份和输入，`context` 随该次服务端调用传递。宿主从选中的构建生成资源位置，按清单的 `styles` 顺序加载样式表。省略 `styles` 或写 `[]` 表示该构建无需挂载样式。其他公开文件可通过资源 URL 获取。选中的入口未注册时返回 404，重复构建或冲突路由在挂载阶段报错。路由冲突会清理本次已注册的路由。
@@ -42,7 +42,7 @@
 
 SSR 页面默认采用 `Cache-Control: no-store`，可由现有 HTTP 中间件预设。宿主为它生成的脚本添加 `nonce`。浏览器入口使用与服务端相同的 `layout(views)`，默认按 slot 顺序插入有 key 的 Suspense 边界。宿主和远程渲染器使用相同的开发或生产 Flight 模式。浏览器入口的 `signal` 可取消等待水合、页面更新和 Server Functions 调用。应用按自己的生命周期调用 `root.unmount()`。
 
-每份构建挂载时扫描和校验一次。宿主按实际请求加载构建的 SSR 客户端模块。宿主关闭时撤销路由并通知正在执行的页面和函数停止，连接和 Worker 由创建它们的 Fiber 管理。重新部署可以为新产物分配新构建 ID，同时显式注册仍有客户端引用的旧构建。
+按目录挂载时，宿主扫描和校验该构建一次。传入已验证句柄时，宿主复用原清单并检查运行时兼容性。宿主按实际请求加载构建的 SSR 客户端模块。宿主关闭时撤销路由并通知正在执行的页面和函数停止，连接和 Worker 由创建它们的 Fiber 管理。重新部署可以为新产物分配新构建 ID，同时显式注册仍有客户端引用的旧构建。
 
 水合入口先按文档基址检查初始 import map，通过后才解码 Flight、加载客户端构建、恢复脚本位置并挂载 React 根。校验失败时可以修正映射，再调用 `hydrateRscHostPage()`。客户端导航会在加载目标页面的构建前追加所需的映射。目标页面的 URL、相对模块键和 scope 按目标页面地址解析，裸模块名保持原名。相同 scope 内重复声明同一绑定会复用已有映射，改绑已有键会拒绝导航。新脚本沿用首份文档的 CSP nonce。应用应给独立构建使用各自的资源 scope，并把共享 React 指向同一份实例。浏览器已经解析的模块会沿用原结果，部署时须先登记新映射再首次加载对应模块。 [HTML 标准中的 import map 合并](https://html.spec.whatwg.org/multipage/webappapis.html#merge-existing-and-new-import-maps)
 

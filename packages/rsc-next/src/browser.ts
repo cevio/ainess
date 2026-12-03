@@ -1,8 +1,9 @@
 import { createRscBrowserDecoder, createRscHttpFunctionTransport } from '@ainess/rsc/flight/browser'
 import { createRscClientModuleLoader } from '@ainess/rsc/flight/modules'
 import { restoreRscHtmlScripts } from '@ainess/rsc/html/browser'
+import { waitForSignal } from '@ainess/runtime'
 import * as reactDomClient from 'react-dom/client'
-import type { HydrationOptions } from 'react-dom/client'
+import type { HydrationOptions, Root } from 'react-dom/client'
 import type { RscNextBrowserBuild, RscNextFragment, RscNextNavigationFragment } from './types.js'
 
 export interface RscNextHydrationOptions extends Pick<HydrationOptions, 'onRecoverableError'> {
@@ -10,21 +11,23 @@ export interface RscNextHydrationOptions extends Pick<HydrationOptions, 'onRecov
   readonly loadBuild?: (build: RscNextBrowserBuild) => unknown
 }
 
-async function waitForHydration<T>(result: PromiseLike<T>, signal: AbortSignal): Promise<T> {
-  signal.throwIfAborted()
-  let abort!: () => void
-  const cancellation = new Promise<never>((_resolve, reject) => {
-    abort = () => reject(signal.reason)
-    signal.addEventListener('abort', abort, { once: true })
-  })
+async function attachIsland(caller: AbortSignal, attach: (signal: AbortSignal) => Promise<Root>): Promise<() => void> {
+  caller.throwIfAborted()
+  const lifetime = new AbortController()
   try {
-    return await Promise.race([result, cancellation])
-  } finally {
-    signal.removeEventListener('abort', abort)
+    const root = await attach(AbortSignal.any([caller, lifetime.signal]))
+    return () => {
+      if (lifetime.signal.aborted) return
+      lifetime.abort()
+      root.unmount()
+    }
+  } catch (error) {
+    lifetime.abort(error)
+    throw error
   }
 }
 
-function decodeIsland(
+async function decodeIsland(
   element: HTMLElement, { browserBuild, mode, actionPath }: Pick<RscNextFragment, 'browserBuild' | 'mode' | 'actionPath'>,
   stream: ReadableStream<Uint8Array>, signal: AbortSignal, options: RscNextHydrationOptions,
 ) {
@@ -37,35 +40,33 @@ function decodeIsland(
   const decode = createRscBrowserDecoder(load, {
     mode, functions: actionPath ? { request: createRscHttpFunctionTransport(actionPath), signal } : undefined,
   })
-  return waitForHydration(decode(stream), signal)
+  signal.throwIfAborted()
+  const model = await waitForSignal(decode(stream), signal)
+  signal.throwIfAborted()
+  return model
 }
 
 /** This entry runs in the browser runtime used by independently built Ainess components. */
-export async function hydrateRscNextIsland(
+export function hydrateRscNextIsland(
   element: HTMLElement,
   fragment: Omit<RscNextFragment, 'html'>,
-  signal: AbortSignal,
+  caller: AbortSignal,
   options: RscNextHydrationOptions = {},
 ): Promise<() => void> {
-  signal.throwIfAborted()
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(Uint8Array.from(atob(fragment.flight), character => character.charCodeAt(0)))
-      controller.close()
-    },
+  return attachIsland(caller, async signal => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.from(atob(fragment.flight), character => character.charCodeAt(0)))
+        controller.close()
+      },
+    })
+    const model = await decodeIsland(element, fragment, stream, signal, options)
+    await restoreRscHtmlScripts(element, signal)
+    signal.throwIfAborted()
+    return reactDomClient.hydrateRoot(element, model, {
+      identifierPrefix: fragment.id, onRecoverableError: options.onRecoverableError,
+    })
   })
-  const model = await decodeIsland(element, fragment, stream, signal, options)
-  await restoreRscHtmlScripts(element, signal)
-  signal.throwIfAborted()
-  const root = reactDomClient.hydrateRoot(element, model, {
-    identifierPrefix: fragment.id, onRecoverableError: options.onRecoverableError,
-  })
-  let disposed = false
-  return () => {
-    if (disposed) return
-    disposed = true
-    root.unmount()
-  }
 }
 
 function recordFlight(source: ReadableStream<Uint8Array>) {
@@ -113,7 +114,8 @@ function replayFlight(source: ReadableStream<Uint8Array>, signal: AbortSignal): 
     },
     async pull(controller) {
       try {
-        if (index === chunks.length && !(await waitForHydration(read(), signal))) {
+        signal.throwIfAborted()
+        if (index === chunks.length && !(await waitForSignal(read(), signal))) {
           if (!stopped) controller.close()
           stop()
           return
@@ -130,27 +132,17 @@ function replayFlight(source: ReadableStream<Uint8Array>, signal: AbortSignal): 
 }
 
 /** Mounts a navigation model as soon as its Flight root is available. */
-export async function mountRscNextIsland(
+export function mountRscNextIsland(
   element: HTMLElement, fragment: RscNextNavigationFragment, caller: AbortSignal,
   options: RscNextHydrationOptions = {},
 ): Promise<() => void> {
-  caller.throwIfAborted()
-  const lifetime = new AbortController()
-  const signal = AbortSignal.any([caller, lifetime.signal])
-  try {
+  return attachIsland(caller, async signal => {
     const model = await decodeIsland(element, fragment, replayFlight(fragment.flight, signal), signal, options)
     signal.throwIfAborted()
     const root = reactDomClient.createRoot(element, {
       identifierPrefix: fragment.id, onRecoverableError: options.onRecoverableError,
     })
     root.render(model)
-    return () => {
-      if (lifetime.signal.aborted) return
-      lifetime.abort()
-      root.unmount()
-    }
-  } catch (error) {
-    lifetime.abort(error)
-    throw error
-  }
+    return root
+  })
 }

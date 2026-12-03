@@ -66,13 +66,13 @@ export default defineApp({
 - `initialTimeoutMs` 默认 `5000`，覆盖建连、选址及首份配置等待。`idleTimeoutMs` 默认 `30000`，覆盖每个 RPC 数据帧间的等待。两者都是 1 至 2147483647 的整数。`onError(error)` 可接管运行诊断，默认记录在 Cordis 日志中。诊断回调失败后，订阅继续运行。
 - `WatchedConfig<T>` 提供固定的 `initial`、读取最新已校验候选的 `latest()`，以及 `onChange(listener)`。监听函数收到注册后的实际变更，参数是整个业务配置，返回函数可取消监听。应用在异步启动后可以用 `latest()` 补齐启动中到达的更新，并自行管理异步热切换和局部重启的顺序。
 - `readConfigValue(snapshot, namespace, path)` 在本地投影中按命名空间和路径段取值，也支持取已订阅父对象或数组内的子项。缺失返回 `undefined`，YAML 空值保留为 `null`。主入口还导出 `ConfigPath`、`ConfigSnapshot`、`ConfigSubscription`、`ConfigValue` 和 `WatchConfigOptions`。
-- `@ainess/config-center-client/protocol` 提供 `configWatchMethod`、`configCenterServiceId`、`ConfigWatchRequest`、`ConfigMessage` 与对应版本和值类型，供 Server 或自定义端点复用。`encodeConfigWatchRequest()` 和 `decodeConfigWatchRequest()` 编解码单帧请求。`encodeConfigMessage()`、`configMessageFrames()` 和 `decodeConfigMessages()` 编解码带长度前缀的流式消息，单条消息限 8 MiB。路径比较、取值和文件映射校验也使用该入口的共享函数。
+- `@ainess/config-center-client/protocol` 从 [配置中心共享协议](../config-center-shared/README.md) 重导出 `configWatchMethod`、`configCenterServiceId`、`ConfigWatchRequest`、`ConfigMessage` 与对应版本和值类型，供 Server 或自定义端点复用。`encodeConfigWatchRequest()` 和 `decodeConfigWatchRequest()` 编解码单帧请求。`encodeConfigMessage()`、`configMessageFrames()` 和 `decodeConfigMessages()` 编解码带长度前缀的流式消息，单条消息限 8 MiB。路径比较、取值和文件映射校验也使用该入口的共享函数。
 
 ## 生命周期
 
-每次插件激活占用一条配置 TCP 连接，订阅列表可包含多份配置。首份快照校验失败时拒绝激活。工作中的流断开或空闲超时后，以带抖动的退避重连。Registry 模式每次重新选址，重订阅用新快照完整替换投影，包括补齐删除。
+同一根 Context 内，相同显式地址或同一 Registry 实例、相同规范化订阅和相同 `idleTimeoutMs` 的视图共用一条配置 TCP 连接和 Watch。准备请求时生成的已校验订阅用于本地投影，对应的字节用于匹配共享流和发送。订阅列表可包含多份配置。每个视图独立应用 `parse`、`initialTimeoutMs` 与 `onError`，其首份快照校验失败时拒绝该视图激活。工作中的流断开或空闲超时后，以带抖动的退避重连。Registry 模式每次重新选址，重订阅用新快照完整替换投影，包括补齐删除。
 
-收到的增量作为一批更新原始投影，再由应用校验。校验失败保留最近成功的业务候选，以后的变更继续基于已收到的投影。实际正在运行的值、重启门槛和失败处理由消费插件记录。启动取消、Registry 注入撤销、插件卸载及应用停止都会关闭相应的 Watch 和连接。
+收到的增量作为一批更新原始投影，再由应用校验。校验失败保留最近成功的业务候选，以后的变更继续基于已收到的投影。实际正在运行的值、重启门槛和失败处理由消费插件记录。启动取消、Registry 注入撤销、插件卸载及应用停止释放相应视图，最后一个视图离开时关闭 Watch 和连接。
 
 直接在首份快照尚未到达时调用 Cordis 的 `Fiber.restart()`，Cordis 会先等待本次激活结束。等待首份快照的时限由 `initialTimeoutMs` 控制。
 

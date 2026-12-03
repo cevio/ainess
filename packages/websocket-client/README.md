@@ -45,6 +45,8 @@ export function connectEcho(url, showMessage) {
 
 `connectWebSocketEndpoint(url, options?)` 返回 `WebSocketEndpointClient`。`WebSocketEndpointClientOptions` 沿用原生客户端的连接、重试、子协议和取消选项。`onOpen`、`onClose` 和 `onError` 收到命名客户端。
 
+命名客户端为全部响应流共用 `maxBufferedBytes` 和 `maxBufferedChunks`。默认最多排队 `8 MiB` 的 UTF-8 帧和 `4096` 个分片，两项均接受 `1` 到 `2_147_483_647` 的整数。已收到终态但尚未读完的分片仍占用容量。读取或调用迭代器的 `return()` 会归还容量。有读者在等待时，分片直接交付。因新分片超限时，客户端以 `RESOURCE_EXHAUSTED` 结束该次调用、尝试发送取消帧并清理该流的队列。其他调用可继续执行。
+
 | 接口 | 行为 |
 | --- | --- |
 | `call<Result>(name, data?, options?)` | 返回 `Promise<Result>`。提供 `input` 时使用客户端流。 |
@@ -59,4 +61,4 @@ export function connectEcho(url, showMessage) {
 
 ## 验证
 
-运行根目录 `pnpm test`。也可先运行 `pnpm --filter @ainess/websocket-client build`，再执行 `node --test packages/websocket-client/test/*.test.js`。服务端的真实重启和二进制回显测试是 `packages/websocket/test/client.test.js`。
+运行根目录 `pnpm test`。也可先运行 `pnpm --filter @ainess/websocket-client build`，再执行 `node --test packages/websocket-client/test/*.test.js`。真实重启和二进制回显见 `packages/websocket/test/client.test.js`，慢读响应和接收预算见 `packages/websocket/test/endpoint.test.js`。

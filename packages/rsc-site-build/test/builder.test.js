@@ -1,16 +1,21 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import files, { mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { once } from 'node:events'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { defineApp, use } from '@ainess/framework'
 import { http } from '@ainess/http'
-import { startRscWorker } from '@ainess/rsc/worker'
+import { openRscArtifact } from '@ainess/rsc/artifact'
+import { startRscArtifactWorker } from '@ainess/rsc/worker'
 import { rscClient } from '@ainess/rsc-client'
-import { buildWeb } from '../dist/builder.js'
+import { buildWeb } from '@ainess/rsc-site-build'
+
+const localRequire = createRequire(import.meta.url)
+const webRuntime = localRequire.resolve('@ainess/rsc-client')
+const runtimeRequire = createRequire(webRuntime)
 
 /**
  * @param {import('node:test').TestContext} t
@@ -19,7 +24,15 @@ import { buildWeb } from '../dist/builder.js'
 async function project(t, files) {
   const root = await mkdtemp(join(tmpdir(), 'ainess-web-builder-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  await symlink(fileURLToPath(new URL('../node_modules/', import.meta.url)), join(root, 'node_modules'), 'junction')
+  const dependencies = join(root, 'node_modules')
+  await mkdir(join(dependencies, '@ainess'), { recursive: true })
+  await Promise.all([
+    symlink(dirname(dirname(webRuntime)), join(dependencies, '@ainess/rsc-client'), 'junction'),
+    ...['http', 'rsc'].map(name => symlink(dirname(dirname(localRequire.resolve('@ainess/' + name))),
+      join(dependencies, '@ainess', name), 'junction')),
+    ...['react', 'react-dom', 'react-server-dom-webpack'].map(name =>
+      symlink(dirname(runtimeRequire.resolve(name + '/package.json')), join(dependencies, name), 'junction')),
+  ])
   for (const [file, contents] of Object.entries(files)) {
     const target = join(root, file)
     await mkdir(dirname(target), { recursive: true })
@@ -67,6 +80,61 @@ test('build registers imported controller JSX by file route without evaluating c
   const rsc = JSON.parse(await readFile(join(options.outputDir, 'rsc/rsc-manifest.json'), 'utf8'))
   assert.deepEqual([...rsc.entries].sort(), [...new Set(paths.values())].sort())
   assert.ok(!(await readdir(options.outputDir)).includes('.entries'))
+})
+
+test('checks a shared page file once per Controller compilation', async t => {
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import { Home, Alternate } from '../pages/Shared.js'
+      export default () => ({ method: 'GET', middlewares: [request => request.query.alternate
+        ? renderPage(request, <Alternate />) : renderPage(request, <Home />)] })`,
+    'src/controllers/other.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import { Home as Page } from '../pages/Shared'
+      export default () => ({ method: 'GET', middlewares: [request => renderPage(request, <Page />)] })`,
+    'src/pages/Shared.tsx': 'export function Home() { return null }\nexport function Alternate() { return null }',
+    'site/layout.tsx': 'export default function Layout({ children }) { return <main>{children}</main> }',
+  })
+  const shared = await realpath(join(options.root, 'src/pages/Shared.tsx'))
+  let reads = 0
+  const originalRead = files.readFile
+  /** @param {Parameters<typeof files.readFile>} args */
+  function observeRead(...args) {
+    if (args[0] === shared) reads++
+    return Reflect.apply(originalRead, files, args)
+  }
+  const read = t.mock.method(files, 'readFile', observeRead)
+  syncBuiltinESMExports()
+  t.after(() => {
+    read.mock.restore()
+    syncBuiltinESMExports()
+  })
+
+  const first = await buildWeb(options)
+  // Controller preflight and the independent RSC compilation each inspect the source once.
+  assert.equal(reads, 2)
+  assert.equal(first.pages.length, 3)
+  assert.equal(new Set(first.pages.map(page => page.entryId)).size, 2)
+
+  await buildWeb({ ...options, buildId: 'two', outputDir: join(options.root, 'next-publication') })
+  assert.equal(reads, 4)
+})
+
+test('rejecting a shared client component reports both Controller locations', async t => {
+  const source = `import { renderPage } from '@ainess/rsc-client'
+    import Page from '../pages/Shared.js'
+    export default request => renderPage(request, <Page />)`
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': source,
+    'src/controllers/other.controller.tsx': '\n' + source,
+    'src/pages/Shared.tsx': "'use client'; export default function Page() { return null }",
+    'site/layout.tsx': 'export default function Layout({ children }) { return <main>{children}</main> }',
+  })
+  await assert.rejects(buildWeb(options), error => {
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /index\.controller\.tsx:3:\d+.*must be a server component/)
+    assert.match(error.message, /other\.controller\.tsx:4:\d+.*must be a server component/)
+    return true
+  })
 })
 
 test('unresolvable page JSX identifies its source position and leaves the output unpublished', async t => {
@@ -234,10 +302,8 @@ test('validates the actual page component when a module re-exports it', async t 
         'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
       })
       const manifest = await buildWeb(options)
-      const startWorker = () => startRscWorker(new URL('../dist/worker.js', import.meta.url), {
-        workerData: join(options.outputDir, manifest.rscDirectory),
-        signal: t.signal,
-      })
+      const artifact = await openRscArtifact(join(options.outputDir, manifest.rscDirectory), { signal: t.signal })
+      const startWorker = () => startRscArtifactWorker(artifact, { signal: t.signal })
       if (!valid) {
         await assert.rejects(startWorker().then(worker => worker.close()), /index\.ts.*server component/)
         return

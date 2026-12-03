@@ -1,10 +1,11 @@
 import { addAbortListener } from 'node:events'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { configCenterServiceId, configWatchMethod, decodeConfigWatchRequest } from '@ainess/config-center-client/protocol'
+import { configCenterServiceId, configWatchMethod, decodeConfigWatchRequest } from '@ainess/config-center-shared'
 import { listenMicro, type MicroServer } from '@ainess/micro'
 import { RegistryClient } from '@ainess/registry-client'
 import { RpcMode, type RpcAddress } from '@ainess/rpc'
+import { isTimerDelay } from '@ainess/runtime'
 import { ConfigFiles } from './files.js'
 import { ConfigSubscriptions } from './subscriptions.js'
 
@@ -19,7 +20,7 @@ export interface ConfigCenterServerOptions extends Partial<RpcAddress> {
 }
 
 function interval(name: string, value: number): number {
-  if (!Number.isInteger(value) || value < 1 || value > 2_147_483_647) {
+  if (!isTimerDelay(value)) {
     throw new RangeError(name + ' must be an integer from 1 to 2147483647')
   }
   return value
@@ -37,9 +38,11 @@ export class ConfigCenterServer {
   static async listen(options: ConfigCenterServerOptions): Promise<ConfigCenterServer> {
     const {
       registry: registryAddress, host, port, directory,
-      debounceMs = 75, rescanIntervalMs = 5000, heartbeatMs = 10_000, signal, onError,
+      debounceMs: debounce = 75, rescanIntervalMs: rescan = 5000, heartbeatMs = 10_000, signal, onError,
     } = options
     const subscriptions = new ConfigSubscriptions(interval('heartbeatMs', heartbeatMs))
+    const debounceMs = interval('debounceMs', debounce)
+    const rescanIntervalMs = interval('rescanIntervalMs', rescan)
     const registry = await RegistryClient.connect(registryAddress, { signal })
     const cancelRegistration = signal && addAbortListener(signal, () => {
       // Config Center owns the control connection, so closing it cancels any pending registration.
@@ -49,8 +52,8 @@ export class ConfigCenterServer {
     try {
       files = await ConfigFiles.open({
         directory: resolve(directory ?? join(homedir(), '.registry', 'configs')),
-        debounceMs: interval('debounceMs', debounceMs),
-        rescanIntervalMs: interval('rescanIntervalMs', rescanIntervalMs),
+        debounceMs,
+        rescanIntervalMs,
         signal,
         onError,
       }, (namespace, document) => subscriptions.commit(namespace, document))

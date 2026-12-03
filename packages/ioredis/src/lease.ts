@@ -1,3 +1,4 @@
+import { maximumTimerDelay } from '@ainess/runtime'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   createLock,
@@ -141,7 +142,7 @@ export function resolveRedisLockOptions(options: RedisLockOptions): Required<Red
   // Redlock reserves two milliseconds for Redis expiry resolution even for a short lease.
   if (ttlMs < 3) throw new RangeError('ttlMs must be at least 3 milliseconds')
   assertPositiveInteger(retryDelayMs, 'retryDelayMs')
-  if (ttlMs > 2_147_483_647 || retryDelayMs > 2_147_483_647) {
+  if (ttlMs > maximumTimerDelay || retryDelayMs > maximumTimerDelay) {
     throw new RangeError('ttlMs and retryDelayMs must fit in a Node.js timer')
   }
   if (!Number.isSafeInteger(retryAttempts) || retryAttempts < 0) {

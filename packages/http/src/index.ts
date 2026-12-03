@@ -5,8 +5,11 @@ import Koa from 'koa'
 import compose from 'koa-compose'
 import { httpControllers, type HttpControllerDirectoryOptions } from './controllers.js'
 import { createListener, type HttpHandler, type HttpListenerOptions, type HttpUpgradeHandler } from './listener.js'
-import { findRoute, registerHttpRoute, registerRoute, type HttpRouter } from './route.js'
-import { waitForControllerActivation, watchStartupInterruption } from './startup.js'
+import {
+  escapeLiteralHttpPath, findRoute, registerHttpRoute, registerRoute, resolveLiteralHttpPath,
+  type HttpRouter, type RouteOptions,
+} from './route.js'
+import { waitForFiberActivation, watchStartupInterruption } from '@ainess/runtime/cordis'
 
 export { defineController, type HttpControllerInput, type HttpControllerOptions } from './controller.js'
 export type {
@@ -42,6 +45,7 @@ class Http extends Service {
   private readonly handle: HttpHandler
   private readonly middleware = new Map<symbol, Koa.Middleware>()
   private readonly upgrades = new Map<symbol, HttpUpgradeHandler>()
+  private literalAliases = 0
   private readonly router: HttpRouter
   private readonly state: {
     chain: Koa.Middleware
@@ -54,17 +58,18 @@ class Http extends Service {
     const koa = new Koa(options.koa)
     const router = this.router = findMyWay(options.router)
     koa.use(async (request, next) => {
-      const fallback = this.state.listener?.onRouteMiss
+      const listener = this.state.listener
       let missed = false
       await this.state.chain(request, async () => {
         const method = request.method as HttpMethod
-        const path = request.path
+        const path = this.literalAliases ? resolveLiteralHttpPath(router, method, request.path) : request.path
         const route = findRoute(router, method, path) ?? (method === 'HEAD' ? findRoute(router, 'GET', path) : null)
         if (route) return route.store.handle(Object.assign(request, { params: route.params }), next)
         missed = true
         return next()
       })
-      if (fallback && missed && canUseRouteFallback(request)) {
+      const fallback = missed && canUseRouteFallback(request) ? listener?.onRouteMiss : undefined
+      if (fallback) {
         request.respond = false
         // Reset Koa's default status and let Node choose the final reason phrase.
         request.res.statusCode = 200
@@ -93,7 +98,7 @@ class Http extends Service {
       if (cancelled) return
 
       loading = scope.plugin(plugin)
-      await waitForControllerActivation(ctx, loading)
+      await waitForFiberActivation(ctx, loading)
       if (!cancelled && loading.uid === null) throw new Error('HTTP controller directory was disposed during startup')
     } finally {
       unwatch()
@@ -122,11 +127,23 @@ class Http extends Service {
     return this[registerRoute](method, path, middleware)
   }
 
+  routeLiteral(
+    method: HttpMethod,
+    path: string,
+    ...middleware: [HttpRouteMiddleware, ...HttpRouteMiddleware[]]
+  ): Disposable<void | Promise<void>> {
+    if (typeof path !== 'string' || !path.startsWith('/') || /[*?#\\\u0000-\u001f]/.test(path)) {
+      throw new TypeError('Invalid literal HTTP route path')
+    }
+    const encodedLiteral = encodeURI(path) !== path.split('/').map(encodeURIComponent).join('/')
+    return this[registerRoute](method, escapeLiteralHttpPath(path), middleware, { encodedLiteral })
+  }
+
   [registerRoute](
     method: HttpMethod,
     path: string,
     middleware: HttpRouteMiddleware[],
-    catchAllName?: string,
+    options?: RouteOptions,
   ): Disposable<void | Promise<void>> {
     if (typeof method !== 'string') throw new TypeError('An HTTP route must use one method')
     if (typeof path !== 'string' || !path.startsWith('/') || path.includes('?') || path.includes('#')) {
@@ -135,10 +152,16 @@ class Http extends Service {
     if (!middleware.length) throw new TypeError('An HTTP route requires at least one middleware')
     const { router } = this
     const handle = compose(middleware)
-    return this.ctx.effect(
-      () => registerHttpRoute(router, method, path, handle, catchAllName),
-      `http.route(${method} ${path})`,
-    )
+    const register = () => registerHttpRoute(router, method, path, handle, options)
+    return this.ctx.effect(() => {
+      const remove = register()
+      if (!options?.encodedLiteral) return remove
+      this.literalAliases++
+      return () => {
+        this.literalAliases--
+        remove()
+      }
+    }, `http.route(${method} ${path})`)
   }
 
   address(): AddressInfo | null {
@@ -176,9 +199,7 @@ class Http extends Service {
       if (state.listener === listener) state.listener = undefined
     })
     const startup = new AbortController()
-    const stopWatchingDisposal = ctx.on('internal/plugin', (fiber) => {
-      if (fiber === ctx.fiber && fiber.uid === null) startup.abort()
-    })
+    const stopWatchingDisposal = watchStartupInterruption(ctx, () => startup.abort())
     const stopWatchingService = ctx.on('internal/service', (name) => {
       if (name === 'http' && ctx.get('http')?.state !== state) startup.abort()
     })
@@ -198,7 +219,7 @@ class Http extends Service {
 }
 
 export { Http as http }
-export type HttpService = Pick<Http, 'use' | 'route' | 'address' | 'registerUpgrade'>
+export type HttpService = Pick<Http, 'use' | 'route' | 'routeLiteral' | 'address' | 'registerUpgrade'>
 
 declare module '@deepseek-ai/cordis' {
   interface Context {

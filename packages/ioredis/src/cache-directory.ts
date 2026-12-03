@@ -1,20 +1,8 @@
+import { captureFiberScope } from '@ainess/runtime/cordis'
+import type { DependencyName as Dependency, InjectedServices } from '@ainess/runtime/cordis'
 import { importModules, scanModules, type LoadModulesOptions } from '@ainess/loader'
 import type { Context, Fiber, FiberState } from '@deepseek-ai/cordis'
 import { prepareRedisCache, type RedisCache, type RedisCacheOptions } from './cache-store.js'
-
-type Dependency = keyof Context & string
-
-type IncludesDependency<Inject extends readonly Dependency[], Name extends Dependency> =
-  Inject extends readonly [infer First, ...infer Rest extends readonly Dependency[]]
-    ? [First] extends [Name] ? true : IncludesDependency<Rest, Name>
-    : false
-
-type RequiredDependency<Inject extends readonly Dependency[]> = {
-  [Name in Inject[number]]: IncludesDependency<Inject, Name> extends true ? Name : never
-}[Inject[number]]
-
-type InjectedServices<Inject extends readonly Dependency[]> = Pick<Context, RequiredDependency<Inject>>
-  & Partial<Pick<Context, Exclude<Inject[number], RequiredDependency<Inject>>>>
 
 declare const cacheType: unique symbol
 
@@ -52,7 +40,6 @@ interface MountedCache {
 
 const definitions = new WeakMap<AnyCacheDefinition, PreparedCacheDefinition>()
 const active: FiberState.ACTIVE = 2
-const unloading: FiberState.UNLOADING = 5
 
 export function defineCache<const Name extends string, Params, Value, const Inject extends readonly Dependency[] = []>(
   name: Name,
@@ -96,18 +83,14 @@ function decodeDefinition(value: unknown) {
 function directoryLifetime(ctx: Context) {
   const abort = new AbortController()
   const { signal } = abort
-  const owners = new Map<Fiber, string | symbol>()
-  for (let owner = ctx.fiber; !owners.has(owner); owner = owner.parent.fiber) {
-    owners.set(owner, owner['_runner'].epoch)
-  }
-  const scopes = [...owners]
+  const scope = captureFiberScope(ctx)
   const redis = ctx.ioredis
   const stop = () => abort.abort()
   ctx.on('internal/plugin', (fiber) => {
-    if (owners.has(fiber) && fiber.uid === null) stop()
+    if (scope.owns(fiber) && fiber.uid === null) stop()
   })
   ctx.on('internal/status', (fiber, previous) => {
-    if (owners.has(fiber) && previous === active) stop()
+    if (scope.owns(fiber) && previous === active) stop()
   })
   ctx.on('internal/service', (name) => {
     if (name === 'ioredis' && ctx.get(name) !== redis) stop()
@@ -115,9 +98,7 @@ function directoryLifetime(ctx: Context) {
   ctx.effect(() => stop, 'cache directory lifetime')
 
   // A replaced activation may still be waiting for its current ESM import to finish.
-  const isCancelled = () => signal.aborted || scopes.some(([fiber, epoch]) => (
-    fiber.uid === null || fiber.state === unloading || fiber['_runner'].epoch !== epoch
-  ))
+  const isCancelled = () => signal.aborted || !scope.isCurrent()
   return { signal, isCancelled, stop }
 }
 

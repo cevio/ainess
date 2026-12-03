@@ -1,11 +1,11 @@
 {
   "name": "@ainess/cli",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "publishConfig": {
     "access": "public"
   },
   "type": "module",
-  "files": ["dist"],
+  "files": ["dist/cli.js", "dist/servers.js"],
   "bin": {
     "ainess": "./dist/cli.js"
   },
@@ -13,6 +13,7 @@
     "build": "tsc"
   },
   "dependencies": {
+    "@ainess/app-start": "workspace:*",
     "@ainess/config-center-server": "workspace:*",
     "@ainess/registry-server": "workspace:*",
     "commander": "15.1.0"

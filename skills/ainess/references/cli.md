@@ -1,6 +1,6 @@
 # @ainess/cli
 
-用 `ainess start` 启动配置应用，用 `ainess registry` 或 `ainess config-center` 运行内部基础服务。生产部署通过命令启动时，把 CLI 声明为运行时依赖。 [CLI 手册](https://github.com/cevio/ainess/blob/main/packages/cli/README.md)
+用 `ainess start` 启动配置应用，用 `ainess registry` 或 `ainess config-center` 运行内部基础服务。通过完整 CLI 运行时，把它声明为运行时依赖。需要应用启动命令时，可以使用共用启动逻辑的 `ainess-start`。 [CLI 手册](https://github.com/cevio/ainess/blob/main/packages/cli/README.md) · [应用启动命令](app-start.md)
 
 ## 启动和停止
 

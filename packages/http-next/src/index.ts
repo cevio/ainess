@@ -33,12 +33,14 @@ export function httpNext(options: HttpNextOptions | HttpNextKoaFirstOptions): Ht
     throw new TypeError('apiPrefix can only be used with prefix routing')
   }
 
-  return async (_server, handleHttp) => {
+  return async (_server, handleHttp, signal) => {
+    signal?.throwIfAborted()
     // Next registers its own upgrade listener on the supplied server on the first Next request.
     const upgrades = createServer()
     const app = next({ dir, dev, httpServer: upgrades })
     try {
       await app.prepare()
+      signal?.throwIfAborted()
       const handleNext = app.getRequestHandler()
       const onUpgrade: HttpUpgradeHandler = ({ request, socket, head }) => {
         return upgrades.emit('upgrade', request, socket, head)

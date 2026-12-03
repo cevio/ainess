@@ -1,6 +1,6 @@
 {
   "name": "@ainess/config-center-server",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "publishConfig": {
     "access": "public"
   },
@@ -16,14 +16,16 @@
     "build": "tsc"
   },
   "dependencies": {
-    "@ainess/config-center-client": "workspace:*",
+    "@ainess/config-center-shared": "workspace:*",
     "@ainess/micro": "workspace:*",
     "@ainess/registry-client": "workspace:*",
     "@ainess/rpc": "workspace:*",
+    "@ainess/runtime": "workspace:*",
     "fast-json-patch": "3.1.2",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
+    "@ainess/config-center-client": "workspace:*",
     "@ainess/framework": "workspace:*",
     "@deepseek-ai/cordis": "catalog:"
   }

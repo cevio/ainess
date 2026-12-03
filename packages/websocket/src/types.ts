@@ -47,10 +47,18 @@ export type WebSocketRoute<State = undefined> = [State] extends [undefined]
   ? WebSocketRouteOptions<State>
   : WebSocketRouteOptions<State> & { authorize: WebSocketAuthorize<State> }
 
+export interface WebSocketNamedEndpointLimits {
+  maxPayload?: number
+  maxBufferedBytes?: number
+  maxQueuedMessages?: number
+  maxConcurrentCalls?: number
+}
+
 export interface WebSocketOptions {
   routes?: WebSocketRouteDirectoryOptions
   maxPayload?: number
   maxBufferedBytes?: number
+  named?: WebSocketNamedEndpointLimits
   heartbeatIntervalMs?: number
   handshakeTimeoutMs?: number
   closeTimeoutMs?: number

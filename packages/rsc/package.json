@@ -1,6 +1,6 @@
 {
   "name": "@ainess/rsc",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "files": ["dist"],
   "exports": {
@@ -25,15 +25,16 @@
     "node": "^22.13.0 || >=24.11.0"
   },
   "dependencies": {
+    "@ainess/runtime": "workspace:*",
     "parse5-html-rewriting-stream": "8.1.1"
   },
   "peerDependencies": {
     "@ainess/http": "workspace:^",
     "@ainess/micro": "workspace:^",
     "@ainess/rpc": "workspace:^",
-    "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "react-server-dom-webpack": "19.3.1"
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "react-server-dom-webpack": "catalog:"
   },
   "peerDependenciesMeta": {
     "@ainess/http": { "optional": true },
@@ -54,9 +55,9 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "esbuild": "0.28.2",
-    "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "react-server-dom-webpack": "19.3.1"
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "react-server-dom-webpack": "catalog:"
   },
   "license": "MIT"
 }
