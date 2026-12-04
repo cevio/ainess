@@ -1,13 +1,118 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import files, { mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { buildRscModule } from '@ainess/rsc-build'
 import { verifyRscArtifact } from '@ainess/rsc/artifact'
 
 const root = fileURLToPath(new URL('./fixtures/module/', import.meta.url))
+
+test('cancelling an esbuild source read rejects with the original reason and removes staging', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ainess-rsc-build-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const source = await realpath(join(root, 'page.jsx'))
+  const cancellation = new AbortController()
+  const reason = new Error('cancelled while esbuild read the RSC source')
+  const original = files.readFile
+  const mock = t.mock.method(files, 'readFile', (/** @type {Parameters<typeof files.readFile>} */ ...args) => {
+    if (args[0] === source) cancellation.abort(reason)
+    return Reflect.apply(original, files, args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  await assert.rejects(buildRscModule({
+    root, outputDir: join(directory, 'result'), moduleId: 'catalog', buildId: 'cancelled',
+    entries: { page: { source } }, signal: cancellation.signal,
+  }), error => error === reason)
+  assert.deepEqual(await readdir(directory), [])
+})
+
+test('cancelling browser compilation and SSR output writing reports one caller reason', { timeout: 5_000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ainess-rsc-build-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const dependencies = join(directory, 'node_modules')
+  const conditional = join(dependencies, 'conditional-preview')
+  await files.mkdir(conditional, { recursive: true })
+  const packageModules = new URL('../node_modules/', import.meta.url)
+  await Promise.all(['react', 'react-dom', 'react-server-dom-webpack'].map(name =>
+    symlink(fileURLToPath(new URL(name, packageModules)), join(dependencies, name), 'junction')))
+  const css = join(conditional, 'preview.module.css')
+  await Promise.all([
+    writeFile(join(directory, 'page.jsx'), 'import Client from "./client.jsx"; export default () => <Client />'),
+    writeFile(join(directory, 'client.jsx'), `'use client'; import label from 'conditional-preview';
+      export default () => <span>{label}</span>`),
+    writeFile(join(conditional, 'package.json'), JSON.stringify({
+      type: 'module', exports: { browser: './browser.js', default: './ssr.js' },
+    })),
+    writeFile(join(conditional, 'browser.js'), 'import style from "./preview.module.css"; export default style.preview'),
+    writeFile(join(conditional, 'ssr.js'), 'export default "SSR preview"'),
+    writeFile(css, '.preview { color: red }'),
+  ])
+  const cssPath = await realpath(css)
+  const caller = new AbortController()
+  const reason = new Error('cancel both targets')
+  let entered = 0
+  let release = () => {}
+  const pending = new Promise(resolve => { release = () => resolve(undefined) })
+  async function arrive() {
+    if (++entered === 2) {
+      caller.abort(reason)
+      release()
+    }
+    await pending
+  }
+  const { readFile: originalRead, writeFile: originalWrite } = files
+  const read = t.mock.method(files, 'readFile', async (/** @type {Parameters<typeof files.readFile>} */ ...args) => {
+    if (args[0] === cssPath) await arrive()
+    return Reflect.apply(originalRead, files, args)
+  })
+  const write = t.mock.method(files, 'writeFile', async (/** @type {Parameters<typeof files.writeFile>} */ ...args) => {
+    if (typeof args[0] === 'string' && args[0].includes(`${sep}ssr${sep}`)) await arrive()
+    return Reflect.apply(originalWrite, files, args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    release()
+    read.mock.restore()
+    write.mock.restore()
+    syncBuiltinESMExports()
+  })
+  await assert.rejects(buildRscModule({
+    root: directory, outputDir: join(directory, 'result'), moduleId: 'catalog', buildId: 'both',
+    entries: { page: { source: 'page.jsx' } }, signal: caller.signal,
+  }), error => error === reason)
+  assert.equal(entered, 2)
+  assert.deepEqual((await readdir(directory)).sort(), ['client.jsx', 'node_modules', 'page.jsx'])
+})
+
+test('an esbuild failure preserves independent diagnostics alongside a cancelled plugin', async () => {
+  const { buildWithSignal } = await import('@ainess/rsc-build/esbuild')
+  const cancellation = new AbortController()
+  const reason = new Error('cancelled plugin work')
+  const failure = new Error('independent plugin failed')
+  await assert.rejects(buildWithSignal({
+    stdin: { contents: 'import "cancelled"; import "failed"' },
+    bundle: true, write: false, logLevel: 'silent',
+    plugins: [{ name: 'mixed-diagnostics', setup(build) {
+      build.onResolve({ filter: /.*/ }, ({ path }) => ({ path, namespace: 'test' }))
+      build.onLoad({ filter: /.*/, namespace: 'test' }, ({ path }) => {
+        if (path === 'failed') throw failure
+        cancellation.abort(reason)
+        throw reason
+      })
+    } }],
+  }, cancellation.signal), error => {
+    assert.ok(error instanceof Error && 'errors' in error && Array.isArray(error.errors))
+    assert.deepEqual(new Set(error.errors.map(({ detail }) => detail)), new Set([reason, failure]))
+    return true
+  })
+})
 
 test('builds named entries with independent SSR and browser references for use client exports', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'ainess-rsc-build-'))

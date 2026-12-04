@@ -3,9 +3,9 @@ import files, { mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeF
 import { once } from 'node:events'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { setTimeout as delay } from 'node:timers/promises'
+import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises'
 import { defineApp, use } from '@ainess/framework'
 import { http, httpListener } from '@ainess/http'
 import { openRscArtifact } from '@ainess/rsc/artifact'
@@ -263,6 +263,121 @@ test('unresolvable page JSX identifies its source position and leaves the output
   assert.deepEqual((await readdir(options.root)).sort(), ['node_modules', 'site', 'src'])
 })
 
+test('cancelling an esbuild Controller read rejects with the original reason and removes staging', async t => {
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import Home from '../Home.js'
+      export default () => ({ method: 'GET', middlewares: [request => renderPage(request, <Home />)] })`,
+    'src/Home.tsx': 'export default function Home() { return <h1>Home</h1> }',
+    'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+  })
+  const controller = await realpath(join(options.root, 'src/controllers/index.controller.tsx'))
+  const cancellation = new AbortController()
+  const reason = new Error('cancelled while esbuild read the Controller')
+  const original = files.readFile
+  const mock = t.mock.method(files, 'readFile', (/** @type {Parameters<typeof files.readFile>} */ ...args) => {
+    if (args[0] === controller) cancellation.abort(reason)
+    return Reflect.apply(original, files, args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  await assert.rejects(buildWeb({ ...options, signal: cancellation.signal }), error => error === reason)
+  assert.deepEqual((await readdir(options.root)).sort(), ['node_modules', 'site', 'src'])
+})
+
+test('copy failures survive cancellation of a parallel website compilation', { timeout: 5_000 }, async t => {
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import Home from '../Home.js'
+      export default request => renderPage(request, <Home />)`,
+    'src/Home.tsx': 'export default function Home() { return null }',
+    'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+    'public/logo.txt': 'public asset',
+  })
+  const page = await realpath(join(options.root, 'src/Home.tsx'))
+  const asset = await realpath(join(options.root, 'public/logo.txt'))
+  const cancellation = new AbortController()
+  let noteRead = () => {}
+  const reading = new Promise(resolve => { noteRead = () => resolve(undefined) })
+  let allowRead = () => {}
+  const release = new Promise(resolve => { allowRead = () => resolve(undefined) })
+  let reads = 0
+  const { readFile: originalRead, copyFile: originalCopy } = files
+  const read = t.mock.method(files, 'readFile', async (/** @type {Parameters<typeof files.readFile>} */ ...args) => {
+    if (args[0] === page && ++reads === 2) {
+      noteRead()
+      await release
+    }
+    return Reflect.apply(originalRead, files, args)
+  })
+  const copy = t.mock.method(files, 'copyFile', async (/** @type {Parameters<typeof files.copyFile>} */ ...args) => {
+    if (args[0] === asset) {
+      await reading
+      await rm(asset)
+      cancellation.abort(new Error('website build cancelled'))
+      allowRead()
+    }
+    return Reflect.apply(originalCopy, files, args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    read.mock.restore()
+    copy.mock.restore()
+    syncBuiltinESMExports()
+  })
+  await assert.rejects(buildWeb({ ...options, signal: cancellation.signal }), { code: 'ENOENT', path: asset })
+  assert.deepEqual((await readdir(options.root)).sort(), ['node_modules', 'public', 'site', 'src'])
+})
+
+test('a failed website manifest write stops further finalization work', { timeout: 5_000 }, async t => {
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import Home from '../Home.js'
+      export default request => renderPage(request, <Home />)`,
+    'src/Home.tsx': 'export default function Home() { return null }',
+    'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+  })
+  const staging = join(await realpath(options.root), '.ainess-web-')
+  const cancellation = new AbortController()
+  const original = files.writeFile
+  let reportFailure = () => {}
+  const manifestFailed = new Promise(resolve => { reportFailure = () => resolve(undefined) })
+  let writingPackage = false
+  const write = t.mock.method(files, 'writeFile', async (/** @type {Parameters<typeof files.writeFile>} */ ...args) => {
+    const path = args[0]
+    if (typeof path === 'string' && path.startsWith(staging)) {
+      if (basename(path) === 'web-manifest.json') {
+        await mkdir(path)
+        try {
+          return await Reflect.apply(original, files, args)
+        } catch (error) {
+          reportFailure()
+          await nextTurn()
+          throw error
+        }
+      }
+      if (basename(path) === 'package.json') {
+        writingPackage = true
+        await manifestFailed
+        cancellation.abort(new Error('cancel the package write'))
+      }
+    }
+    return Reflect.apply(original, files, args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    reportFailure()
+    write.mock.restore()
+    syncBuiltinESMExports()
+  })
+  await assert.rejects(buildWeb({ ...options, signal: cancellation.signal }), { code: 'EISDIR' })
+  assert.equal(writingPackage, false)
+  assert.deepEqual((await readdir(options.root)).sort(), ['node_modules', 'site', 'src'])
+})
+
 test('rejects publication inside the directories the builder scans and copies', async t => {
   const options = await project(t, {
     'src/controllers/index.controller.tsx': '',
@@ -273,6 +388,34 @@ test('rejects publication inside the directories the builder scans and copies', 
     await assert.rejects(buildWeb({ ...options, outputDir: join(options.root, source, 'out') }),
       /Website output must be outside the Controller and public source directories/)
   }
+})
+
+test('Controller release paths use the Loader retry during a Darwin symlink switch', {
+  skip: process.platform !== 'darwin',
+}, async t => {
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import Home from '../Home.js'
+      export default request => renderPage(request, <Home />)`,
+    'src/Home.tsx': 'export default function Home() { return null }',
+    'site/layout.tsx': 'export default function Layout({children}) { return <main>{children}</main> }',
+  })
+  const controllers = join(await realpath(options.root), 'current-controllers')
+  await symlink(join(options.root, 'src/controllers'), controllers, 'junction')
+  const original = files.realpath
+  let lookups = 0
+  const lookup = t.mock.method(files, 'realpath', (/** @type {Parameters<typeof files.realpath>} */ ...args) => {
+    if (args[0] === controllers && ++lookups <= 2) {
+      return Promise.reject(Object.assign(new Error('release link changed'), { code: 'EINVAL', syscall: 'realpath' }))
+    }
+    return Reflect.apply(original, files, args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { lookup.mock.restore(); syncBuiltinESMExports() })
+
+  const manifest = await buildWeb({ ...options, controllers })
+  assert.equal(manifest.pages[0].path, '/')
+  assert.equal(lookups, 3)
 })
 
 test('compiles a statically imported namespace and a parenthesized JSX argument', async t => {

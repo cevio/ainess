@@ -7,7 +7,7 @@ import {
   type PendingRecord,
 } from 'quayside'
 import { RedisStorage, type RedisCommandClient } from 'quayside/redis'
-import { getRedisPrimary, redisIntegerReply, redisKeyPart, type RedisClient } from './capabilities.js'
+import { getRedisPrimary, prepareRedisCodec, redisIntegerReply, redisKeyPart, type RedisClient } from './capabilities.js'
 
 export {
   ConcurrentExecutionError,
@@ -76,15 +76,12 @@ export function createRedisIdempotency(
   if (onConflict !== undefined && onConflict !== 'reject' && onConflict !== 'wait') {
     throw new TypeError('onConflict must be reject or wait')
   }
-  if (codec !== undefined && (typeof codec?.encode !== 'function' || typeof codec?.decode !== 'function')) {
-    throw new TypeError('codec must provide encode and decode functions')
-  }
   return new Idempotency({
     lockTtl,
     resultTtl,
     onConflict,
     waitTimeout,
-    codec,
+    codec: prepareRedisCodec(codec),
     namespace: redisKeyPart(namespace, 'namespace'),
     onStorageError: 'closed',
     storage: new RedisIdempotencyStorage(storageClient(redis), { subscribe: false }),

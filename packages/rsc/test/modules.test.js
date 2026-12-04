@@ -90,6 +90,21 @@ test('cancelling a server module import stops waiting and allows another caller 
   assert.equal((await other).manifest.buildId, 'build-a')
 })
 
+test('a loaded server export failure retains its cause when validation also cancels the caller', async t => {
+  const event = 'ainess-test-server-export-failed'
+  const { directory } = await artifact(t, { functions: ['save'], source: source + `
+    export async function invoke() {}
+    export const functionIds = ['save']
+    Object.defineProperty(functionIds, '0', { get() {
+      process.emit('${event}')
+      throw new Error('function export could not be read')
+    } })` })
+  const caller = new AbortController()
+  process.once(event, () => caller.abort(new Error('application stopped')))
+  await assert.rejects(loadRscRenderer(directory, { signal: caller.signal }), /function export could not be read/)
+  assert.equal(caller.signal.aborted, true)
+})
+
 test('loads invocation only when server exports and verified function declarations agree', async t => {
   const code = source + `
     export const functionIds = ['save']
@@ -159,6 +174,9 @@ test('scopes client references by module and build and loads each index once', a
 })
 
 test('rejects malformed client indexes and module values at the loader boundary', async () => {
+  assert.throws(() => createRscClientModuleLoader([{
+    moduleId: 42, buildId: 'a', load: () => assert.fail('Malformed build must not load'),
+  }]), /client build identifier/i)
   const invalidIndex = createRscClientModuleLoader([{
     moduleId: 'catalog', buildId: 'a', load: () => ({ clientModules: { counter: 1 } }),
   }])

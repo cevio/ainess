@@ -1,7 +1,7 @@
 import { createRscBrowserDecoder, createRscHttpFunctionTransport } from '@ainess/rsc/flight/browser'
 import { createRscClientModuleLoader } from '@ainess/rsc/flight/modules'
 import { restoreRscHtmlScripts } from '@ainess/rsc/html/browser'
-import { waitForSignal } from '@ainess/runtime'
+import { createAbortScope, waitForSignal } from '@ainess/runtime'
 import * as reactDomClient from 'react-dom/client'
 import type { HydrationOptions, Root } from 'react-dom/client'
 import type { RscNextBrowserBuild, RscNextFragment, RscNextNavigationFragment } from './types.js'
@@ -14,15 +14,18 @@ export interface RscNextHydrationOptions extends Pick<HydrationOptions, 'onRecov
 async function attachIsland(caller: AbortSignal, attach: (signal: AbortSignal) => Promise<Root>): Promise<() => void> {
   caller.throwIfAborted()
   const lifetime = new AbortController()
+  const { signal, dispose } = createAbortScope([caller, lifetime.signal])
   try {
-    const root = await attach(AbortSignal.any([caller, lifetime.signal]))
+    const root = await attach(signal)
     return () => {
       if (lifetime.signal.aborted) return
       lifetime.abort()
+      dispose()
       root.unmount()
     }
   } catch (error) {
     lifetime.abort(error)
+    dispose()
     throw error
   }
 }

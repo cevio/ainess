@@ -2,9 +2,10 @@ import { BlockList, isIPv4, isIPv6 } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { RegistrationRequest, RegistryClient, RegistryDiscovery } from '@ainess/registry-client'
-import { encodeRegistryRegistration, parseRegistration } from '@ainess/registry-shared'
+import { parseRegistration, prepareRegistryRegistration } from '@ainess/registry-shared'
 import { RpcError, RpcServer, type RpcAddress, type RpcServerOptions } from '@ainess/rpc'
 import { backoffDelay } from '@ainess/runtime'
+import { isAbortFromSignal } from '@ainess/runtime/abort'
 import { watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import { internalIpV4 } from 'internal-ip'
@@ -43,9 +44,11 @@ async function localIPv4(registryAddress?: string): Promise<string> {
 
   // Some VPN proxies put the default route on an unroutable benchmarking address.
   const candidates = [...new Set(assigned.filter((address) => !benchmarking.check(address)))]
-  const preferred = await internalIpV4()
-  if (preferred && candidates.includes(preferred)) return preferred
   if (candidates.length === 1) return candidates[0]
+  if (candidates.length > 1) {
+    const preferred = await internalIpV4()
+    if (preferred && candidates.includes(preferred)) return preferred
+  }
   throw new RpcError('INVALID_ARGUMENT', 'Could not select a local IPv4 address. Set the listener host explicitly.')
 }
 
@@ -55,6 +58,11 @@ function checkStartup(signal?: AbortSignal): void {
   }
 }
 
+function cancelledBy(error: unknown, signal?: AbortSignal): boolean {
+  return !!signal?.aborted && error instanceof RpcError
+    && error.code === 'CANCELLED' && Object.is(error.cause, signal.reason)
+}
+
 type MicroServices = RegistrationRequest['services']
 
 async function bindMicro(
@@ -62,7 +70,7 @@ async function bindMicro(
 ) {
   checkStartup(signal)
   const { discovery, localAddress } = registry
-  const bindHost = host ?? (process.env.MICRO_HOST?.trim() || await localIPv4(localAddress))
+  const bindHost = host === undefined ? (process.env.MICRO_HOST?.trim() || await localIPv4(localAddress)) : host
   const wildcard = bindHost === '' || bindHost === '0.0.0.0'
     || (isIPv6(bindHost) && ipv6Wildcard.check(bindHost, 'ipv6'))
   const registrationHost = wildcard ? await localIPv4(localAddress) : bindHost
@@ -85,9 +93,7 @@ async function bindMicro(
     try {
       await discovery.unregister({ ...endpoint, services }, queueSignal && { queueSignal })
     } catch (error) {
-      const cancelledBeforeStart = queueSignal?.aborted
-        && error instanceof RpcError && error.code === 'CANCELLED' && error.cause === queueSignal.reason
-      if (!cancelledBeforeStart) {
+      if (!cancelledBy(error, queueSignal)) {
         // Registry may have applied the withdrawal before the confirmation was lost.
         for (const service of services) registrations.set(service, 'withdrawal-uncertain')
       }
@@ -96,8 +102,8 @@ async function bindMicro(
     for (const service of services) registrations.delete(service)
   }
 
-  async function publish(services: MicroServices, queueSignal?: AbortSignal) {
-    const { registered } = await discovery.register({ ...endpoint, services }, queueSignal && { queueSignal })
+  async function publish(request: RegistrationRequest, queueSignal?: AbortSignal) {
+    const { registered } = await discovery.register(request, queueSignal && { queueSignal })
     for (const service of registered) registrations.set(service, 'registered')
     checkStartup(signal)
   }
@@ -106,23 +112,21 @@ async function bindMicro(
     checkStartup(signal)
     // Let Registry validate the full initial request, including explicit empty and invalid values.
     if (services !== undefined && !registrations.size) {
-      await publish(services, queueSignal)
+      await publish({ ...endpoint, services }, queueSignal)
       return true
     }
 
     const desired = new Set(services === undefined ? undefined : parseRegistration({ ...endpoint, services }).services)
     const removed = [...registrations.keys()].filter(service => !desired.has(service))
     const added = [...desired].filter(service => registrations.get(service) !== 'registered')
-    if (removed.length) {
-      // Validate the replacement write before withdrawing any confirmed service IDs.
-      if (added.length) encodeRegistryRegistration({ ...endpoint, services: added })
-      await withdraw(removed, queueSignal)
-    }
+    // Prepare the replacement write before withdrawing any confirmed service IDs.
+    const registration = added.length ? prepareRegistryRegistration({ ...endpoint, services: added }) : undefined
+    if (removed.length) await withdraw(removed, queueSignal)
 
     checkStartup(signal)
     // A newer selection can replace this one while Registry confirms the withdrawal.
     if (queueSignal?.aborted) return false
-    if (added.length) await publish(added, queueSignal)
+    if (registration) await publish(registration, queueSignal)
     return true
   }
 
@@ -205,15 +209,19 @@ export const microListener = {
               }
               attempts = 0
             } catch (error) {
-              if (signal.aborted && error instanceof RpcError && error.code === 'CANCELLED') return
+              if (signal.aborted && (cancelledBy(error, signal) || cancelledBy(error, change.signal))) return
               if (!signal.aborted && change.signal.aborted) {
                 attempts = 0
                 continue
               }
               if (!retry || !isTemporaryRegistryError(error)) throw error
-              await delay(backoffDelay(100, 1_000, attempts++), undefined, { signal, ref: false }).catch(error => {
-                if (!signal.aborted) throw error
-              })
+              const waiting = AbortSignal.any([signal, change.signal])
+              try {
+                await delay(backoffDelay(100, 1_000, attempts++), undefined, { signal: waiting, ref: false })
+              } catch (error) {
+                if (!isAbortFromSignal(error, waiting)) throw error
+                attempts = 0
+              }
             } finally {
               changing = undefined
             }
@@ -237,7 +245,7 @@ export const microListener = {
         if (signal.aborted) await close()
         return close
       } catch (error) {
-        const cancelled = signal.aborted && error instanceof RpcError && error.code === 'CANCELLED'
+        const cancelled = cancelledBy(error, signal)
         await closeAfterFailure(error, close)
         if (!cancelled) throw error
         return close

@@ -1,6 +1,7 @@
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import type { Socket } from 'node:net'
+import { isAbortFromSignal } from '@ainess/runtime/abort'
 import { refuseUpgrade } from './connection.js'
 import { integerOption, timerOption } from './options.js'
 import type { Upgrade, WebSocketListenerOptions } from './types.js'
@@ -15,9 +16,9 @@ export function createListener(
   ingress: Ingress,
   reportError: (error: unknown) => void,
 ) {
-  const { host } = options
+  const { host, shutdownTimeoutMs: shutdownTimeout = 30_000 } = options
   const port = integerOption('port', options.port, 0, 65_535)
-  const shutdownTimeoutMs = timerOption('shutdownTimeoutMs', options.shutdownTimeoutMs ?? 30_000, 0)
+  const shutdownTimeoutMs = timerOption('shutdownTimeoutMs', shutdownTimeout, 0)
   const sockets = new Set<Socket>()
   const server = createServer((_request, response) => response.writeHead(404).end())
   let closing: Promise<void> | undefined
@@ -49,7 +50,12 @@ export function createListener(
     server,
     async open(signal: AbortSignal) {
       server.listen({ host, port, signal })
-      await once(server, 'listening', { signal })
+      try {
+        await once(server, 'listening', { signal })
+      } catch (error) {
+        if (isAbortFromSignal(error, signal)) throw signal.reason
+        throw error
+      }
       server.on('error', reportError)
     },
     close() {

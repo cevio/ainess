@@ -1,5 +1,7 @@
-export { isRpcDialAddress, rpcAddressKey } from './address.js'
+export { prepareRpcDialAddress, rpcAddressKey } from './address.js'
 export { rpcPayloadLimit } from './messages.js'
+export { prepareRpcMethod } from './methods.js'
+export type { RpcResponseIterator } from './outgoing.js'
 export { RpcPeer, RpcPeer as RpcClient } from './peer.js'
 export type { RpcPeerOptions } from './peer.js'
 export { RpcServer } from './server.js'

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { caches, defineCache } from '@ainess/ioredis/cache'
+import { LockAcquisitionError } from '@ainess/ioredis/lock'
 import { waitForSignal } from '@ainess/runtime/abort'
 import { Context } from '@deepseek-ai/cordis'
 import { Redis } from 'ioredis'
@@ -208,6 +209,29 @@ test('a competing directory cannot expose a new cache through the existing regis
   assert.ok(app.get('caches.original'))
 })
 
+test('reports an independent directory failure during disposal', async (t) => {
+  const { app } = await createHarness(t)
+  const cause = new Error('Directory options failed independently of disposal')
+  const outcome = new Promise((resolve) => app.plugin({
+    inject: ['ioredis'],
+    async apply(ctx) {
+      try {
+        await caches.apply(ctx, {
+          /** @returns {never} */
+          get directory() {
+            void ctx.fiber.dispose()
+            throw cause
+          },
+        })
+        resolve(undefined)
+      } catch (error) {
+        resolve(error)
+      }
+    },
+  }))
+  assert.equal(await outcome, cause)
+})
+
 test('disposing a directory during import skips later modules', { timeout: 5000 }, async (t) => {
   const { app, directory } = await createHarness(t)
   const gateKey = `ainess-cache-directory:${directory}`
@@ -337,4 +361,33 @@ test('directory disposal aborts and drains in-flight loaders before retiring han
   } finally {
     finish()
   }
+})
+
+test('a lease command failure still reaches its caller during directory disposal', { timeout: 5000 }, async t => {
+  const { app, directory, redis } = await createHarness(t)
+  const file = join(directory, 'failed.cache.mjs')
+  await writeFile(file, simpleDefinition('failed'))
+  const { default: definition } = await import(pathToFileURL(file).href)
+  const installed = await app.plugin(caches, { directory }).await()
+  const cache = app.caches.resolve(definition)
+  const cause = new Error('Redis refused the lease command')
+  let rejectCommand = (/** @type {Error} */ _cause) => {}
+  const command = /** @type {Promise<never>} */ (new Promise((_resolve, reject) => { rejectCommand = reject }))
+  let markStarted = () => {}
+  const started = new Promise(resolve => { markStarted = () => resolve(undefined) })
+  t.mock.method(redis, 'call', async () => 0)
+  t.mock.method(redis, 'eval', () => {
+    markStarted()
+    return command
+  })
+
+  const reading = assert.rejects(cache.read('value'), error => {
+    assert.ok(error instanceof LockAcquisitionError)
+    assert.equal(error.cause, cause)
+    return true
+  })
+  await started
+  const stopping = installed.dispose()
+  rejectCommand(cause)
+  await Promise.all([reading, stopping])
 })

@@ -1,3 +1,4 @@
+import { waitForSignal } from '@ainess/runtime'
 import type { ReactNode } from 'react'
 import { createDecoder } from './generated-browser.js'
 import { mediaType, rscFlightMediaType, rscFunctionReferenceHeader } from './function-request.js'
@@ -34,7 +35,14 @@ export function createRscHttpFunctionTransport(
     headers.set(rscFunctionReferenceHeader, reference)
     headers.set('Accept', rscFlightMediaType)
     const url = typeof endpoint === 'function' ? endpoint(reference) : endpoint
-    const response = await fetchAction(url, { method: 'POST', headers, body, signal, credentials, redirect: 'error' })
+    const fetching = fetchAction(url, { method: 'POST', headers, body, signal, credentials, redirect: 'error' })
+    const response = signal ? await waitForSignal(fetching.then(result => {
+      if (signal.aborted) {
+        void result.body?.cancel(signal.reason).catch(() => {})
+        signal.throwIfAborted()
+      }
+      return result
+    }), signal) : await fetching
     const type = mediaType(response.headers.get('Content-Type') ?? '')
     if (!response.ok || !response.body || type !== rscFlightMediaType) {
       void response.body?.cancel().catch(() => {})

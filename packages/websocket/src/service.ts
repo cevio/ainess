@@ -5,7 +5,7 @@ import { WebSocketServer } from 'ws'
 import { closePeers, openPeer, type Peer } from './connection.js'
 import { createListener, type Ingress } from './listener.js'
 import { resolveOptions, type WebSocketTransportOptions } from './options.js'
-import { assertRoutePath, namedEndpoint, type TransportRoute } from './route.js'
+import { assertRoutePath, namedEndpoint, registerRoute, type TransportRoute } from './route.js'
 import { mountRouteDirectory } from './startup.js'
 import type {
   WebSocketAuthorize,
@@ -71,6 +71,10 @@ export class Websocket extends Service {
   route(path: string, endpoint: WebSocketRoute): Disposable<Promise<void>>
   route(path: string, endpoint: unknown): Disposable<Promise<void>> {
     assertRoutePath(path)
+    return this[registerRoute](path, endpoint)
+  }
+
+  [registerRoute](path: string, endpoint: unknown): Disposable<Promise<void>> {
     if (!endpoint || typeof endpoint !== 'object' || Array.isArray(endpoint)) {
       throw new TypeError('A WebSocket endpoint must be an object')
     }
@@ -87,7 +91,7 @@ export class Websocket extends Service {
       }
       routes.set(path, route)
       return () => {
-        if (routes.get(path) === route) routes.delete(path)
+        routes.delete(path)
         return closePeers(route.peers, options.closeTimeoutMs)
       }
     }, `websocket.route(${path})`)
@@ -152,14 +156,15 @@ export class Websocket extends Service {
 
     try {
       await listener.open(startup.signal)
-      if (startup.signal.aborted) await close()
     } catch (error) {
       await close().catch(this.reportError)
-      if (!startup.signal.aborted) throw error
+      if (!startup.signal.aborted || error !== startup.signal.reason) throw error
+      return close
     } finally {
       stopWatchingDisposal()
       stopWatchingService()
     }
+    if (startup.signal.aborted) await close()
     return close
   }
 }

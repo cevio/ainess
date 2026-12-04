@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { http, httpListener } from '@ainess/http'
 import { RscFunctionError } from '@ainess/rsc'
 import { isVerifiedRscArtifact, openRscArtifact } from '@ainess/rsc/artifact'
@@ -75,7 +75,7 @@ async function artifact(t, buildId, { interactive = true, format = RSC_FLIGHT_RU
   return { directory, renderer, functions, renders, invokes }
 }
 
-test('closing the Host releases a paused action response without waiting for its client to disconnect', {
+test('closing the Host quietly releases a paused action response before its client disconnects', {
   timeout: 8_000,
 }, async t => {
   const build = await artifact(t, 'first')
@@ -83,6 +83,8 @@ test('closing the Host releases a paused action response without waiting for its
   const callers = [new AbortController(), new AbortController()]
   /** @type {{ signal?: AbortSignal, closes: number, closed: Promise<void> }[]} */
   const calls = []
+  /** @type {Error[]} */
+  const errors = []
   class ActionOptions {
     path = '/actions'
     authorize() { return null }
@@ -128,6 +130,10 @@ test('closing the Host releases a paused action response without waiting for its
   const oversized = await fetch(url, { method: 'POST', headers, body: '[0]' })
   assert.equal(oversized.status, 413)
   await oversized.text()
+  app.http.use(async (request, next) => {
+    request.app.once('error', error => errors.push(error))
+    await next()
+  })
   /** @type {Promise<void>[]} */
   const pending = []
   for (const { signal } of callers) {
@@ -139,7 +145,7 @@ test('closing the Host releases a paused action response without waiting for its
     const first = await reader.read()
     assert.ok(first.value)
     assert.equal(Buffer.from(first.value).toString(), '0:"accepted"\n')
-    pending.push(reader.read().then(() => {}, () => {}).finally(() => reader.releaseLock()))
+    pending.push(assert.rejects(reader.read()).finally(() => reader.releaseLock()))
   }
 
   callers[0].abort()
@@ -153,6 +159,8 @@ test('closing the Host releases a paused action response without waiting for its
   assert.equal(callers[1].signal.aborted, false)
   assert.deepEqual(calls.map(call => call.signal?.aborted), [true, true])
   assert.deepEqual(calls.map(call => call.closes), [1, 1])
+  await app.fiber.dispose()
+  assert.deepEqual(errors, [])
 })
 
 for (const stage of ['authorization', 'opening', 'first byte']) {
@@ -246,18 +254,17 @@ function result(label) {
   }
 }
 
-test('selects the exact registered render, function and SSR module for each version', async t => {
+test('selects the exact registered build, function and SSR module for each version', async t => {
   const first = await artifact(t, 'first', { styles: [stylePath] })
   const second = await artifact(t, 'second')
   const builds = await prepareRscHostBuilds([first, second], prefix)
   const target = { moduleId: 'catalog', buildId: 'first', entryId: 'list' }
   const action = { moduleId: 'catalog', buildId: 'second', functionId: 'save' }
-  const renderRequest = { target, input: { category: 'books' }, context: { user: 'reader' } }
   const functionRequest = { target: action, body: result('[]').flight, contentType: 'text/plain', context: null }
 
-  assert.equal(await text((await builds.render(renderRequest)).flight), 'first')
+  assert.equal(builds.lookup(target)?.renderer, first.renderer)
+  assert.equal(builds.lookup({ ...target, buildId: 'stale' }), undefined)
   assert.equal(await text((await builds.invoke(functionRequest)).flight), 'second')
-  assert.deepEqual(first.renders, [renderRequest])
   assert.deepEqual(second.invokes, [functionRequest])
   assert.deepEqual(await builds.loadClientModule('catalog/first/card'), { label: 'first' })
   assert.deepEqual(await builds.loadClientModule('catalog/second/card'), { label: 'second' })
@@ -266,15 +273,10 @@ test('selects the exact registered render, function and SSR module for each vers
   })
   assert.deepEqual(builds.lookup(target)?.styles, [`${prefix}/catalog/first/${encodedStyle}`])
 
-  await assert.rejects(builds.render({ ...renderRequest, target: { ...target, buildId: 'stale' } }),
-    { code: 'BUILD_MISMATCH' })
-  await assert.rejects(builds.render({ ...renderRequest, target: { ...target, entryId: 'missing' } }),
-    { code: 'ENTRY_NOT_FOUND' })
   await assert.rejects(builds.invoke({ ...functionRequest, target: { ...action, functionId: 'constructor' } }),
     { code: 'FUNCTION_NOT_FOUND' })
   await assert.rejects(builds.invoke({ ...functionRequest, target: { ...action, buildId: 'stale' } }),
     { code: 'BUILD_MISMATCH' })
-  assert.equal(first.renders.length, 1)
   assert.equal(second.invokes.length, 1)
 })
 
@@ -318,6 +320,8 @@ async function copyRscInstallation(t) {
   await mkdir(packageDirectory, { recursive: true })
   const original = new URL('../', import.meta.resolve('@ainess/rsc/artifact'))
   await cp(new URL('package.json', original), join(packageDirectory, 'package.json'))
+  const runtime = fileURLToPath(new URL('../', import.meta.resolve('@ainess/runtime')))
+  await symlink(runtime, join(root, 'node_modules', '@ainess', 'runtime'), 'junction')
   const dist = join(packageDirectory, 'dist')
   await cp(new URL('dist/', original), dist, { recursive: true })
   return pathToFileURL(dist + '/')

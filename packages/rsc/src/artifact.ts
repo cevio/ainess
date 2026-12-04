@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { isAbortFromSignal } from '@ainess/runtime/abort'
 import { parseRscManifest, RSC_MANIFEST } from './manifest.js'
 import type { RscArtifactFile, RscManifest } from './manifest.js'
 
@@ -14,7 +15,7 @@ const verifiedArtifacts = new WeakSet<VerifiedRscArtifact>()
 
 /** Checks whether this module instance opened the immutable artifact. */
 export function isVerifiedRscArtifact(value: unknown): value is VerifiedRscArtifact {
-  return typeof value === 'object' && value !== null && verifiedArtifacts.has(value as VerifiedRscArtifact)
+  return verifiedArtifacts.has(value as VerifiedRscArtifact)
 }
 
 export function assertVerifiedRscArtifact(artifact: VerifiedRscArtifact): void {
@@ -82,7 +83,7 @@ export async function openRscArtifact(
     verifiedArtifacts.add(artifact)
     return artifact
   } catch (error) {
-    signal?.throwIfAborted()
+    if (isAbortFromSignal(error, signal)) throw signal?.reason
     throw error
   }
 }

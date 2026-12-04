@@ -13,7 +13,9 @@
 
 本版适配 Next.js `16.4.6`，独立 Ainess 构建使用 React、React DOM 和 `react-server-dom-webpack` `19.3.1`。运行服务端适配需要 Node `^22.13.0 || >=24.11.0`。Next Server Component 中调用区块准备函数时，将 `@ainess/rsc-next` 加入 `serverExternalPackages`，使该入口在普通 Node React 环境运行。 [Next.js 配置文档](https://nextjs.org/docs/app/api-reference/config/next-config-js/serverExternalPackages)
 
-直接使用浏览器入口时，传入 `signal` 取消等待和请求，退出区块时调用返回的清理函数。清理会取消该区块仍在执行的 Server Functions 并卸载 React 根。应用管理传入的信号以及共用它的其他区块。`RscNextIsland` 组件会随 React 生命周期完成区块清理。
+直接使用浏览器入口时，传入 `signal` 取消等待和请求，退出区块时调用返回的清理函数。区块通过 Runtime 组合本地生命周期和调用方信号，适用于缺少原生 `AbortSignal.any()` 的浏览器。清理会取消该区块仍在执行的 Server Functions、释放取消监听并卸载 React 根。应用管理传入的信号以及共用它的其他区块。`RscNextIsland` 组件会随 React 生命周期完成区块清理。
+
+Chrome 115 实测覆盖独立浏览器入口的区块水合、导航挂载和取消。若应用在 Next 已触发模块加载后才为独立构建注册 import map，浏览器须支持在同一文档中追加映射。生产集成示例采用这种部署顺序，要求支持后置 import map 的浏览器。
 
 ## 全页 HTML 顺序
 

@@ -148,6 +148,13 @@ test('Registry CLI cancels a pending bind on SIGTERM', { timeout: 5_000 }, async
   assert.deepEqual(await registry.closed, [0, null])
 })
 
+test('Registry CLI reports an independent startup error received after SIGTERM', async () => {
+  const fixture = fileURLToPath(new URL('./fixtures/registry-start-failure.mjs', import.meta.url))
+  await assert.rejects(exec(process.execPath, ['--import', fixture, ...cli, 'registry', '--port', '0'], execOptions), {
+    code: 1, stdout: '', stderr: /Independent Registry startup failure/,
+  })
+})
+
 test('Config center CLI binds MICRO_HOST, serves YAML, and stops on SIGTERM', { timeout: 5000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'ainess-cli-config-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -262,10 +269,12 @@ test('CLI starts the default ESM config and waits for SIGTERM cleanup', { timeou
   await assert.rejects(fetch(`${origin}/status`))
 })
 
-for (const [name, command] of [
+/** @type {[name: string, command: string[]][]} */
+const appCommands = [
   ['full CLI', [...cli, 'start']],
   ['lean starter', ['--', fileURLToPath(import.meta.resolve('@ainess/app-start/bin'))]],
-]) {
+]
+for (const [name, command] of appCommands) {
   const config = ['--config-file', 'cleanup-unref.config.mjs']
   test(`${name} waits for application cleanup without other active handles`, { timeout: 5000 }, async t => {
     const args = [...command, ...config]
@@ -284,6 +293,28 @@ for (const [name, command] of [
     })
     assert.equal(result.stderr, '')
     assert.equal(result.stdout, 'application ready\ncleanup completed\n')
+  })
+
+  test(`${name} reports a stop failure that carries the startup signal reason`, async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'ainess-cli-stop-error-'))
+    t.after(() => rm(directory, { recursive: true, force: true }))
+    const framework = import.meta.resolve('@ainess/framework')
+    await writeFile(join(directory, 'ainess.config.mjs'), `
+      import { defineApp } from ${JSON.stringify(framework)}
+      const app = defineApp({})
+      export default {
+        async start(options) {
+          const running = await app.start(options)
+          return { ...running, async stop() {
+            await running.stop()
+            options.signal.throwIfAborted()
+          } }
+        },
+      }
+    `)
+    await assert.rejects(exec(process.execPath, command, { ...execOptions, cwd: directory }), {
+      code: 1, stdout: '', stderr: /Application startup interrupted/,
+    })
   })
 }
 
@@ -312,6 +343,28 @@ test('CLI loads --env-file before evaluating the application config', { timeout:
     })
     assert.equal(result.stderr, '')
   }
+})
+
+test('CLI invokes the checked application starter with its original receiver', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ainess-cli-starter-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await writeFile(join(directory, 'ainess.config.mjs'), `
+    import assert from 'node:assert/strict'
+    let reads = 0
+    const app = {
+      get start() {
+        assert.equal(++reads, 1)
+        return function () {
+          assert.equal(this, app)
+          return { stop() { console.log('app stopped') } }
+        }
+      },
+    }
+    export default app
+  `)
+  const result = await exec(process.execPath, [...cli, 'start'], { ...execOptions, cwd: directory })
+  assert.equal(result.stdout, 'app stopped\n')
+  assert.equal(result.stderr, '')
 })
 
 test('CLI reports a missing --env-file before loading the app config', { timeout: 5000 }, async t => {

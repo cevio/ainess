@@ -11,10 +11,12 @@ import { createRscRenderer } from '@ainess/rsc'
 import { parseRscManifest } from '@ainess/rsc/manifest'
 import { createRscAssetHandler, createRscFlightHandler } from '@ainess/rsc/http'
 
-test('HTTP changes a route parameter into one render request and cancels it on disconnect', async (t) => {
+test('HTTP changes a route parameter into one render request and closes quietly on disconnect', async (t) => {
   const app = new Context()
   t.after(() => app.fiber.dispose())
   await app.plugin(http).await()
+  /** @type {Error[]} */
+  const errors = []
   const stopped = new AbortController()
   const manifest = { moduleId: 'catalog', buildId: 'first', entries: ['listing'] }
   const renderer = createRscRenderer({ manifest, async *render({ input, signal }) {
@@ -22,11 +24,14 @@ test('HTTP changes a route parameter into one render request and cancels it on d
     yield Buffer.from(String(input))
     await setTimeout(10_000, undefined, { signal })
   } })
-  app.http.route('GET', '/catalog/:slug', createRscFlightHandler(renderer, ({ params }) => ({
-    target: { moduleId: 'catalog', buildId: 'first', entryId: 'listing' },
-    input: params.slug,
-    context: null,
-  })))
+  app.http.route('GET', '/catalog/:slug', createRscFlightHandler(renderer, ({ app, params }) => {
+    app.on('error', error => errors.push(error))
+    return {
+      target: { moduleId: 'catalog', buildId: 'first', entryId: 'listing' },
+      input: params.slug,
+      context: null,
+    }
+  }))
   await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
   const address = app.http.address()
   assert.ok(address)
@@ -44,6 +49,8 @@ test('HTTP changes a route parameter into one render request and cancels it on d
       stopped.signal.addEventListener('abort', () => resolve(undefined), { once: true })
     })
   }
+  await app.fiber.dispose()
+  assert.deepEqual(errors, [])
 })
 
 test('HTTP stops waiting for a Flight renderer and closes its late stream', { timeout: 5_000 }, async t => {
@@ -92,6 +99,29 @@ test('HTTP stops waiting for a Flight renderer and closes its late stream', { ti
   assert.equal(closes, 1)
 })
 
+test('HTTP reports a Flight rendering failure even when the renderer cancels the request', async t => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http).await()
+  const caller = new AbortController()
+  const failure = new Error('renderer failed')
+  app.http.route('GET', '/flight', createRscFlightHandler({
+    render() {
+      caller.abort(new Error('render cancelled'))
+      throw failure
+    },
+  }, () => ({
+    target: { moduleId: 'catalog', buildId: 'first', entryId: 'listing' },
+    input: null, context: null, signal: caller.signal,
+  })))
+  await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+  const address = app.http.address()
+  assert.ok(address)
+  const response = await fetch('http://127.0.0.1:' + address.port + '/flight')
+  assert.equal(response.status, 500)
+  await response.text()
+})
+
 test('HTTP serves only the manifest’s public files under an application-owned prefix', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'ainess-rsc-http-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -131,11 +161,13 @@ test('HTTP serves only the manifest’s public files under an application-owned 
   await server.text()
 })
 
-test('an application signal closes an HTTP Flight while the consumer is paused', async (t) => {
+test('an application signal quietly closes an HTTP Flight while the consumer is paused', async (t) => {
   const app = new Context()
   t.after(() => app.fiber.dispose())
   await app.plugin(http).await()
   const lifetime = new AbortController()
+  /** @type {Error[]} */
+  const errors = []
   let finish = () => {}
   const closed = new Promise(resolve => { finish = () => resolve(undefined) })
   let closes = 0
@@ -146,9 +178,12 @@ test('an application signal closes an HTTP Flight while the consumer is paused',
         async close() { closes++; finish() },
       }
     },
-  }, () => ({
-    target: { moduleId: 'catalog', buildId: 'v1', entryId: 'page' }, input: null, context: null, signal: lifetime.signal,
-  })))
+  }, ({ app }) => {
+    app.on('error', error => errors.push(error))
+    return {
+      target: { moduleId: 'catalog', buildId: 'v1', entryId: 'page' }, input: null, context: null, signal: lifetime.signal,
+    }
+  }))
   await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
   const address = app.http.address()
   assert.ok(address)
@@ -165,4 +200,6 @@ test('an application signal closes an HTTP Flight while the consumer is paused',
     finish()
     await reader.cancel().catch(() => {})
   }
+  await app.fiber.dispose()
+  assert.deepEqual(errors, [])
 })

@@ -1,11 +1,13 @@
 import { createConnection } from 'node:net'
 import type { Socket } from 'node:net'
+import { isTimerDelay } from '@ainess/runtime'
 import { observeAbort } from './abort.js'
+import { InvalidRpcDialAddress, prepareRpcDialAddress } from './address.js'
 import { deferred } from './deferred.js'
 import { IncomingCalls } from './incoming.js'
 import { MethodRegistry } from './methods.js'
 import { HANDSHAKE_TIMEOUT_MS, handshakeTimedOut, MessageModem, resolveKeepAliveInitialDelay } from './modem.js'
-import { OutgoingCalls } from './outgoing.js'
+import { OutgoingCalls, type RpcResponseIterator } from './outgoing.js'
 import { RpcError } from './types.js'
 import type { Bytes, RpcAddress, RpcCallOptions, RpcCloseInfo, RpcCloseReason, RpcMethod } from './types.js'
 import { LIMITS, MAX_CALL_ID } from './wire.js'
@@ -14,10 +16,11 @@ export interface RpcPeerOptions {
   signal?: AbortSignal
   methods?: readonly RpcMethod[]
   keepAliveInitialDelayMs?: number
+  defaultTimeoutMs?: number
 }
 
-function cancelled(): RpcError {
-  return new RpcError('CANCELLED', 'RPC connection cancelled')
+function cancelled(signal: AbortSignal): RpcError {
+  return new RpcError('CANCELLED', 'RPC connection cancelled', { cause: signal.reason })
 }
 
 export class RpcPeer {
@@ -33,10 +36,13 @@ export class RpcPeer {
     role: 'dialer' | 'acceptor',
     private readonly methods: MethodRegistry,
     keepAliveInitialDelayMs: number,
-    helloDeadline?: number,
-    sharedMethods?: MethodRegistry,
-    onPeer?: (peer: RpcPeer) => void,
-    onClose?: () => void,
+    { helloDeadline, sharedMethods, onPeer, onClose, defaultTimeoutMs }: {
+      helloDeadline?: number
+      sharedMethods?: MethodRegistry
+      onPeer?: (peer: RpcPeer) => void
+      onClose?: () => void
+      defaultTimeoutMs?: number
+    },
   ) {
     this.localAddress = socket.localAddress
     this.#modem = new MessageModem(socket, role, (frame, release) => {
@@ -51,19 +57,30 @@ export class RpcPeer {
       onClose?.()
     }, onPeer && (() => this.#notify(onPeer)), keepAliveInitialDelayMs, helloDeadline)
     this.#incoming = new IncomingCalls(this.#modem, this, methods, sharedMethods)
-    this.#outgoing = new OutgoingCalls(this.#modem)
+    this.#outgoing = new OutgoingCalls(this.#modem, defaultTimeoutMs)
   }
 
   static async connect(address: RpcAddress, options?: RpcPeerOptions): Promise<RpcPeer> {
     const signal = options?.signal
-    if (signal?.aborted) throw cancelled()
+    if (signal?.aborted) throw cancelled(signal)
+    const defaultTimeoutMs = options?.defaultTimeoutMs
+    if (defaultTimeoutMs !== undefined && !isTimerDelay(defaultTimeoutMs)) {
+      throw new RangeError('RPC defaultTimeoutMs must be an integer from 1 to 2147483647')
+    }
     const keepAliveInitialDelayMs = resolveKeepAliveInitialDelay(options?.keepAliveInitialDelayMs)
     let methods: MethodRegistry | undefined
     for (const method of options?.methods ?? []) (methods ??= new MethodRegistry()).register(method)
 
-    const socketOptions = { host: address.host, port: address.port, highWaterMark: LIMITS.callWindow }
-    if (signal?.aborted) throw cancelled()
+    let target: Readonly<RpcAddress>
+    try {
+      target = prepareRpcDialAddress(address)
+    } catch (cause) {
+      if (!(cause instanceof InvalidRpcDialAddress)) throw cause
+      throw new RpcError('INVALID_ARGUMENT', cause.message, { cause })
+    }
+    if (signal?.aborted) throw cancelled(signal)
     const helloDeadline = performance.now() + HANDSHAKE_TIMEOUT_MS
+    const socketOptions = { ...target, highWaterMark: LIMITS.callWindow }
     const socket = createConnection(socketOptions)
     const connected = deferred<void>()
     const closed = deferred<void>()
@@ -103,16 +120,18 @@ export class RpcPeer {
     ).unref()
 
     try {
-      if (signal) disposeAbort = observeAbort(signal, () => stop(cancelled(), 'local'))
+      if (signal) disposeAbort = observeAbort(signal, () => stop(cancelled(signal), 'local'))
       await connected.promise
       if (dialError) throw dialError
-      if (signal?.aborted) throw cancelled()
+      if (signal?.aborted) throw cancelled(signal)
       if (socket.destroyed) throw disconnected()
       if (performance.now() >= helloDeadline) throw handshakeTimedOut()
-      peer = new RpcPeer(socket, 'dialer', methods ?? new MethodRegistry(), keepAliveInitialDelayMs, helloDeadline)
+      peer = new RpcPeer(socket, 'dialer', methods ?? new MethodRegistry(), keepAliveInitialDelayMs, {
+        helloDeadline, defaultTimeoutMs,
+      })
       detach()
       await peer.#modem.ready
-      if (signal?.aborted) throw cancelled()
+      if (signal?.aborted) throw cancelled(signal)
       if (peer.#modem.failure) throw peer.#modem.failure
       return peer
     } catch (error) {
@@ -137,8 +156,9 @@ export class RpcPeer {
     onPeer: ((peer: RpcPeer) => void) | undefined,
     onClose: () => void,
   ): RpcPeer {
-    return new RpcPeer(socket, 'acceptor', new MethodRegistry(), keepAliveInitialDelayMs,
-      undefined, sharedMethods, onPeer, onClose)
+    return new RpcPeer(socket, 'acceptor', new MethodRegistry(), keepAliveInitialDelayMs, {
+      sharedMethods, onPeer, onClose,
+    })
   }
 
   get remainingOutgoingCallIds(): number {
@@ -157,9 +177,9 @@ export class RpcPeer {
     return this.#outgoing.request(name, dataOrOptions, options)
   }
 
-  stream(name: string, options?: RpcCallOptions): AsyncIterableIterator<Bytes>
-  stream(name: string, data: Bytes | undefined, options?: RpcCallOptions): AsyncIterableIterator<Bytes>
-  stream(name: string, dataOrOptions?: Bytes | RpcCallOptions, options?: RpcCallOptions): AsyncIterableIterator<Bytes> {
+  stream(name: string, options?: RpcCallOptions): RpcResponseIterator
+  stream(name: string, data: Bytes | undefined, options?: RpcCallOptions): RpcResponseIterator
+  stream(name: string, dataOrOptions?: Bytes | RpcCallOptions, options?: RpcCallOptions): RpcResponseIterator {
     return this.#outgoing.stream(name, dataOrOptions, options)
   }
 

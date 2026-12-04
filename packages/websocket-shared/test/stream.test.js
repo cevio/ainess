@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
 import test from 'node:test'
-import { pumpWebSocketStream, WebSocketBufferBudget, WebSocketStreamQueue } from '@ainess/websocket-shared'
+import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises'
+import { pumpWebSocketStream, waitWithAbort, WebSocketBufferBudget, WebSocketStreamQueue } from '@ainess/websocket-shared'
 
 test('budgeted push reports a full queue and capacity returns once the buffered chunk is read', async () => {
   const budget = new WebSocketBufferBudget(64, 1)
@@ -33,6 +34,7 @@ test('delivers chunks to concurrent readers in order and ends the remaining read
 test('cancelling a blocked write releases the iterator before the write settles', { timeout: 4_000 }, async (t) => {
   const events = new EventEmitter()
   const controller = new AbortController()
+  controller.signal.addEventListener('abort', (event) => event.stopImmediatePropagation(), { once: true })
   const reason = new Error('Upload stopped')
   t.after(() => { events.emit('flush') })
   /** @type {AsyncIterable<number>} */
@@ -70,4 +72,64 @@ test('a cancelled stream does not start the producer', async (t) => {
   const reason = new Error('Upload never started')
   await assert.rejects(pumpWebSocketStream(source, AbortSignal.abort(reason), () => {}), reason)
   assert.equal(create.mock.callCount(), 0)
+})
+
+test('reports an independent late write failure and ignores the native cleanup cancellation', async t => {
+  const controller = new AbortController()
+  const { signal } = controller
+  const reason = new Error('Stop streaming')
+  const failure = new Error('Detached write failed')
+  const events = new EventEmitter()
+  const started = once(events, 'writing')
+  const reported = t.mock.fn()
+  const released = t.mock.fn()
+  /** @type {AsyncIterable<number>} */
+  const source = {
+    [Symbol.asyncIterator]() {
+      return {
+        async next() { return { value: 1, done: false } },
+        async return() {
+          released()
+          await delay(1_000, undefined, { signal })
+          return { value: undefined, done: true }
+        },
+      }
+    },
+  }
+  const running = assert.rejects(pumpWebSocketStream(source, signal, async () => {
+    const writing = once(events, 'finish write')
+    events.emit('writing')
+    await writing
+    throw failure
+  }, reported), error => error === reason)
+  await started
+  controller.abort(reason)
+  await running
+  assert.equal(released.mock.callCount(), 1)
+  events.emit('finish write')
+  await nextTurn()
+  assert.deepEqual(reported.mock.calls.map(call => call.arguments), [[failure]])
+})
+
+test('an active write failure rejects the stream without duplicate error notification', async t => {
+  const signal = new AbortController().signal
+  const failure = new Error('Active write failed')
+  async function* produce() { yield 1 }
+  const reported = t.mock.fn()
+  await assert.rejects(pumpWebSocketStream(produce(), signal, async () => { throw failure }, reported), failure)
+  await nextTurn()
+  assert.equal(reported.mock.callCount(), 0)
+})
+
+test('shared waits cancel without AbortSignal.any', async t => {
+  const original = Object.getOwnPropertyDescriptor(AbortSignal, 'any')
+  assert.ok(original)
+  Object.defineProperty(AbortSignal, 'any', { value: undefined })
+  t.after(() => { Object.defineProperty(AbortSignal, 'any', original) })
+
+  const controller = new AbortController()
+  const reason = new Error('Stream stopped')
+  const waiting = waitWithAbort(new Promise(() => {}), controller.signal)
+  controller.abort(reason)
+  await assert.rejects(waiting, error => error === reason)
 })

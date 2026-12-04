@@ -50,7 +50,7 @@ test('navigation adds target-relative import maps to the live document without r
     const { createRscNavigationImportMaps } = await import(helperUrl)
     const update = createRscNavigationImportMaps(document)
     const target = new URL('/new/page', location.href)
-    update({ imports: { shared: '../old/shared.js', './alias.js': './build/component.js' },
+    update({ imports: { shared: '../old/shared.js', './alias.js': new URL('./build/component.js', target).href },
       scopes: { './build/': { 'view-data': './runtime/value.js' } } }, target)
     const alias = '/new/alias.js'
     const shared = 'shared'
@@ -72,8 +72,12 @@ test('navigation adds target-relative import maps to the live document without r
         conflicts.push(String(error))
       }
     }
+    const malformed = []
+    for (const candidate of [null, [], { imports: { invalid: 42 } }]) {
+      try { update(candidate, target) } catch (error) { malformed.push(String(error)) }
+    }
     update({ scopes: { '/new/build/': { 'view-data': '/new/runtime/value.js' } } }, target)
-    return { rendered: view.textContent, sharedValue, conflicts, count: maps().length,
+    return { rendered: view.textContent, sharedValue, conflicts, malformed, count: maps().length,
       nonce: added.nonce, added: JSON.parse(added.textContent ?? '') }
   }, origin + '/helper.js')
   assert.equal(result.rendered, 'new build')
@@ -83,15 +87,17 @@ test('navigation adds target-relative import maps to the live document without r
     scopes: { [origin + '/new/build/']: { 'view-data': origin + '/new/runtime/value.js' } },
   })
   assert.equal(result.conflicts.length, 2)
+  assert.equal(result.malformed.length, 3)
   assert.equal(result.nonce, 'document')
   assert.equal(result.count, 2)
 })
 
-test('invalid initial imports reject before loading a build and a corrected map hydrates it', {
+test('a corrected import map hydrates with no caller signal or native AbortSignal.any', {
   timeout: 10_000,
 }, async t => {
   const page = await openPage(t)
   if (!page) return
+  await page.addInitScript(() => { Reflect.deleteProperty(AbortSignal, 'any') })
   const compiled = await build({
     stdin: { contents: "export { hydrateRscHostPage } from '@ainess/rsc-host/browser'; " +
       "export { useEffect } from 'react'", resolveDir: fileURLToPath(new URL('../', import.meta.url)) },
@@ -159,4 +165,53 @@ test('invalid initial imports reject before loading a build and a corrected map 
   }, runtime)
   assert.deepEqual(result, { text: 'ready', lifecycle: 'mounted unmounted', errors: [] })
   assert.deepEqual(requests, ['/widgets.js', '/label.js'])
+})
+
+test('failed hydration cancels actions started during layout preparation', { timeout: 10_000 }, async t => {
+  const page = await openPage(t)
+  if (!page) return
+  await page.addInitScript(() => { Reflect.deleteProperty(AbortSignal, 'any') })
+  const compiled = await build({
+    stdin: {
+      contents: "export { hydrateRscHostPage } from '@ainess/rsc-host/browser'",
+      resolveDir: fileURLToPath(new URL('../', import.meta.url)),
+    },
+    bundle: true, platform: 'browser', format: 'esm', write: false,
+  })
+  const origin = 'https://hydrate-failure.test'
+  const flight = '1:{"id":"widgets/v1/save","bound":null}\n0:["$","main",null,{"action":"$h1"}]\n'
+  const payload = { mode: 'production', builds: [], actionPath: '/action',
+    streams: [Buffer.from(flight).toString('base64')] }
+  let actions = 0
+  await page.route(origin + '/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/runtime.js') return route.fulfill({ contentType: 'text/javascript', body: compiled.outputFiles[0].text })
+    if (path === '/action') {
+      actions++
+      return route.fulfill({ status: 500 })
+    }
+    return route.fulfill({ contentType: 'text/html', body: '<div id="ainess-rsc-root"></div>' +
+      `<script id="ainess-rsc-page" type="application/json">${JSON.stringify(payload)}</script>` })
+  })
+  await page.goto(origin)
+  const result = await page.evaluate(async url => {
+    /** @type {typeof import('@ainess/rsc-host/browser')} */
+    const { hydrateRscHostPage } = await import(url)
+    const caller = new AbortController()
+    const failure = new Error('layout preparation failed')
+    let action = Promise.resolve(false)
+    const failed = await hydrateRscHostPage({
+      signal: caller.signal,
+      layout(views) {
+        const view = /** @type {import('react').ReactElement<{
+          children: import('react').ReactElement<{action: () => Promise<unknown>}>
+        }>} */ (views[0])
+        action = view.props.children.props.action().then(() => false, error => error === failure)
+        throw failure
+      },
+    }).then(() => false, error => error === failure)
+    return { failed, actionCancelled: await action, callerAborted: caller.signal.aborted }
+  }, origin + '/runtime.js')
+  assert.deepEqual(result, { failed: true, actionCancelled: true, callerAborted: false })
+  assert.equal(actions, 0)
 })

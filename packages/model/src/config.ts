@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { prepareModuleExtensions } from '@ainess/loader'
 import type { ModelFilesOptions } from './files.js'
 
 export interface ModelDirectoryConfig {
@@ -8,6 +9,9 @@ export interface ModelDirectoryConfig {
   typegen: ModelFilesOptions & { directory: string; output: string }
   loader: ModelFilesOptions & { directory: string; extensions: readonly string[] }
 }
+
+const defaultSourceExtensions = prepareModuleExtensions(['.ts', '.mts', '.js', '.mjs'])
+const defaultRuntimeExtensions = prepareModuleExtensions(['.js', '.mjs'])
 
 export function containsPath(parent: string, child: string): boolean {
   const path = relative(parent, child)
@@ -33,11 +37,13 @@ function readPath(config: Record<string, unknown>, key: string, fallback: string
 
 function readExtensions(config: Record<string, unknown>, key: string): readonly string[] | undefined {
   if (!Object.hasOwn(config, key)) return undefined
-  const value = config[key]
-  if (!Array.isArray(value) || !value.every(ext => typeof ext === 'string' && ext.startsWith('.'))) {
-    throw new TypeError(`${key} must be an array of file extensions`)
+  try {
+    const extensions = prepareModuleExtensions(config[key])
+    if (extensions.some(ext => !ext.startsWith('.'))) throw new TypeError('File extensions must start with .')
+    return extensions
+  } catch (cause) {
+    throw new TypeError(`${key} must be an array of file extensions`, { cause })
   }
-  return value
 }
 
 export async function readModelConfig(location: string | URL): Promise<ModelDirectoryConfig> {
@@ -61,12 +67,12 @@ export async function readModelConfig(location: string | URL): Promise<ModelDire
       typegen: {
         directory: sourceDirectory,
         output: resolve(sourceRoot, readPath(config, 'declaration', 'models.generated.d.ts')),
-        extensions: readExtensions(config, 'sourceExtensions') ?? ['.ts', '.mts', '.js', '.mjs'],
+        extensions: readExtensions(config, 'sourceExtensions') ?? defaultSourceExtensions,
         allowMissing: true,
       },
       loader: {
         directory: resolve(runtimeRoot, directory),
-        extensions: readExtensions(config, 'runtimeExtensions') ?? ['.js', '.mjs'],
+        extensions: readExtensions(config, 'runtimeExtensions') ?? defaultRuntimeExtensions,
         allowMissing: true,
       },
     }

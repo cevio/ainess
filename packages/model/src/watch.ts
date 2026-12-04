@@ -1,9 +1,13 @@
 import { watch, type FSWatcher } from 'node:fs'
-import { lstat, readlink, realpath, stat } from 'node:fs/promises'
+import { lstat, readlink, stat } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { resolveModuleDirectory } from '@ainess/loader'
 import { containsPath, resolveModelSourcePaths, type ModelDirectoryConfig } from './config.js'
 import { resolveExistingPath } from './files.js'
 import { isGeneratedFileLockOrTemporary, resolveGeneratedFile } from './generated-file.js'
+
+const maxStabilizationAttempts = 8
+const superseded = Symbol('Superseded Model watch refresh')
 
 interface WatchTarget {
   readonly directory: string
@@ -26,7 +30,7 @@ function readExistingLink(path: string): Promise<string | undefined> {
 
 async function resolveWatchTarget(path: string): Promise<WatchTarget> {
   try {
-    return { directory: await realpath(path) }
+    return { directory: await resolveModuleDirectory(path) }
   } catch (error) {
     const parent = dirname(path)
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === path) throw error
@@ -70,17 +74,18 @@ async function linkedWatchEntries(directory: string): Promise<Set<string>> {
 
 export async function watchModelDirectory(
   { sourceRoot, typegen }: ModelDirectoryConfig,
-  generate: (file: string, directory: string, isCurrent: () => Promise<boolean>) => Promise<void>,
+  generate: (file: string, directory: string | undefined, assertCurrent: () => Promise<void>) => Promise<void>,
   reportError: (error: unknown) => void,
 ): Promise<() => Promise<void>> {
-  await realpath(sourceRoot)
+  await resolveModuleDirectory(sourceRoot)
   let source: WatchedSource | undefined
   let sourceRevision = 0
   let target: WatchTarget | undefined
   let modelEntries: ReadonlySet<string> = new Set()
   let externalWatchers: readonly FSWatcher[] = []
   let modelEntriesChanged = false
-  let declarationChanged = false
+  let attachedWatchers = false
+  let initialized = false
   let closed = false
   let timeout: NodeJS.Timeout | undefined
   let refresh = Promise.resolve()
@@ -125,13 +130,11 @@ export async function watchModelDirectory(
     } catch (error) {
       for (const watcher of watches) watcher.close()
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      // The directory changed between resolving it and opening the watcher.
-      scheduleRefresh()
+      // Retry this refresh using the newly observed directory.
       return undefined
     }
     for (const watcher of watches) watcher.on('error', report)
-    // Check for missed startup events after the generation that attached these watchers.
-    if (watches.length) void refresh.then(scheduleRefresh)
+    if (watches.length) attachedWatchers = true
     return watches
   }
 
@@ -154,7 +157,9 @@ export async function watchModelDirectory(
     const entries = await linkedWatchEntries(sourceRoot)
     let binding: WatchedSource['binding']
     if (!next.missingUnder) {
-      if (!(await stat(physicalRoot)).isDirectory()) {
+      const rootStats = await stat(physicalRoot).catch(ignoreMissing)
+      if (!rootStats) return
+      if (!rootStats.isDirectory()) {
         throw new Error(`Model source root is not a directory: ${sourceRoot}`)
       }
       binding = { directory, output }
@@ -191,23 +196,24 @@ export async function watchModelDirectory(
       || (declaration !== undefined && isGeneratedFileLockOrTemporary(declaration, path))
   }
 
-  async function regenerate() {
-    declarationChanged = false
+  async function regenerate(): Promise<boolean> {
     const revision = sourceRevision
     const root = await resolveWatchTarget(sourceRoot)
-    if (closed || revision !== sourceRevision) return
+    if (closed || revision !== sourceRevision) return false
     if (source?.revision !== revision || !sameTarget(source.target, root)) await watchSource(root, revision)
-    if (closed || revision !== sourceRevision || source?.revision !== revision || !sameTarget(source.target, root)) return
+    if (closed || revision !== sourceRevision || source?.revision !== revision || !sameTarget(source.target, root)) {
+      return false
+    }
     const binding = source.binding
-    if (!binding) return
+    if (!binding) return initialized
 
     const { directory, output } = binding
     const next = await resolveWatchTarget(directory)
-    if (closed || revision !== sourceRevision) return
+    if (closed || revision !== sourceRevision) return false
     if (!sameTarget(target, next) || modelEntriesChanged) {
       modelEntriesChanged = false
       const entries = await linkedWatchEntries(directory)
-      if (closed || revision !== sourceRevision) return
+      if (closed || revision !== sourceRevision) return false
       const watches = watchTarget(
         next,
         renamed => {
@@ -221,7 +227,7 @@ export async function watchModelDirectory(
       )
       if (!watches) {
         modelEntriesChanged = true
-        return
+        return false
       }
       for (const watcher of externalWatchers) watcher.close()
       externalWatchers = watches
@@ -230,38 +236,56 @@ export async function watchModelDirectory(
     }
     const outputDirectory = dirname(output)
     const outputInSourceRoot = outputDirectory === root.directory
+    const selectedModels = next.missingUnder ? undefined : next.directory
     const resolvedOutput = outputInSourceRoot ? outputDirectory : await resolveExistingPath(outputDirectory)
     const declaration = resolvedOutput ? join(resolvedOutput, basename(output)) : await resolveGeneratedFile(output)
-    if (closed || revision !== sourceRevision) return
+    if (closed || revision !== sourceRevision) return false
     binding.declaration = declaration
     const isCurrent = async () => {
-      if (revision !== sourceRevision) return false
+      if (closed || revision !== sourceRevision) return false
       const active = await resolveExistingPath(sourceRoot)
-      if (revision !== sourceRevision) return false
+      if (closed || revision !== sourceRevision) return false
       if (active !== root.directory) {
-        sourceEntryChanged(true)
+        sourceRevision += 1
         return false
       }
-      if (outputInSourceRoot) return true
-      const currentOutput = await resolveExistingPath(outputDirectory)
-      if (revision !== sourceRevision) return false
-      if (currentOutput === dirname(declaration)) return true
-      declarationChanged = true
-      scheduleRefresh()
-      return false
+      const currentModels = directory === root.directory ? active : await resolveExistingPath(directory)
+      if (currentModels !== selectedModels || modelEntriesChanged) return false
+      const currentOutput = outputInSourceRoot ? active : await resolveExistingPath(outputDirectory)
+      return !closed && revision === sourceRevision && !modelEntriesChanged && currentOutput === dirname(declaration)
     }
     try {
-      await generate(declaration, directory, isCurrent)
+      await generate(declaration, selectedModels, async () => {
+        if (!await isCurrent()) throw superseded
+      })
+      initialized = true
+      return true
     } catch (error) {
+      if (error === superseded) return false
       if (await isCurrent()) throw error
+      report(error)
+      return false
     }
+  }
+
+  async function refreshModels(): Promise<void> {
+    attachedWatchers = false
+    for (let attempt = 0; attempt < maxStabilizationAttempts; attempt++) {
+      if (closed) return
+      if (await regenerate()) {
+        // Catch events that occurred while opening or rebinding a native watcher.
+        if (attachedWatchers) scheduleRefresh()
+        return
+      }
+    }
+    throw new Error(`Model directory watcher could not stabilize after ${maxStabilizationAttempts} attempts`)
   }
 
   function scheduleRefresh() {
     if (closed) return
     clearTimeout(timeout)
     timeout = setTimeout(() => {
-      refresh = refresh.then(() => closed ? undefined : regenerate()).catch(report)
+      refresh = refresh.then(refreshModels).catch(report)
     }, 50)
   }
 
@@ -273,13 +297,7 @@ export async function watchModelDirectory(
     await refresh
   }
 
-  const initial = (async () => {
-    let revision: number
-    do {
-      revision = sourceRevision
-      await regenerate()
-    } while (declarationChanged || revision !== sourceRevision)
-  })()
+  const initial = refreshModels()
   refresh = initial.catch(() => {})
   try {
     await initial

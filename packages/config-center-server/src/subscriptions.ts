@@ -7,7 +7,7 @@ import {
 import type {
   ConfigChange, ConfigDocument, ConfigEntry, ConfigPath, ConfigSnapshot, ConfigWatchRequest,
 } from '@ainess/config-center-shared'
-import type { RpcPeer } from '@ainess/rpc'
+import { RpcError, type RpcPeer } from '@ainess/rpc'
 import jsonPatch from 'fast-json-patch'
 
 const heartbeat = encodeConfigMessage({ type: 'heartbeat' })
@@ -97,14 +97,30 @@ export class ConfigSubscriptions {
     const previous = this.#documents.get(namespace) ?? empty
     const current = document ?? empty
     const operations = jsonPatch.compare(previous, current)
+    const selections = this.#index.get(namespace)
+    const revision = this.#revision + 1
+    const deliveries = operations.length && selections
+      ? this.prepareDeltas(namespace, previous, current, selections, operations, revision)
+      : undefined
     if (document) this.#documents.set(namespace, document)
     else this.#documents.delete(namespace)
     if (operations.length === 0) return
 
-    this.#revision++
-    const selections = this.#index.get(namespace)
-    if (!selections) return
+    this.#revision = revision
+    for (const [queue, message] of deliveries ?? []) {
+      if (message) queue.push(message)
+      else queue.disconnect()
+    }
+  }
 
+  private prepareDeltas(
+    namespace: string,
+    previous: ConfigDocument,
+    current: ConfigDocument,
+    selections: Map<string, Selection>,
+    operations: readonly { path: string }[],
+    revision: number,
+  ): Map<WatchQueue, Uint8Array | null> {
     const changed = operations.map(({ path }) => path
       ? path.slice(1).split('/').map(jsonPatch.unescapePathComponent)
       : [])
@@ -123,24 +139,26 @@ export class ConfigSubscriptions {
       }
     }
     const messages = new Map<string, Uint8Array | null>()
+    const deliveries = new Map<WatchQueue, Uint8Array | null>()
     for (const [queue, indices] of batches) {
       const key = indices.join(',')
       let message = messages.get(key)
       if (message === undefined) {
         try {
           message = encodeConfigMessage({
-            type: 'delta', epoch: this.#epoch, revision: this.#revision, namespace,
+            type: 'delta', epoch: this.#epoch, revision, namespace,
             changes: indices.map(index => changes[index]),
           })
-        } catch {
+        } catch (error) {
+          if (!(error instanceof RpcError) || error.code !== 'RESOURCE_EXHAUSTED') throw error
           // A fresh watch can either read the current projection or receive a size error.
           message = null
         }
         messages.set(key, message)
       }
-      if (message) queue.push(message)
-      else queue.disconnect()
+      deliveries.set(queue, message)
     }
+    return deliveries
   }
 
   async *watch(request: ConfigWatchRequest, peer: RpcPeer, signal: AbortSignal): AsyncGenerator<Uint8Array> {

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import files, { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import test from 'node:test'
 import { isVerifiedRscArtifact, openRscArtifact, verifyRscArtifact } from '@ainess/rsc/artifact'
 import { startRscArtifactWorker } from '@ainess/rsc/worker'
-import { assertRscCompatibility, parseRscManifest, RSC_MANIFEST } from '@ainess/rsc/manifest'
+import { assertRscCompatibility, parseRscManifest, RSC_FLIGHT_RUNTIME, RSC_MANIFEST } from '@ainess/rsc/manifest'
+import { getRscBuildAssets } from '@ainess/rsc/modules'
 
 const source = 'export const entries = {}'
 
@@ -96,6 +98,22 @@ test('styles accepts ordered public assets and can be empty or omitted', () => {
   }
 })
 
+test('a verified stylesheet URI encodes Unicode names and rejects malformed path strings', async t => {
+  const directory = await artifact(t)
+  const path = 'assets/cart-🛒.css'
+  const css = 'button { color: red }'
+  const file = { path, size: Buffer.byteLength(css), sha256: createHash('sha256').update(css).digest('hex'), public: true }
+  const fileManifest = { ...manifest, runtime: RSC_FLIGHT_RUNTIME, styles: [path], files: [...manifest.files, file] }
+  await mkdir(join(directory, 'assets'))
+  await writeFile(join(directory, path), css)
+  await writeFile(join(directory, RSC_MANIFEST), JSON.stringify(fileManifest))
+  const verified = await openRscArtifact(directory)
+  assert.deepEqual(getRscBuildAssets(verified, '/files').styles, ['/files/assets/cart-%F0%9F%9B%92.css'])
+  const malformed = { ...file, path: 'assets/invalid-\uD800.css' }
+  assert.throws(() => parseRscManifest({ ...fileManifest, styles: [malformed.path], files: [...manifest.files, malformed] }),
+    /safe relative file path/)
+})
+
 test('compatibility includes the Flight format and exact runtime versions', () => {
   assert.doesNotThrow(() => assertRscCompatibility(manifest.runtime, { ...manifest.runtime }))
   assert.throws(() => assertRscCompatibility({ ...manifest.runtime, format: 'different' }, manifest.runtime), /format/)
@@ -135,4 +153,24 @@ test('a trailing path separator cannot conceal an artifact root symlink', async 
 test('verification checks cancellation before opening an artifact', async () => {
   const reason = new Error('deployment cancelled')
   await assert.rejects(verifyRscArtifact('/missing', { signal: AbortSignal.abort(reason) }), (error) => error === reason)
+})
+
+test('artifact verification preserves a filesystem failure reported during cancellation', async t => {
+  const missing = join(await artifact(t), 'missing')
+  const owner = new AbortController()
+  const lstat = files.lstat
+  const mock = t.mock.method(files, 'lstat', async (/** @type {string} */ path) => {
+    try {
+      return await lstat(path)
+    } catch (error) {
+      if (path === missing) owner.abort(new Error('deployment cancelled'))
+      throw error
+    }
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  await assert.rejects(verifyRscArtifact(missing, { signal: owner.signal }), { code: 'ENOENT', path: missing })
 })

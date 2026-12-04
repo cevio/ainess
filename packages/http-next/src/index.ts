@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { relative, resolve } from 'node:path'
 import { isPromise } from 'node:util/types'
 import type { HttpHandler, HttpPrepare, HttpUpgradeHandler } from '@ainess/http'
@@ -38,9 +39,9 @@ function resolveHmrPath(dir: string): string {
     throw new Error('Unable to determine the Next.js development HMR path')
   }
   const assetPrefix = project.getAssetPrefix()
-  let prefix = assetPrefix ? normalizedAssetPrefix(assetPrefix) : project.nextConfig.basePath
-  if (URL.canParse(prefix)) prefix = new URL(prefix).pathname.replace(/\/$/, '')
-  return `${prefix}/_next/hmr`
+  const prefix = assetPrefix ? normalizedAssetPrefix(assetPrefix) : project.nextConfig.basePath
+  const absolute = URL.parse(prefix)
+  return `${absolute ? absolute.pathname.replace(/\/$/, '') : prefix}/_next/hmr`
 }
 
 export function httpNext(options: HttpNextOptions | HttpNextKoaFirstOptions): HttpPrepare {
@@ -73,9 +74,13 @@ export function httpNext(options: HttpNextOptions | HttpNextKoaFirstOptions): Ht
     let app: ReturnType<typeof next> | undefined
     let initialized = false
     try {
-      const bound = bind ? await bind() : origin ? undefined : server.address()
+      let address: AddressInfo | null | undefined
+      if (bind) address = await bind()
+      else if (!origin) {
+        const bound = server.address()
+        if (typeof bound !== 'string') address = bound
+      }
       signal?.throwIfAborted()
-      const address = typeof bound === 'string' ? undefined : bound ?? undefined
       const host = address?.address
       const hostname = origin?.hostname ?? (host === '0.0.0.0' || host === '::' ? 'localhost' : host)
       const port = origin ? Number(origin.port || (origin.protocol === 'https:' ? 443 : 80)) : address?.port

@@ -1,12 +1,16 @@
 import type { AddressInfo } from 'node:net'
+import { pipeline, Readable } from 'node:stream'
 import { Service, type Context, type Disposable, type Fiber } from '@deepseek-ai/cordis'
+import { isAbortFromSignal } from '@ainess/runtime/abort'
 import findMyWay from 'find-my-way'
 import Koa from 'koa'
-import compose from 'koa-compose'
 import { httpControllers, type HttpControllerDirectoryOptions } from './controllers.js'
 import { createListener, type HttpHandler, type HttpListenerOptions, type HttpUpgradeHandler } from './listener.js'
+import { responseSignals } from './request-signal-storage.js'
+import { getHttpRequestSignal } from './request-signal.js'
 import {
-  escapeLiteralHttpPath, findRoute, registerHttpRoute, registerRoute, resolveLiteralHttpPath,
+  composeMiddleware, escapeLiteralHttpPath, findRoute, prepareRouteHandler, registerHttpRoute,
+  registerRoute, resolveLiteralHttpPath,
   type HttpRouter, type RouteOptions,
 } from './route.js'
 import { waitForFiberActivation, watchStartupInterruption } from '@ainess/runtime/cordis'
@@ -41,6 +45,45 @@ function canUseRouteFallback(request: Koa.Context): boolean {
     && !stream.destroyed && !stream.readableEnded && !stream.readableDidRead && stream.readableFlowing !== true
 }
 
+function filterResponseErrors(request: Koa.Context, signal: AbortSignal) {
+  const onError = request.onerror
+  let body: Readable | undefined
+  let bodySignal: AbortSignal | undefined
+  let responseClosedFirst = false
+  request.onerror = function (error) {
+    if (isAbortFromSignal(error, signal)) return
+    if (error && body?.errored === error && isAbortFromSignal(error, bodySignal)) return
+    if (error && responseClosedFirst && body?.errored === error
+      && (error as NodeJS.ErrnoException).code === 'ERR_STREAM_PREMATURE_CLOSE') return
+    Reflect.apply(onError, this, [error])
+  }
+
+  return () => {
+    const { body: source, res } = request
+    if (request.respond === false || res.destroyed || !(source instanceof Readable)) return
+    body = source
+    bodySignal = responseSignals.get(source)
+    res.once('close', () => {
+      // Observe the source before the response pipeline reacts to the transport closing.
+      responseClosedFirst = signal.aborted && !res.errored && !source.destroyed
+    })
+
+    const status = request.status
+    if (!bodySignal || !request.writable || request.method === 'HEAD'
+      || status === 204 || status === 205 || status === 304) return
+
+    // Bound streams report pipeline diagnostics here so application calls to onerror stay independent.
+    request.respond = false
+    pipeline(source, res, (error: NodeJS.ErrnoException | null) => {
+      if (!error) return
+      const failure = res.errored
+      if (error.code === 'ERR_STREAM_PREMATURE_CLOSE' && failure && source.errored === failure
+        && isAbortFromSignal(failure, bodySignal)) return
+      request.onerror(error)
+    })
+  }
+}
+
 class Http extends Service {
   private readonly controllers: HttpControllerDirectoryOptions | undefined
   private readonly handle: HttpHandler
@@ -51,7 +94,7 @@ class Http extends Service {
   private readonly state: {
     chain: Koa.Middleware
     listener?: ReturnType<typeof createListener>
-  } = { chain: compose([]) }
+  } = { chain: (_request, next) => next() }
 
   constructor(ctx: Context, options: HttpOptions = {}) {
     super(ctx, 'http')
@@ -59,6 +102,8 @@ class Http extends Service {
     const koa = new Koa(options.koa)
     const router = this.router = findMyWay(options.router)
     koa.use(async (request, next) => {
+      const signal = getHttpRequestSignal()
+      const watchResponse = signal && filterResponseErrors(request, signal)
       const listener = this.state.listener
       let missed = false
       await this.state.chain(request, async () => {
@@ -76,6 +121,7 @@ class Http extends Service {
         request.res.statusCode = 200
         await fallback(request.req, request.res)
       }
+      watchResponse?.()
     })
     this.handle = koa.callback()
   }
@@ -112,10 +158,10 @@ class Http extends Service {
     const { middleware: registered, state } = this
     this.ctx.effect(() => {
       registered.set(id, middleware)
-      state.chain = compose([...registered.values()])
+      state.chain = composeMiddleware([...registered.values()])
       return () => {
         registered.delete(id)
-        state.chain = compose([...registered.values()])
+        state.chain = composeMiddleware([...registered.values()])
       }
     }, 'http.use()')
   }
@@ -125,7 +171,10 @@ class Http extends Service {
     path: string,
     ...middleware: [HttpRouteMiddleware, ...HttpRouteMiddleware[]]
   ): Disposable<void | Promise<void>> {
-    return this[registerRoute](method, path, middleware)
+    if (typeof path !== 'string' || !path.startsWith('/') || path.includes('?') || path.includes('#')) {
+      throw new TypeError('HTTP route paths must start with / and cannot contain ? or #')
+    }
+    return this[registerRoute](method, path, prepareRouteHandler(method, middleware))
   }
 
   routeLiteral(
@@ -137,22 +186,18 @@ class Http extends Service {
       throw new TypeError('Invalid literal HTTP route path')
     }
     const encodedLiteral = encodeURI(path) !== path.split('/').map(encodeURIComponent).join('/')
-    return this[registerRoute](method, escapeLiteralHttpPath(path), middleware, { encodedLiteral })
+    return this[registerRoute](method, escapeLiteralHttpPath(path), prepareRouteHandler(method, middleware), {
+      encodedLiteral,
+    })
   }
 
   [registerRoute](
     method: HttpMethod,
     path: string,
-    middleware: HttpRouteMiddleware[],
+    handle: HttpRouteMiddleware,
     options?: RouteOptions,
   ): Disposable<void | Promise<void>> {
-    if (typeof method !== 'string') throw new TypeError('An HTTP route must use one method')
-    if (typeof path !== 'string' || !path.startsWith('/') || path.includes('?') || path.includes('#')) {
-      throw new TypeError('HTTP route paths must start with / and cannot contain ? or #')
-    }
-    if (!middleware.length) throw new TypeError('An HTTP route requires at least one middleware')
     const { router } = this
-    const handle = compose(middleware)
     const register = () => registerHttpRoute(router, method, path, handle, options)
     return this.ctx.effect(() => {
       const remove = register()
@@ -207,14 +252,15 @@ class Http extends Service {
 
     try {
       await listener.open(this.handle, startup.signal)
-      if (startup.signal.aborted) await close()
     } catch (error) {
       await close().catch(reportError)
-      if (!startup.signal.aborted) throw error
+      if (!startup.signal.aborted || error !== startup.signal.reason) throw error
+      return close
     } finally {
       stopWatchingDisposal()
       stopWatchingService()
     }
+    if (startup.signal.aborted) await close()
     return close
   }
 }

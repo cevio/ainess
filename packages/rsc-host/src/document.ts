@@ -1,8 +1,8 @@
 import { addAbortListener } from 'node:events'
 import { addAbortSignal, Readable, type Transform } from 'node:stream'
 import type { RscRenderStream } from '@ainess/rsc'
-import { createRscHtmlScriptCollector, createRscHtmlScriptMarkers } from '@ainess/rsc/html'
-import { waitForSignal } from '@ainess/runtime/abort'
+import { createRscHtmlScriptMarkers, type RscHtmlScripts } from '@ainess/rsc/html'
+import { isAbortFromSignal, waitForSignal } from '@ainess/runtime/abort'
 import { createElement, use, type ReactNode } from 'react'
 import { renderToPipeableStream } from 'react-dom/server'
 import {
@@ -31,8 +31,8 @@ export interface RscHostDocumentOptions {
   readonly lang?: string
   readonly nonce?: string
   readonly layout?: RscHostLayout
-  readonly maxInlineFlightBytes?: number
-  readonly maxDeferredScriptBytes?: number
+  readonly maxInlineFlightBytes: number
+  readonly scripts: RscHtmlScripts
   readonly signal: AbortSignal
 }
 
@@ -102,8 +102,7 @@ async function* streamMarkup(
   try {
     for await (const bytes of markup) yield bytes as Uint8Array
   } catch (error) {
-    signal.throwIfAborted()
-    throw error
+    throw isAbortFromSignal(error, signal) ? signal.reason : error
   } finally {
     abort[Symbol.dispose]()
     if (!markup.readableEnded && !signal.aborted) render.abort()
@@ -162,7 +161,7 @@ function recordFlight(
 }
 
 async function* writeDocument(
-  options: RscHostDocumentOptions, cancellation: AbortController, limit: number,
+  options: RscHostDocumentOptions, cancellation: AbortController,
 ): AsyncGenerator<Uint8Array, void> {
   const signal = AbortSignal.any([options.signal, cancellation.signal])
   signal.throwIfAborted()
@@ -173,6 +172,7 @@ async function* writeDocument(
   let bytes = 0
   let failed = false
   let completed = false
+  const limit = options.maxInlineFlightBytes
   const record = (size: number) => {
     bytes += size
     if (bytes > limit) throw new RangeError(`RSC page exceeded the inline Flight limit of ${limit} bytes`)
@@ -193,10 +193,7 @@ async function* writeDocument(
   try {
     yield documentHead(options)
     const markers = createRscHtmlScriptMarkers()
-    const collector = createRscHtmlScriptCollector({
-      maxDeferredScriptBytes: options.maxDeferredScriptBytes,
-      placeholder: markers.placeholder,
-    })
+    const collector = options.scripts.createCollector(markers.placeholder)
     const page = composePage(slots.map(slot => createElement(SlotView, { slot })), options.layout)
     const root = createElement('div', { id: pageRootId }, page)
     yield* streamMarkup(root, collector.markup, signal, options.nonce)
@@ -218,10 +215,8 @@ async function* writeDocument(
 }
 
 export function openRscHostDocument(options: RscHostDocumentOptions): AsyncIterable<Uint8Array> {
-  const limit = options.maxInlineFlightBytes ?? defaultMaxInlineFlightBytes
-  if (!Number.isSafeInteger(limit) || limit <= 0) throw new RangeError('Expected a positive inline Flight byte limit')
   const cancellation = new AbortController()
-  const document = writeDocument(options, cancellation, limit)
+  const document = writeDocument(options, cancellation)
   return {
     [Symbol.asyncIterator]() {
       return {

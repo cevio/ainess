@@ -1,7 +1,9 @@
 import { once } from 'node:events'
 import { finished } from 'node:stream/promises'
 import { setImmediate } from 'node:timers/promises'
-import { createRscHtmlOrderTransform, createRscHtmlScriptCollector } from '@ainess/rsc/html'
+import { prepareRscHtmlScripts } from '@ainess/rsc/html'
+
+const htmlScripts = prepareRscHtmlScripts()
 
 async function heap() {
   if (!globalThis.gc) throw new Error('Run this fixture with --expose-gc')
@@ -17,8 +19,8 @@ async function measure(mode) {
   const held = []
   async function render() {
     const stream = mode === 'collector'
-      ? createRscHtmlScriptCollector({ placeholder: () => '<!--script-->' }).markup
-      : createRscHtmlOrderTransform()
+      ? htmlScripts.createCollector(() => '<!--script-->').markup
+      : htmlScripts.createOrderTransform()
     held.push(stream)
     stream.resume()
     if (mode === 'abandoned') {

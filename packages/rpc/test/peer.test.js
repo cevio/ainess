@@ -157,6 +157,39 @@ test('an abort while reading the address prevents TCP dialing', { timeout: 5_000
   assert.equal(connect.mock.callCount(), 0)
 })
 
+test('a missing or blank dial host is rejected instead of selecting a default host', { timeout: 5_000 }, async t => {
+  const server = await RpcServer.listen({ host: '127.0.0.1', port: 0 })
+  t.after(() => server.close())
+  const connect = t.mock.method(Socket.prototype, 'connect')
+  for (const address of [
+    { port: server.address.port }, { ...server.address, host: '' }, { ...server.address, host: '   ' },
+    { ...server.address, port: String(server.address.port) },
+  ]) {
+    await assert.rejects(RpcPeer.connect(JSON.parse(JSON.stringify(address))).then(peer => peer.close()), {
+      code: 'INVALID_ARGUMENT',
+    })
+  }
+  assert.equal(connect.mock.callCount(), 0)
+})
+
+test('a complete incompatible HELLO reports a permanent handshake rejection', { timeout: 5_000 }, async t => {
+  const body = Buffer.concat([encodeHello(), Buffer.alloc(4)])
+  const legacy = { type: FrameType.Hello, id: 0, flags: 0, body }
+  const listener = createServer(socket => {
+    socket.on('error', () => {})
+    socket.resume()
+    socket.write(Buffer.concat([encodeHeader(legacy), body]))
+  })
+  t.after(() => new Promise(resolve => listener.close(() => resolve(undefined))))
+  listener.listen(0, '127.0.0.1')
+  await once(listener, 'listening')
+  const address = listener.address()
+  assert.ok(address && typeof address !== 'string')
+  await assert.rejects(RpcPeer.connect({ host: address.address, port: address.port }), {
+    code: 'INVALID_ARGUMENT', message: 'Incompatible RPC HELLO',
+  })
+})
+
 test('TCP dial and HELLO share one connection deadline', { timeout: 5_000 }, async t => {
   const hello = latch()
   let connections = 0
@@ -546,6 +579,25 @@ test('invalid TCP keepalive delays reject during RPC startup', { timeout: 5_000 
       { code: 'INVALID_ARGUMENT' },
     )
   }
+})
+
+test('uses the dialer default timeout for unary and stream calls and accepts an override', async t => {
+  let now = 1_000
+  t.mock.method(performance, 'now', () => now)
+  const server = await RpcServer.listen({
+    host: '127.0.0.1', port: 0,
+    methods: [
+      { name: 'unary', mode: RpcMode.Unary, handle() { now += 25; return bytes('ok') } },
+      { name: 'stream', mode: RpcMode.ServerStream, async *handle() { now += 25; yield bytes('ok') } },
+    ],
+  })
+  t.after(() => server.close())
+  await assert.rejects(RpcPeer.connect(server.address, { defaultTimeoutMs: 0 }), RangeError)
+  const peer = await RpcPeer.connect(server.address, { defaultTimeoutMs: 20 })
+  t.after(() => peer.close())
+  await assert.rejects(peer.request('unary'), { code: 'DEADLINE_EXCEEDED' })
+  await assert.rejects(peer.stream('stream').next(), { code: 'DEADLINE_EXCEEDED' })
+  assert.equal(decode(await peer.request('unary', { timeoutMs: 1_000 })), 'ok')
 })
 
 test('close listeners are independent, fire once, and replay the reason to late subscribers', { timeout: 5_000 }, async t => {

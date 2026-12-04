@@ -219,7 +219,7 @@ async function callInWorker(
     upload?.stop(error)
     workerAbort[Symbol.dispose]()
     callerAbort?.[Symbol.dispose]()
-    ready.reject(error ?? new Error('RSC worker closed before starting Flight'))
+    if (!source) ready.reject(error ?? new Error('RSC worker closed before starting Flight'))
     ended.resolve(error)
     port.close()
   }
@@ -247,6 +247,7 @@ async function callInWorker(
     }
   })
   port.once('close', () => {
+    if (finished) return
     cancel()
     finish(new Error('RSC worker closed the Flight channel'))
   })

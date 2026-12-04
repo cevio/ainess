@@ -126,6 +126,32 @@ test('HTTP enforces method, authorization, request format, and size without call
   assert.equal(await handled.text(), '0:"ok"\n')
 })
 
+for (const stage of ['authorization', 'opening', 'first read']) {
+  test('HTTP reports a function ' + stage + ' failure during cancellation', async t => {
+    const owner = new AbortController()
+    /** @returns {never} */
+    function fail() {
+      owner.abort(new Error('function cancelled'))
+      throw new Error('function ' + stage + ' failed')
+    }
+    const url = await serve(t, createRscFunctionHandler({
+      invoke() {
+        if (stage === 'opening') fail()
+        return Promise.resolve({
+          flight: { [Symbol.asyncIterator]() { return { next: fail } } },
+          async close() {},
+        })
+      },
+    }, {
+      authorize() { if (stage === 'authorization') fail() },
+      signal: owner.signal,
+    }))
+    const response = await fetch(url, { method: 'POST', headers: { 'X-Ainess-Rsc-Function': reference }, body: '[]' })
+    assert.equal(response.status, 500)
+    await response.text()
+  })
+}
+
 test('a canceled browser function does not send partial React arguments', async () => {
   const lifetime = new AbortController()
   let requests = 0
@@ -170,6 +196,31 @@ test('a browser cancel releases an action response that arrives afterward', asyn
   allowResponse.release()
   await result
   await canceled.wait
+})
+
+test('the HTTP action transport stops waiting and cancels a response that arrives after abort', {
+  timeout: 2_000,
+}, async () => {
+  const caller = new AbortController()
+  const reason = new Error('action cancelled before its response')
+  const release = gate()
+  const cancelled = gate()
+  /** @type {unknown} */ let bodyReason
+  const request = createRscHttpFunctionTransport('/actions', { async fetch() {
+    await release.wait
+    const body = new ReadableStream({ cancel(error) { bodyReason = error; cancelled.release() } })
+    return new Response(body, { headers: { 'Content-Type': 'text/x-component' } })
+  } })
+  const result = request({ reference, body: '[]', signal: caller.signal })
+  caller.abort(reason)
+  await assert.rejects(result, error => error === reason)
+  release.release()
+  await cancelled.wait
+  assert.equal(bodyReason, reason)
+
+  const failure = new Error('custom fetch failed')
+  const broken = createRscHttpFunctionTransport('/actions', { async fetch() { throw failure } })
+  await assert.rejects(broken({ reference, body: '[]' }), error => error === failure)
 })
 
 test('HTTP maps the first stream status and closes a pending stream when the caller disconnects', { timeout: 2_000 },

@@ -11,6 +11,26 @@ function gate() {
   return { promise, release }
 }
 
+test('object plans mount using the already checked installer and its receiver', async () => {
+  let reads = 0
+  const entry = {
+    get mount() {
+      reads++
+      const mount = /** @this {object} @param {Context} ctx */ function (ctx) {
+        assert.equal(this, entry)
+        return ctx.plugin(() => {})
+      }
+      return Object.defineProperty(mount, 'length', { get() { assert.fail('Only invoke the installer') } })
+    },
+  }
+  const app = defineApp({ plugins: { entry } })
+  for (let start = 0; start < 2; start++) {
+    const running = await app.start()
+    await running.stop()
+  }
+  assert.equal(reads, 1)
+})
+
 test('a synchronous config factory is evaluated for each independent start', async (t) => {
   let runs = 0
   let profile = 'current'

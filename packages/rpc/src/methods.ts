@@ -4,7 +4,32 @@ import { methodNameLength } from './messages.js'
 import { RpcError, RpcMode } from './types.js'
 import type { RpcMethod } from './types.js'
 
+const preparedReceivers = new WeakMap<RpcMethod, object>()
+
+function validateDefinition(mode: unknown, handle: unknown): void {
+  if (typeof mode !== 'number' || !Number.isInteger(mode) || mode < RpcMode.Unary || mode > RpcMode.Bidi) {
+    throw new RpcError('INVALID_ARGUMENT', 'Invalid RPC method mode')
+  }
+  if (typeof handle !== 'function') throw new RpcError('INVALID_ARGUMENT', 'Invalid RPC method handle')
+}
+
+/** Validate a method name before loading its definition, then prepare the resulting method once. */
+export function prepareRpcMethod(name: string): (definition: unknown) => Readonly<RpcMethod> {
+  methodNameLength(name)
+  return definition => {
+    if (typeof definition !== 'object' || definition === null) {
+      throw new RpcError('INVALID_ARGUMENT', 'Expected an RPC method definition with a mode and handle')
+    }
+    const { mode, handle } = definition as Partial<RpcMethod>
+    validateDefinition(mode, handle)
+    const method = Object.freeze({ name, mode, handle }) as Readonly<RpcMethod>
+    preparedReceivers.set(method, definition)
+    return method
+  }
+}
+
 export type RegisteredMethod = RpcMethod & {
+  receiver: object
   active: number
   drained?: Deferred<void>
   unregister: () => Promise<void>
@@ -20,14 +45,10 @@ export class MethodRegistry {
 
   register(method: RpcMethod): () => Promise<void> {
     const { name, mode, handle } = method
-    methodNameLength(name)
+    const receiver = preparedReceivers.get(method)
+    if (!receiver) methodNameLength(name)
     this.#checkRegistration(name)
-    if (!Number.isInteger(mode) || mode < RpcMode.Unary || mode > RpcMode.Bidi || typeof handle !== 'function') {
-      throw new RpcError('INVALID_ARGUMENT', 'Invalid RPC method definition')
-    }
-    const bound = Function.prototype.bind.call(handle, method)
-    // Binding can run user code that synchronously closes or changes the registry.
-    this.#checkRegistration(name)
+    if (!receiver) validateDefinition(mode, handle)
 
     let methods: Map<string, RegisteredMethod> | undefined = this.#methods
     let registration: RegisteredMethod | undefined
@@ -42,7 +63,7 @@ export class MethodRegistry {
       active.drained = deferred<void>()
       return removed = active.drained.promise
     }
-    const entry: RegisteredMethod = { name, mode, handle: bound, active: 0, unregister }
+    const entry = { name, mode, handle, receiver: receiver ?? method, active: 0, unregister } as RegisteredMethod
     registration = entry
     methods.set(name, entry)
     return unregister

@@ -8,7 +8,7 @@ const active: FiberState.ACTIVE = 2
 
 export interface ConfiguredPlugin {
   readonly path: string
-  readonly entry: PluginEntry
+  readonly mount: PluginEntry['mount']
 }
 
 interface MountedPlugin {
@@ -56,9 +56,11 @@ export async function startApp(config: StartupConfig, signal?: AbortSignal): Pro
       entryScope = ctx.plugin({ name: 'app-entries', apply() {} }).ctx.fiber
     }
     while (!plugins.every(isActive)) await waitForActivation(ctx, plugins, checkStartup, startup)
-    if (entryScope) mountPlugins(entryScope.ctx, config.entries, entries, checkStartup)
-    const mounted = [...plugins, ...entries]
-    while (!mounted.every(isActive)) await waitForActivation(ctx, mounted, checkStartup, startup)
+    if (entryScope) {
+      mountPlugins(entryScope.ctx, config.entries, entries, checkStartup)
+      const mounted = [...plugins, ...entries]
+      while (!mounted.every(isActive)) await waitForActivation(ctx, mounted, checkStartup, startup)
+    }
     checkStartup()
     return { ctx, stop }
   } catch (error) {
@@ -83,10 +85,10 @@ function mountPlugins(
   mounted: MountedPlugin[],
   checkStartup: () => void,
 ): void {
-  for (const { path, entry } of configured) {
+  for (const { path, mount } of configured) {
     checkStartup()
     try {
-      const fiber = entry.mount(ctx).ctx.fiber
+      const fiber = mount(ctx).ctx.fiber
       if (fiber === ctx.fiber || fiber.parent.fiber !== ctx.fiber) {
         throw new TypeError('Expected a child Fiber in this application')
       }

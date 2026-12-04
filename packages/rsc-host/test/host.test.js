@@ -104,48 +104,96 @@ test('the Controller renderer rolls back a failed resource mount and owns no pag
   assert.equal(registered.size, 0)
 })
 
-test('disconnecting from a Controller response cancels its render and releases the flight', { timeout: 5000 }, async t => {
+test('the Controller captures the checked slot target before its response stream starts', async t => {
   const fixture = await build(t)
-  /** @type {(signal: AbortSignal) => void} */
-  let recordClose = () => {}
-  /** @type {Promise<AbortSignal>} */
-  const closed = new Promise(resolve => { recordClose = resolve })
   const app = new Context()
   t.after(() => app.fiber.dispose())
   await app.plugin(http).await()
   const mounted = await mountRscHostRenderer(app.http, {
-    builds: [{ ...fixture, renderer: { async render({ signal }) {
-      assert.ok(signal)
-      const lifetime = signal
-      async function* flight() {
-        yield Buffer.from('0:"first"\n')
-        if (!lifetime.aborted) await once(lifetime, 'abort')
+    builds: [{ ...fixture, renderer: { async render({ target }) {
+      return {
+        flight: (async function* () { yield Buffer.from(`0:${JSON.stringify(target.entryId)}\n`) })(),
+        async close() {},
       }
-      return { flight: flight(), async close() { recordClose(signal) } }
     } } }],
     assetsPath: '/assets',
   })
   t.after(() => mounted.close())
-  app.http.route('GET', '/', defineController(request => mounted.renderPage(request, {
-    slots: [{ target: { moduleId: 'articles', buildId: 'v1', entryId: 'view' }, input: null, context: null }],
-  }, page)))
+  app.http.route('GET', '/', defineController(async request => {
+    const target = { moduleId: 'articles', buildId: 'v1', entryId: 'view' }
+    await mounted.renderPage(request, { slots: [{ target, input: null, context: null }] }, page)
+    target.entryId = 'missing'
+  }))
   await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
   const address = app.http.address()
   assert.ok(address)
-  const { body } = await fetch(`http://127.0.0.1:${address.port}/`, {
-    headers: { Accept: 'application/vnd.ainess.rsc-navigation.v1' },
-  })
-  assert.ok(body)
-  const reader = body.getReader()
-  let received = ''
-  while (!received.includes('"first"')) {
-    const part = await reader.read()
-    assert.equal(part.done, false)
-    received += Buffer.from(part.value).toString()
-  }
-  await reader.cancel()
-  assert.equal((await closed).aborted, true)
+  const document = await fetch(`http://127.0.0.1:${address.port}/`)
+  assert.equal(document.status, 200)
+  assert.match(await document.text(), />view</)
 })
+
+for (const { accept, shutdown } of [
+  { accept: 'application/vnd.ainess.rsc-navigation.v1', shutdown: false },
+  { accept: 'application/vnd.ainess.rsc-navigation.v1', shutdown: true },
+  { accept: 'text/html', shutdown: true },
+]) {
+  const responseType = accept === 'text/html' ? 'HTML' : 'navigation'
+  const cause = shutdown ? 'Host shutdown' : 'client disconnect'
+  test(`${cause} quietly closes a Controller ${responseType} stream and releases its Flight`, {
+    timeout: 5_000,
+  }, async t => {
+    const fixture = await build(t)
+    /** @type {(signal: AbortSignal) => void} */
+    let recordClose = () => {}
+    /** @type {Promise<AbortSignal>} */
+    const closed = new Promise(resolve => { recordClose = resolve })
+    const app = new Context()
+    /** @type {Error[]} */
+    const errors = []
+    t.after(() => app.fiber.dispose())
+    await app.plugin(http).await()
+    const mounted = await mountRscHostRenderer(app.http, {
+      builds: [{ ...fixture, renderer: { async render({ signal }) {
+        assert.ok(signal)
+        const lifetime = signal
+        async function* flight() {
+          yield Buffer.from('0:"first"\n')
+          if (!lifetime.aborted) await once(lifetime, 'abort')
+        }
+        return { flight: flight(), async close() { recordClose(signal) } }
+      } } }],
+      assetsPath: '/assets',
+    })
+    t.after(() => mounted.close())
+    app.http.route('GET', '/', defineController(request => {
+      request.app.on('error', error => errors.push(error))
+      return mounted.renderPage(request, {
+        slots: [{ target: { moduleId: 'articles', buildId: 'v1', entryId: 'view' }, input: null, context: null }],
+      }, page)
+    }))
+    await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+    const address = app.http.address()
+    assert.ok(address)
+    const { body } = await fetch(`http://127.0.0.1:${address.port}/`, { headers: { Accept: accept } })
+    assert.ok(body)
+    const reader = body.getReader()
+    let received = ''
+    while (!received.includes('first')) {
+      const part = await reader.read()
+      assert.equal(part.done, false)
+      received += Buffer.from(part.value).toString()
+    }
+    if (shutdown) {
+      await mounted.close()
+      await assert.rejects(reader.read())
+    } else {
+      await reader.cancel()
+    }
+    assert.equal((await closed).aborted, true)
+    await app.fiber.dispose()
+    assert.deepEqual(errors, [])
+  })
+}
 
 test('closing the Host ends a page request while its resolver is pending', { timeout: 5_000 }, async t => {
   const fixture = await build(t)
@@ -184,6 +232,37 @@ test('closing the Host ends a page request while its resolver is pending', { tim
   }
 })
 
+test('a page resolver failure reaches HTTP middleware even if the response was destroyed', async t => {
+  const fixture = await build(t)
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http).await()
+  let record = (/** @type {unknown} */ _error) => {}
+  const observed = new Promise(resolve => { record = resolve })
+  app.http.use(async (_request, next) => {
+    try {
+      await next()
+      record(undefined)
+    } catch (error) {
+      record(error)
+    }
+  })
+  const failure = new Error('page resolution failed')
+  const host = await mountRscHost(app.http, {
+    builds: [fixture], assetsPath: '/assets',
+    pages: [{ ...page, resolve(request) {
+      request.res.destroy()
+      throw failure
+    } }],
+  })
+  t.after(() => host.close())
+  await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+  const address = app.http.address()
+  assert.ok(address)
+  await assert.rejects(fetch(`http://127.0.0.1:${address.port}/`))
+  assert.equal(await observed, failure)
+})
+
 test('one negotiated request renders only the requested slot from the server-resolved page', async t => {
   const fixture = await build(t)
   /** @type {unknown[]} */
@@ -196,9 +275,13 @@ test('one negotiated request renders only the requested slot from the server-res
       seen.push(request.input)
       return { flight: (async function* () { yield Buffer.from('0:"OK"\n') })(), async close() {} }
     } } }],
-    assetsPath: '/assets', pages: [{ ...page, resolve: () => ({
+    assetsPath: '/assets', pages: [{ ...page, resolve: request => ({
       slots: ['first', 'second'].map(input => ({
-        target: { moduleId: 'articles', buildId: 'v1', entryId: 'view' }, input, context: null,
+        target: {
+          moduleId: 'articles', buildId: request.query.missing === 'build' ? 'invalid' : 'v1',
+          entryId: request.query.missing === 'entry' ? 'invalid' : 'view',
+        },
+        input, context: null,
       })),
     }) }],
   })
@@ -209,7 +292,7 @@ test('one negotiated request renders only the requested slot from the server-res
   const url = `http://127.0.0.1:${address.port}/`
   const media = 'application/vnd.ainess.rsc-navigation.v1'
   /** @param {string} slot */
-  const requestSlot = slot => fetch(url, { headers: { Accept: media, 'x-ainess-rsc-slot': slot } })
+  const requestSlot = (slot, query = '') => fetch(url + query, { headers: { Accept: media, 'x-ainess-rsc-slot': slot } })
   const response = await requestSlot('1')
   assert.equal(response.headers.get('content-type')?.split(';')[0], media)
   assert.match(response.headers.get('vary') ?? '', /accept/i)
@@ -219,6 +302,8 @@ test('one negotiated request renders only the requested slot from the server-res
   assert.deepEqual(seen, ['second'])
   assert.equal((await requestSlot('2')).status, 404)
   assert.equal((await requestSlot('-1')).status, 400)
+  assert.equal((await requestSlot('0', '?missing=build')).status, 404)
+  assert.equal((await requestSlot('0', '?missing=entry')).status, 404)
   assert.deepEqual(seen, ['second'])
 })
 
@@ -246,6 +331,7 @@ test('mount cancellation and invalid configurations do not leave any routes inst
   await assert.rejects(mountRscHost(http, { ...options, signal: AbortSignal.abort(reason) }), error => error === reason)
   for (const bad of [
     { ...options, pages: [] },
+    { ...options, maxInlineFlightBytes: 0 },
     { ...options, maxDeferredScriptBytes: -1 },
     { ...options, pages: [{ ...page, clientEntry: 'javascript:alert(1)' }] },
     { ...options, pages: [page, page] },

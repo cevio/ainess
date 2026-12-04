@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { addAbortListener } from 'node:events'
 import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { constants } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -19,7 +20,7 @@ class BuildInterrupted extends Error {
 }
 
 function signalExitCode(signal) {
-  return signal === 'SIGINT' ? 130 : 143
+  return 128 + constants.signals[signal]
 }
 
 async function command(packageName, name) {

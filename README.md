@@ -24,8 +24,8 @@ Ainess 是一个基于 `@deepseek-ai/cordis` 的 TypeScript ESM monorepo。Cordi
 | [@ainess/model](packages/model/README.md) | 定义和调用类型化领域方法，装配目录，生成声明和各自的开发、生产清单。 |
 | [@ainess/typeorm](packages/typeorm/README.md) | 注入原生 TypeORM 数据源。 |
 | [@ainess/ioredis](packages/ioredis/README.md) | 注入原生 Redis 单节点、Sentinel 或 Cluster 客户端，提供租约锁、限流、幂等与类型化读穿缓存。 |
-| [@ainess/loader](packages/loader/README.md) | 在消费包中复用模块扫描、导入与文件路由解析。 |
-| [@ainess/runtime](packages/runtime/README.md) | 复用退避、计时边界、可取消等待与 Cordis 注入校验和装配辅助。 |
+| [@ainess/loader](packages/loader/README.md) | 在消费包中复用模块扫描、导入与文件路由前缀解析。 |
+| [@ainess/runtime](packages/runtime/README.md) | 复用退避、计时边界、可取消等待、浏览器取消作用域、Standard Schema 校验与 Cordis 装配辅助。 |
 | [@ainess/rpc](packages/rpc/README.md) | 在同一 TCP 长连接两端发起和处理单响应或流式 RPC，支持运行时注册、注销和调用结果观察。[单连接性能实测](packages/rpc/README.md#单连接性能实测) |
 | [@ainess/micro](packages/micro/README.md) | 按目录装配 RPC 方法，托管 Registry 连接与登记，按服务名调用并管理连接和熔断。 |
 | [@ainess/registry-server](packages/registry-server/README.md) | 提供服务注册、查询和等权轮询选址，按连接管理登记。 |

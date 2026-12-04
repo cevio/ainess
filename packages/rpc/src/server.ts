@@ -1,6 +1,7 @@
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { observeAbort } from './abort.js'
+import { validateRpcListenAddress } from './address.js'
 import { deferred } from './deferred.js'
 import { MethodRegistry } from './methods.js'
 import { resolveKeepAliveInitialDelay } from './modem.js'
@@ -16,8 +17,8 @@ export interface RpcServerOptions extends RpcAddress {
   signal?: AbortSignal
 }
 
-function cancelled(): RpcError {
-  return new RpcError('CANCELLED', 'RPC listener startup cancelled')
+function cancelled(signal: AbortSignal): RpcError {
+  return new RpcError('CANCELLED', 'RPC listener startup cancelled', { cause: signal.reason })
 }
 
 export class RpcServer {
@@ -41,8 +42,10 @@ export class RpcServer {
 
   static async listen(options: RpcServerOptions): Promise<RpcServer> {
     const { signal } = options
-    if (signal?.aborted) throw cancelled()
+    if (signal?.aborted) throw cancelled(signal)
     const { host, port } = options
+    const address = { host, port }
+    validateRpcListenAddress(address)
     const keepAliveInitialDelayMs = resolveKeepAliveInitialDelay(options.keepAliveInitialDelayMs)
     const server = new RpcServer(keepAliveInitialDelayMs, options.onPeer)
     const startup = signal && new AbortController()
@@ -50,10 +53,10 @@ export class RpcServer {
     try {
       for (const method of options.methods ?? []) server.register(method)
       if (signal && startup) {
-        disposeAbort = observeAbort(signal, () => startup.abort(cancelled()))
-        if (signal.aborted) throw cancelled()
+        disposeAbort = observeAbort(signal, () => startup.abort(cancelled(signal)))
+        if (signal.aborted) throw cancelled(signal)
       }
-      server.#listener.listen({ host, port })
+      server.#listener.listen(address)
       await once(server.#listener, 'listening', { signal: startup?.signal })
       startup?.signal.throwIfAborted()
       return server

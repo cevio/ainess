@@ -50,8 +50,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function decodeEnvelope(bytes: Uint8Array, limit: number) {
-  if (bytes.byteLength > limit) throw new RpcError('INVALID_ARGUMENT', `Micro RSC request must fit in ${limit} bytes`)
+function decodeEnvelope(bytes: Uint8Array) {
   let value: unknown
   try {
     value = JSON.parse(utf8.decode(bytes), (_key, parsed: unknown) => {
@@ -72,8 +71,8 @@ function decodeEnvelope(bytes: Uint8Array, limit: number) {
   return { envelope: value, target: value.target, moduleId, buildId }
 }
 
-function decodeRequest(bytes: Uint8Array, limit: number): RscRenderRequest {
-  const { envelope, target: { entryId }, moduleId, buildId } = decodeEnvelope(bytes, limit)
+function decodeRequest(bytes: Uint8Array): RscRenderRequest {
+  const { envelope, target: { entryId }, moduleId, buildId } = decodeEnvelope(bytes)
   if (!Object.hasOwn(envelope, 'input')) throw new RpcError('INVALID_ARGUMENT', 'Invalid Micro RSC request envelope')
   if (!isRscIdentifier(entryId)) throw new RpcError('INVALID_ARGUMENT', 'Invalid Micro RSC target identifiers')
   const { input, context, identifierPrefix } = envelope
@@ -85,8 +84,8 @@ function decodeRequest(bytes: Uint8Array, limit: number): RscRenderRequest {
   }
 }
 
-function decodeFunctionRequest(bytes: Uint8Array, limit: number): Omit<RscFunctionRequest, 'body' | 'signal'> {
-  const { envelope, target: { functionId }, moduleId, buildId } = decodeEnvelope(bytes, limit)
+function decodeFunctionRequest(bytes: Uint8Array): Omit<RscFunctionRequest, 'body' | 'signal'> {
+  const { envelope, target: { functionId }, moduleId, buildId } = decodeEnvelope(bytes)
   const { contentType, context } = envelope
   if (typeof contentType !== 'string' || !contentType) {
     throw new RpcError('INVALID_ARGUMENT', 'Invalid Micro RSC function content type')
@@ -158,12 +157,11 @@ export function createRscRpcMethod(
   renderer: RscRenderer,
   { method = defaultMethod }: RscRpcMethodOptions = {},
 ): Extract<RpcMethod, { mode: RpcMode.ServerStream }> {
-  const requestLimit = rpcPayloadLimit(method)
   return {
     name: method,
     mode: RpcMode.ServerStream,
     async *handle({ data, signal }) {
-      const request = decodeRequest(data, requestLimit)
+      const request = decodeRequest(data)
       signal.throwIfAborted()
       try {
         const stream = await renderer.render({ ...request, signal })
@@ -216,12 +214,11 @@ export function createRscFunctionRpcMethod(
   invoker: RscFunctionInvoker,
   { method = defaultFunctionMethod }: RscRpcMethodOptions = {},
 ): Extract<RpcMethod, { mode: RpcMode.Bidi }> {
-  const requestLimit = rpcPayloadLimit(method)
   return {
     name: method,
     mode: RpcMode.Bidi,
     async *handle({ data, input, signal }) {
-      const request = decodeFunctionRequest(data, requestLimit)
+      const request = decodeFunctionRequest(data)
       signal.throwIfAborted()
       try {
         const stream = await invoker.invoke({ ...request, body: input, signal })

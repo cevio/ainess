@@ -4,6 +4,8 @@
 
 在同一个 `@ainess/rsc` 模块实例装配不可变产物时，可用 `openRscArtifact(directory)` 一次验件，将句柄传给 `startRscArtifactWorker()` 和 `getRscBuildAssets(artifact, assetBase)`。后者返回浏览器入口、SSR 索引和有序样式 URL。`isVerifiedRscArtifact(value)` 可检查此模块实例能否复用句柄。跨实例的接收方用 `openRscArtifact(directory)` 重新验件，自定义 Worker 入口也可用 `loadRscRenderer(directory)` 独立验件。
 
+清单资源路径使用可按 Unicode 逐段做 URL 编码的相对路径。
+
 ## 用 HTTP 和 Worker 提供 Flight
 
 先运行 [构建示例](rsc-build.md#构建一个命名入口)，再为应用提供 `@ainess/framework`、`@ainess/http` 和 `@deepseek-ai/cordis`。保存 `worker.mjs` 作为 Worker 的入口。
@@ -79,7 +81,7 @@ try {
 
 按表单示例运行 `NODE_ENV=production node build.mjs second` 后，用 `artifacts/second` 作为上例的 `directory`。沿用同一个 Worker 入口和 Fiber 清理。HTTP 宿主启动 Worker 后，用以下函数注册调用路由。示例接收应用批准的公开来源和该版本的清单，动作对该来源匿名开放。需要身份或权限的动作在 `authorize` 中校验应用会话及目标访问权限，再把需要的用户信息传给服务端。 [表单构建示例](rsc-build.md#从组件传递-server-functions)
 
-HTTP 跳过首字节前的空 Flight 块，在发送首个字节前将已定义的函数参数错误映射为 400，构建或函数不可用映射为 404。`createRscFunctionHandler()` 可接收宿主的 `signal`，与请求断开共同控制函数调用及结果流。取消会结束正在读取的未完成 HTTP 上传。HTTP、Worker 和 Micro 的派发适配器也识别另一份 `@ainess/rsc` 安装的提供方报告的已定义错误。读取与清理均失败时，Worker 和 Micro 等待清理后通过流报告读取错误。Worker 的 `close()` 可报告清理错误。
+HTTP 跳过首字节前的空 Flight 块，在发送首个字节前将已定义的函数参数错误映射为 400，构建或函数不可用映射为 404。`createRscFunctionHandler()` 可接收宿主的 `signal`，与请求断开共同控制函数调用及结果流。取消会结束未完成的 HTTP 上传并中断已开始的 Flight 响应。与取消并发发生的独立错误仍沿用宿主错误处理。HTTP、Worker 和 Micro 的派发适配器也识别另一份 `@ainess/rsc` 安装的提供方报告的已定义错误。读取与清理均失败时，Worker 和 Micro 等待清理后通过流报告读取错误。Worker 的 `close()` 可报告清理错误。
 
 ```js
 import { createRscFunctionHandler } from '@ainess/rsc/http'
@@ -119,11 +121,11 @@ export function prepareDecode(loadModule) {
 
 切换远程提供方时，通过 `createRscFunctionRpcMethod(invoker)` 注册函数调用，调用端使用 `createMicroRscFunctionInvoker(client, { service })` 取得同样的调用器。默认 RPC 方法 `rsc.invoke` 双向流式传输参数和结果。参数在 React 解码前受 HTTP 包体限制，默认 64 KiB。消费响应时函数才开始执行。取消会通过同一个调用传播给提供方，应用自行管理已提交的写入。 [完整浏览器集成](https://github.com/cevio/ainess/blob/main/packages/rsc-build/test/browser.integration.js)
 
-HTTP 请求断开或宿主取消时，处理器结束对授权结果、开流和首个有效 Flight 字节的等待，并关闭迟到的流。应用回调和提供方通过各自持有的信号停止仍在执行的工作。
+HTTP 请求断开或宿主取消时，处理器结束对授权结果、开流和首个有效 Flight 字节的等待，并关闭迟到的流。应用回调和提供方通过各自持有的信号停止仍在执行的工作。浏览器内置 HTTP 传输在等待响应时以原信号原因结束取消的调用，并释放迟到的响应体。
 
-自行编写 Node 宿主时，可以从 `@ainess/rsc/html` 导入 `createRscHtmlOrderTransform()` 对整份 HTML 后置脚本。`createRscHtmlScriptCollector({ placeholder })` 将片段正文作为 `markup` 流输出，结束后可从 `scripts` 取得有序的完整脚本标签。对需要 React 水合的子树，可用 `createRscHtmlScriptMarkers()` 在原位置与尾部配对，并在水合前调用 `@ainess/rsc/html/browser` 的 `restoreRscHtmlScripts(element, signal?)` 恢复已解析节点。
+自行编写 Node 宿主时，在装配阶段调用 `@ainess/rsc/html` 的 `prepareRscHtmlScripts({ maxDeferredScriptBytes }?)`。返回值的 `createOrderTransform()` 对整份 HTML 后置脚本，`createCollector(placeholder)` 将片段正文作为 `markup` 流输出，结束后可从 `scripts` 取得有序的完整脚本标签。对需要 React 水合的子树，可用 `createRscHtmlScriptMarkers()` 在原位置与尾部配对，并在水合前调用 `@ainess/rsc/html/browser` 的 `restoreRscHtmlScripts(element, signal?)` 恢复已解析节点。等待解析完成时支持取消，并保留原信号原因。
 
-需要在装配时检查 `maxDeferredScriptBytes` 时，从 `@ainess/rsc/html` 复用 `isRscDeferredScriptLimit(value)`。它接受省略或正安全整数，转换器默认使用 4 MiB。
+装配时省略 `maxDeferredScriptBytes` 采用 4 MiB，传入的值须为正安全整数。每次调用装配后的工厂会创建新的转换器，独立计量当前流的脚本。
 
 自行将多个 Flight 渲染放入同一页面时，给每次 `render()` 传页面内唯一且稳定的 `identifierPrefix`，使服务端组件的 React `useId()` 各有自己的前缀。独立 HTTP 宿主和 Next 区块已为调用方分配。
 

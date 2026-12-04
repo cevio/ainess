@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, on, once } from 'node:events'
+import { createServer } from 'node:net'
 import test from 'node:test'
 import { readConfigValue, watchConfig } from '@ainess/config-center-client'
 import { configMessageFrames, configWatchMethod, encodeConfigMessage } from '@ainess/config-center-client/protocol'
@@ -10,11 +11,69 @@ import {
   decodeRegistryMessage, encodeRegistryMessage, parsePickQuery, registryMethods,
 } from '../../registry-shared/dist/index.js'
 import { MessageModem } from '../../rpc/dist/modem.js'
-import { MAX_CALL_ID } from '../../rpc/dist/wire.js'
+import { encodeHeader, encodeHello, FrameType, MAX_CALL_ID } from '../../rpc/dist/wire.js'
 
 const namespace = 'example'
 const path = ['count']
 const subscriptions = [{ namespace, paths: [path] }]
+
+test('explicit null configuration view intervals are rejected', () => {
+  for (const option of ['initialTimeoutMs', 'idleTimeoutMs']) {
+    const invalid = JSON.parse('null')
+    assert.throws(() => watchConfig('count', {
+      subscriptions, parse: readCount, [option]: invalid,
+    }), { name: 'RangeError' })
+  }
+})
+
+test('a supplied invalid address is rejected before choosing a watch source', () => {
+  for (const address of [null, false, '', 0]) {
+    assert.throws(() => watchConfig('count', {
+      subscriptions, parse: readCount, address: JSON.parse(JSON.stringify(address)),
+    }), { name: 'TypeError', message: /RPC address/ })
+  }
+})
+
+test('a configuration parser option is captured and validated once', async t => {
+  const { app, options } = await startWatch(t)
+  let reads = 0
+  await app.plugin(watchConfig('count', {
+    ...options,
+    get parse() {
+      reads++
+      assert.equal(reads, 1)
+      return readCount
+    },
+  })).await()
+  assert.equal(app.get('count').initial, 1)
+})
+
+test('a configuration watch stops after receiving an incompatible HELLO', { timeout: 5_000 }, async t => {
+  const body = Buffer.concat([encodeHello(), Buffer.alloc(4)])
+  const legacy = { type: FrameType.Hello, id: 0, flags: 0, body }
+  let connections = 0
+  const listener = createServer(socket => {
+    connections++
+    socket.on('error', () => {})
+    socket.resume()
+    socket.write(Buffer.concat([encodeHeader(legacy), body]))
+  })
+  const ctx = new Context()
+  t.after(async () => {
+    await ctx.fiber.dispose()
+    await new Promise(resolve => listener.close(() => resolve(undefined)))
+  })
+  listener.listen(0, '127.0.0.1')
+  await once(listener, 'listening')
+  const address = listener.address()
+  assert.ok(address && typeof address !== 'string')
+  const fiber = ctx.plugin(watchConfig('count', {
+    address: { host: address.address, port: address.port }, subscriptions,
+    parse: readCount, initialTimeoutMs: 800, onError() {},
+  }))
+  await assert.rejects(fiber.await(), { code: 'INVALID_ARGUMENT', message: 'Incompatible RPC HELLO' })
+  assert.equal(connections, 1)
+})
 
 /** @param {import('@ainess/config-center-client').ConfigSnapshot} snapshot */
 const readCount = (snapshot) => Number(readConfigValue(snapshot, namespace, path))
@@ -56,6 +115,27 @@ async function startWatch(t) {
     publish: () => updates.emit('publish'),
   }
 }
+
+test('an already rejected initial parser remains visible when its view starts unloading', { timeout: 5_000 }, async t => {
+  const { app, options } = await startWatch(t)
+  const owner = await app.plugin(() => {}).await()
+  const rejection = new TypeError('The application rejected this configuration')
+  /** @type {ReturnType<import('@deepseek-ai/cordis').Fiber['dispose']> | undefined} */
+  let unloading
+  const view = watchConfig('count', {
+    ...options,
+    parse() {
+      queueMicrotask(() => { unloading = owner.dispose() })
+      throw rejection
+    },
+  })
+  try {
+    await assert.rejects(view.apply(owner.ctx, undefined), error => error instanceof TypeError && error.cause === rejection)
+    assert.equal(app.get('count'), undefined)
+  } finally {
+    await unloading
+  }
+})
 
 test('checks independent initial deadlines before and after parsing on a shared watch', { timeout: 5_000 }, async t => {
   const { app, options, publish } = await startWatch(t)
@@ -465,6 +545,33 @@ test('an accessor alias of an owned invalid Date can be rebuilt without notifyin
   assert.equal(latest.date.getTime(), NaN)
 })
 
+test('compares snapshot accessors with a callable that has no inherited call method', { timeout: 5_000 }, async t => {
+  const { app, options, publish } = await startWatch(t)
+  const events = new EventEmitter()
+  await app.plugin(watchConfig('data', {
+    ...options,
+    parse(snapshot) {
+      const count = readCount(snapshot)
+      const value = { fields: new Map([['unchanged', 7]]) }
+      const getter = () => count
+      Object.setPrototypeOf(getter, null)
+      Reflect.defineProperty(value, 'alias', { get: getter, enumerable: true })
+      if (count === 2) events.emit('parsed')
+      return value
+    },
+  })).await()
+  /** @type {import('@ainess/config-center-client').WatchedConfig<{ alias: number }>} */
+  const view = app.get('data')
+  /** @type {number[]} */
+  const updates = []
+  view.onChange(value => { updates.push(value.alias) })
+  const parsed = once(events, 'parsed', { signal: t.signal })
+  publish()
+  await parsed
+  assert.equal(view.latest().alias, 2)
+  assert.deepEqual(updates, [2])
+})
+
 test('accepts a nonempty typed array as the parsed snapshot itself', { timeout: 5_000 }, async (t) => {
   const { app, options } = await startWatch(t)
   await app.plugin(watchConfig('binary', {
@@ -688,4 +795,56 @@ test('keeps a null-prototype array as a frozen array without freezing the parser
   assert.equal(view.latest(), initial)
   array[0] = 2
   assert.equal(initial[0], 1)
+})
+
+test('keeps a top-level custom instance owned by the parser', async t => {
+  const { app, options } = await startWatch(t)
+  class Settings {
+    count = 1
+  }
+  const settings = new Settings()
+  await app.plugin(watchConfig('settings', { ...options, parse: () => settings })).await()
+  assert.equal(app.get('settings').initial, settings)
+  settings.count = 2
+  assert.equal(app.get('settings').latest().count, 2)
+})
+
+test('stops a working watch on a permanent rejection and retains the last value', { timeout: 5_000 }, async t => {
+  const events = new EventEmitter()
+  let watches = 0
+  const server = await RpcServer.listen({
+    host: '127.0.0.1', port: 0,
+    methods: [{
+      name: configWatchMethod,
+      mode: RpcMode.ServerStream,
+      async *handle({ signal }) {
+        watches++
+        if (watches === 1) {
+          const rejected = once(events, 'reject', { signal })
+          yield* configMessageFrames(encodeConfigMessage({
+            type: 'snapshot', epoch: 'test', revision: 1, configs: [{ namespace, values: [{ path, value: 1 }] }],
+          }))
+          await rejected
+        }
+        throw new RpcError('INVALID_ARGUMENT', 'Watch is permanently rejected')
+      },
+    }],
+  })
+  const app = new Context()
+  t.after(async () => {
+    await app.fiber.dispose()
+    await server.close()
+  })
+  const options = { address: server.address, subscriptions, parse: readCount }
+  await app.plugin(watchConfig('original', {
+    ...options,
+    onError: error => { events.emit('reported', error) },
+  })).await()
+  const reported = once(events, 'reported', { signal: t.signal })
+  events.emit('reject')
+  const [failure] = await reported
+  assert.equal(failure.code, 'INVALID_ARGUMENT')
+  await assert.rejects(app.plugin(watchConfig('late', options)).await(), error => error === failure)
+  assert.equal(watches, 1)
+  assert.equal(app.get('original').latest(), 1)
 })

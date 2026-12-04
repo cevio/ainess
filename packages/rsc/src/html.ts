@@ -10,19 +10,18 @@ const maxDocumentSuffixBytes = 64 * 1024
 const nestedContexts = new Set(['template', 'svg', 'math'])
 const trailingWhitespace = /^[\t\n\f\r ]*$/
 
-export interface RscHtmlOrderOptions {
+export interface RscHtmlScriptOptions {
   readonly maxDeferredScriptBytes?: number
-  readonly preserveScriptPositions?: boolean
 }
 
-export interface RscHtmlScriptCollectorOptions extends Pick<RscHtmlOrderOptions, 'maxDeferredScriptBytes'> {
-  /** Return one HTML comment for the script's original position in the fragment. */
-  readonly placeholder: (index: number) => string
-}
-
-/** Checks an optional deferred script budget in bytes. Omission selects the default. */
-export function isRscDeferredScriptLimit(value: unknown): value is number | undefined {
-  return value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
+export interface RscHtmlScripts {
+  /** Streams UTF-8 HTML with document scripts preserved at the end of the body. */
+  createOrderTransform(options?: { readonly preserveScriptPositions?: boolean }): Transform
+  /** Replaces each script with the supplied HTML comment and retains its element. */
+  createCollector(placeholder: (index: number) => string): {
+    readonly markup: Transform
+    readonly scripts: readonly string[]
+  }
 }
 
 /** Make a matched pair of comments per script, unique to this server-rendered document. */
@@ -38,30 +37,33 @@ export function createRscHtmlScriptMarkers() {
   }
 }
 
-/** Streams UTF-8 HTML with all document scripts preserved at the end of the body. */
-export function createRscHtmlOrderTransform({
-  maxDeferredScriptBytes, preserveScriptPositions = false,
-}: RscHtmlOrderOptions = {}): Transform {
-  return new HtmlOrderTransform(maxDeferredScriptBytes, undefined, preserveScriptPositions && createRscHtmlScriptMarkers())
-}
-
-/** Streams fragment markup and retains complete script elements in encounter order for the document writer. */
-export function createRscHtmlScriptCollector({ maxDeferredScriptBytes, placeholder }: RscHtmlScriptCollectorOptions): {
-  readonly markup: Transform
-  readonly scripts: readonly string[]
-} {
-  if (typeof placeholder !== 'function') throw new TypeError('Expected a script placeholder function')
-  const scripts: string[] = []
-  const markup = new HtmlOrderTransform(maxDeferredScriptBytes, script => {
-    const marker = placeholder(scripts.length)
-    const data = typeof marker === 'string' ? /^<!--([\s\S]*)-->$/.exec(marker)?.[1] : undefined
-    if (data === undefined || /^(?:>|->)|<!--|--!?>|<!-$/.test(data)) {
-      throw new TypeError('Expected a single HTML comment as the script placeholder')
-    }
-    scripts.push(script)
-    return marker
-  })
-  return { markup, scripts }
+/** Checks the budget once, then creates independently bounded document and fragment streams. */
+export function prepareRscHtmlScripts({
+  maxDeferredScriptBytes = defaultScriptBytes,
+}: RscHtmlScriptOptions = {}): RscHtmlScripts {
+  if (!Number.isSafeInteger(maxDeferredScriptBytes) || maxDeferredScriptBytes <= 0) {
+    throw new TypeError('maxDeferredScriptBytes must be a positive safe integer')
+  }
+  return {
+    createOrderTransform({ preserveScriptPositions = false } = {}) {
+      const markers = preserveScriptPositions ? createRscHtmlScriptMarkers() : undefined
+      return new HtmlOrderTransform(maxDeferredScriptBytes, undefined, markers)
+    },
+    createCollector(placeholder) {
+      if (typeof placeholder !== 'function') throw new TypeError('Expected a script placeholder function')
+      const scripts: string[] = []
+      const markup = new HtmlOrderTransform(maxDeferredScriptBytes, script => {
+        const marker = placeholder(scripts.length)
+        const data = typeof marker === 'string' ? /^<!--([\s\S]*)-->$/.exec(marker)?.[1] : undefined
+        if (data === undefined || /^(?:>|->)|<!--|--!?>|<!-$/.test(data)) {
+          throw new TypeError('Expected a single HTML comment as the script placeholder')
+        }
+        scripts.push(script)
+        return marker
+      })
+      return { markup, scripts }
+    },
+  }
 }
 
 class StreamingTextRewriter extends RewritingStream {
@@ -103,13 +105,10 @@ class HtmlOrderTransform extends Transform {
   #htmlClosed = false
 
   constructor(
-    scriptLimit = defaultScriptBytes, collect?: (script: string) => string,
-    markers?: ReturnType<typeof createRscHtmlScriptMarkers> | false,
+    scriptLimit: number, collect?: (script: string) => string,
+    markers?: ReturnType<typeof createRscHtmlScriptMarkers>,
   ) {
     super()
-    if (!isRscDeferredScriptLimit(scriptLimit)) {
-      throw new RangeError('maxDeferredScriptBytes must be a positive safe integer')
-    }
     this.#scriptLimit = scriptLimit
     this.#collect = collect
     const rewriter = this.#rewriter = new StreamingTextRewriter()

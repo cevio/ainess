@@ -750,6 +750,16 @@ test('an unreadable stream startup error rejects the first read', { timeout: 5_0
   await assert.rejects(output.next(), { code: 'INTERNAL', message: 'RPC startup failed' })
 })
 
+test('a stream startup error preserves a thrown non-Error value as its cause', async t => {
+  const { client } = await startPair(t)
+  const cause = 'invalid application input'
+  const output = client.stream('output', {
+    /** @returns {never} */
+    get input() { throw cause },
+  })
+  await assert.rejects(output.next(), { code: 'INTERNAL', cause })
+})
+
 test('cancelling while reading an upload element leaves the connection open', { timeout: 5_000 }, async t => {
   const { client } = await startPair(t, [
     {

@@ -25,7 +25,7 @@ pnpm exec ainess registry --port 9900
 
 `--port` 必填，接受 0–65535 的十进制整数，传入 `0` 时由系统分配端口。`--host` 默认是 `127.0.0.1`。跨机器部署时指定监听地址，例如 `--host 0.0.0.0`，并让客户端使用服务端可达的实际地址连接。执行 `pnpm exec ainess registry --help` 查看选项。
 
-CLI 在绑定后打印实际地址，例如 `Registry listening on tcp://127.0.0.1:9900`。此时客户端可登记、查询并选择服务地址。端口冲突等绑定失败会以非零状态退出。收到 `SIGINT` 或 `SIGTERM` 时，CLI 取消启动或等待监听和客户端连接关闭。 [客户端接入](registry-client.md)
+CLI 在绑定后打印实际地址，例如 `Registry listening on tcp://127.0.0.1:9900`。此时客户端可登记、查询并选择服务地址。端口冲突等绑定失败会以非零状态退出。收到 `SIGINT` 或 `SIGTERM` 时，CLI 取消启动或等待监听和客户端连接关闭。同一时间发生的独立错误仍会报告。 [客户端接入](registry-client.md)
 
 ## 启动配置中心
 

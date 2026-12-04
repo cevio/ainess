@@ -64,6 +64,46 @@ test('Cordis consumers register Koa middleware and routes with params and static
   await missing.text()
 })
 
+test('middleware already selected by an in-flight request survives its owner retiring', async t => {
+  const app = new Context()
+  const events = new EventEmitter()
+  const entered = once(events, 'entered', { signal: t.signal })
+  const release = once(events, 'release')
+  t.after(() => {
+    events.emit('release')
+    return app.fiber.dispose()
+  })
+  await app.plugin(http).await()
+  app.http.use(async (_request, next) => {
+    events.emit('entered')
+    await release
+    await next()
+    await assert.rejects(next(), /next\(\) called multiple times/)
+  })
+  const middleware = await app.plugin({
+    inject: ['http'],
+    apply(ctx) {
+      ctx.http.use((request, next) => {
+        request.set('x-middleware', 'selected')
+        return next()
+      })
+    },
+  }).await()
+  app.http.route('GET', '/', request => { request.body = 'ready' })
+  await app.plugin(httpListener, { host, port: 0 }).await()
+  const url = origin(app.http)
+  const inFlight = fetch(url)
+  await entered
+  await middleware.dispose()
+  events.emit('release')
+  const first = await inFlight
+  assert.equal(first.headers.get('x-middleware'), 'selected')
+  assert.equal(await first.text(), 'ready')
+  const second = await fetch(url)
+  assert.equal(second.headers.get('x-middleware'), null)
+  assert.equal(await second.text(), 'ready')
+})
+
 test('literal HTTP routes match encoded paths and release their aliases with the owner', async t => {
   const app = new Context()
   t.after(() => app.fiber.dispose())
@@ -259,7 +299,7 @@ test('reports a preparation error after cancellation and ignores the expected ab
   await app.plugin(http).await()
   const report = t.mock.method(app.logger, 'error', () => {})
   const cleanupFailure = new Error('adapter cleanup failed')
-  for (const fail of [false, true]) {
+  for (const outcome of ['signal reason', 'Node abort', 'independent error']) {
     const events = new EventEmitter()
     const started = once(events, 'started', { signal: AbortSignal.timeout(1_000) })
     const released = once(events, 'release')
@@ -268,10 +308,12 @@ test('reports a preparation error after cancellation and ignores the expected ab
       host,
       port: 0,
       async prepare(_server, _handleHttp, signal) {
+        assert.ok(signal)
+        const finish = outcome === 'Node abort' ? once(events, 'release', { signal }) : released
         events.emit('started')
-        await released
-        if (fail) throw cleanupFailure
-        assert.ok(signal?.aborted)
+        await finish
+        if (outcome === 'independent error') throw cleanupFailure
+        assert.ok(signal.aborted)
         throw signal.reason
       },
     })

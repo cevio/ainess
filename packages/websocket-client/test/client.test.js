@@ -3,9 +3,31 @@ import { EventEmitter, once } from 'node:events'
 import { createServer } from 'node:http'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { connectWebSocket } from '@ainess/websocket-client'
+import { connectWebSocket, connectWebSocketEndpoint } from '@ainess/websocket-client'
 
 const host = '127.0.0.1'
+
+test('rejects null connection timing options before dialing', () => {
+  for (const name of ['connectTimeoutMs', 'initialDelayMs', 'maxDelayMs']) {
+    assert.throws(() => {
+      const client = Reflect.apply(connectWebSocket, undefined, [`ws://${host}:1/`, { [name]: null }])
+      client.close()
+    }, RangeError)
+  }
+})
+
+test('does not read other options after cancellation before the first dial', () => {
+  const reason = new Error('Connection cancelled before configuration')
+  for (const connect of [connectWebSocket, connectWebSocketEndpoint]) {
+    assert.throws(() => connect(`ws://${host}:1/`, {
+      signal: AbortSignal.abort(reason),
+      /** @returns {never} */
+      get onOpen() { throw new Error('Open callback was read') },
+      /** @returns {never} */
+      get connectTimeoutMs() { throw new Error('Timing option was read') },
+    }), error => error === reason)
+  }
+})
 
 test('honors cancellation when the URL is converted before the first dial', async (t) => {
   const server = createServer((_request, response) => response.writeHead(503).end()).listen(0, host)
@@ -29,6 +51,35 @@ test('honors cancellation when the URL is converted before the first dial', asyn
   assert.throws(() => {
     client = connectWebSocket(url, { signal: controller.signal, maxAttempts: 0 })
   }, error => error === reason)
+})
+
+test('both connection entry points cancel a pending retry without AbortSignal.any', { timeout: 5_000 }, async t => {
+  const original = Object.getOwnPropertyDescriptor(AbortSignal, 'any')
+  assert.ok(original)
+  Object.defineProperty(AbortSignal, 'any', { value: undefined })
+  t.after(() => { Object.defineProperty(AbortSignal, 'any', original) })
+
+  const server = createServer((_request, response) => response.writeHead(503).end()).listen(0, host)
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  for (const connect of [connectWebSocket, connectWebSocketEndpoint]) {
+    await t.test(connect.name, async t => {
+      const controller = new AbortController()
+      const events = new EventEmitter()
+      const client = connect(`ws://${host}:${address.port}/`, {
+        signal: controller.signal,
+        initialDelayMs: 1_000,
+        onClose() { events.emit('failed') },
+      })
+      t.after(() => client.close())
+      await once(events, 'failed', { signal: AbortSignal.timeout(2_000) })
+      assert.equal(client.readyState, WebSocket.CONNECTING)
+      controller.abort()
+      assert.equal(client.readyState, WebSocket.CLOSED)
+    })
+  }
 })
 
 test('limits failed retries and cancels a pending retry when aborted', { timeout: 7_000 }, async (t) => {
@@ -66,6 +117,7 @@ test('limits failed retries and cancels a pending retry when aborted', { timeout
 
   const controller = new AbortController()
   const failed = once(events, 'failed', { signal })
+  controller.signal.addEventListener('abort', event => event.stopImmediatePropagation(), { once: true })
   const aborted = connectWebSocket(url, {
     initialDelayMs: 50,
     signal: controller.signal,
@@ -74,8 +126,8 @@ test('limits failed retries and cancels a pending retry when aborted', { timeout
   t.after(() => aborted.close())
   await failed
   controller.abort()
-  await delay(100)
   assert.equal(aborted.readyState, WebSocket.CLOSED)
+  await delay(100)
   assert.equal(request.mock.callCount(), 4)
 })
 

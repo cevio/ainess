@@ -1,6 +1,6 @@
 # @ainess/loader
 
-为按目录装配的功能提供模块扫描、默认导出解码和文件路由解析。它使用 Node.js 文件及 ESM API，包内依赖 `glob`。需要装配 HTTP Controller、Model 或 RPC 方法时，优先使用对应包的目录入口，并按其契约注册和清理。 [HTTP Controller](../http/README.md#按目录装配-controller) · [Model 目录](../model/README.md#按目录装配) · [Micro Controller](../micro/README.md#按目录装配-rpc-方法)
+为按目录装配的功能提供模块扫描、默认导出解码和文件路由解析。它使用 Node.js 原生目录、文件及 ESM API。需要装配 HTTP Controller、Model 或 RPC 方法时，优先使用对应包的目录入口，并按其契约注册和清理。 [HTTP Controller](../http/README.md#按目录装配-controller) · [Model 目录](../model/README.md#按目录装配) · [Micro Controller](../micro/README.md#按目录装配-rpc-方法)
 
 ## 快速开始
 
@@ -34,8 +34,11 @@ for (const { file, value } of tasks) {
 
 | 从 `@ainess/loader` 导入 | 用法 |
 | --- | --- |
+| `resolveModuleDirectory(directory)` | 异步解析模块根的路径字符串，返回其真实路径。自定义目录装配可直接复用。 |
 | `scanModules(options)` | 扫描并返回 `Promise<readonly ModuleFile[]>`。可先检查路径、排序后的清单或筛选需要导入的文件。 |
 | `resolveModuleFiles(options, relativePaths)` | 只检查清单列出的路径，按清单顺序返回符合相同后缀及普通文件规则的 `ModuleFile[]`。 |
+| `prepareModuleExtensions(value)` | 校验扩展名列表，返回冻结的 `readonly string[]`。复用该结果执行多次扫描或清单解析。 |
+| `prepareModulePaths(value, { unique? })` | 校验清单列表，返回冻结的 `readonly string[]`。`unique: true` 时按首次出现顺序去重。 |
 | `importModules(files, decode, signal?, options?)` | 按输入顺序导入并解码。`decode(value: unknown, file: ModuleFile)` 可同步或异步返回 `T`。返回 `Promise<readonly { file: ModuleFile; value: T }[]>`。 |
 | `loadModules(options, decode)` | 组合全量扫描与导入。全部候选都需要加载时直接调用。 |
 
@@ -45,15 +48,27 @@ for (const { file, value } of tasks) {
 
 扫描根目录可以经由符号链接访问。记录的 `absolutePath` 保留传入的目录路径，原始记录在 `importModules()` 中使用扫描时解析到的真实目录。筛选后直接传入记录即可保留这一行为，切换链接后重新扫描会使用新目录。
 
+`scanModules()` 和 `resolveModuleFiles()` 都通过 `resolveModuleDirectory()` 解析模块根。macOS 原子切换发布目录链接时，`realpath` 可能连续报告 `EINVAL`。根路径遇到该错误时最多重试两次。重试收到 `ENOENT` 时保留初次 `EINVAL`。其余错误或重试耗尽时的错误原样传播。此策略限于根路径，清单中的文件仍按其原有规则检查。
+
 手头已有构建清单时，可以用 `resolveModuleFiles({ directory, suffix: 'task' }, ['health.task.mjs'])`。它使用 `/` 分隔的相对路径，跳过缺失、不匹配及经过内部符号链接的条目，选中路径的其他 I/O 错误正常传播。调用方可对照返回的 `relativePath` 报告必须存在却缺失的产物。原始记录保留这次解析得到的真实根目录。
+
+从配置或构建清单读取待复用的列表时，先调用相应的 `prepareModule…()`。参数接受 `unknown`，必须是每项均为字符串的密集数组，否则抛出 `TypeError`。省略 `unique` 时保留清单顺序和重复项。把冻结快照原样交给同一 Loader 实例，可复用校验结果。路径规则及文件状态在每次解析清单时检查。
 
 `scanModules()` 只读目录。需要在执行模块前校验整批路径时，先扫描，校验后再用 `importModules()` 处理选定的文件。导入会执行模块顶层代码，并遵循 Node 的 ESM 缓存语义。把注册、连接和其他可清理的资源交给消费方，便于在导入或解码失败后回收。缺少默认导出、导入失败或解码失败时，错误带文件相对路径和 `cause`。
 
-可选的 `AbortSignal` 由调用方控制。中止时 `importModules()` 默认等待正在执行的导入或解码结束，跳过后续步骤，并用信号的原因拒绝整个任务。热切换入口可传入第四个参数 `{ stopWaitingOnAbort: true }` 立即结束等待。已开始的原生导入或解码仍会完成，其结果或错误由 Loader 观察，跳过余下的解码和导入。资源和注册应由调用方的生命周期管理。
+可选的 `AbortSignal` 由调用方控制。中止时 `importModules()` 默认等待正在执行的导入或解码结束，再用信号原因拒绝任务并跳过后续步骤。热切换入口可传入第四个参数 `{ stopWaitingOnAbort: true }`，以信号原因立即结束等待，并观察已经开始的任务。在这一模式下，先结束等待的独立导入或解码错误会带文件路径与原因传播。资源和注册应由调用方的生命周期管理。
 
 ## 文件路由
 
-`parseFileRoute(stem, options?: FileRouteOptions): readonly FileRouteSegment[]` 从文件 `stem` 解析路径段。`prefix` 默认为空，可用 `/api` 或 `/api/` 前置路径，`source` 可填相对文件路径供报错定位。
+`createFileRouteParser(prefix?, source?)` 校验前缀一次，返回 `(stem: string, source?: string) => readonly FileRouteSegment[]`。`prefix` 默认为空，可用 `/api` 或 `/api/` 前置路径。两个 `source` 分别定位前缀配置和文件。每次调用继续检查文件段与前缀间的参数重名以及通配位置。
+
+```js
+import { createFileRouteParser } from '@ainess/loader'
+
+const parse = createFileRouteParser('/api', 'Controller 路由前缀')
+const route = parse('users/[id]', 'users/[id].controller.mjs')
+console.log(route)
+```
 
 | 写法 | 结果 |
 | --- | --- |

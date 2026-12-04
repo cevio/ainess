@@ -1,9 +1,78 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { http, httpListener } from '@ainess/http'
+import { getHttpRequestSignal } from '@ainess/http/request-signal'
 import { Context } from '@deepseek-ai/cordis'
 
 const host = '127.0.0.1'
+
+test('reports independent adapter request failures and treats the request cancel cause as disconnect', {
+  timeout: 5_000,
+}, async t => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http).await()
+  const reported = t.mock.method(app.logger, 'error', () => {})
+  const failure = new Error('adapter request operation failed independently')
+  const listener = await app.plugin(httpListener, {
+    host, port: 0,
+    prepare() {
+      return {
+        async handle(request, response) {
+          const signal = getHttpRequestSignal()
+          assert.ok(signal)
+          response.write('first')
+          try {
+            await delay(10_000, undefined, { signal })
+          } catch (error) {
+            assert.ok(signal.aborted)
+            if (request.url === '/failure') throw failure
+            throw error
+          }
+        },
+      }
+    },
+  }).await()
+  const address = app.http.address()
+  assert.ok(address)
+  for (const path of ['/cancel', '/failure']) {
+    const controller = new AbortController()
+    t.after(() => controller.abort())
+    /** @type {Response} */
+    const response = await fetch(`http://${host}:${address.port}${path}`, { signal: controller.signal })
+    assert.equal(new TextDecoder().decode((await response.body?.getReader().read())?.value), 'first')
+    controller.abort()
+  }
+  await listener.dispose()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(reported.mock.calls.map(call => call.arguments), [[failure]])
+})
+
+test('reports an adapter error even when the adapter retires its listener', async t => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http).await()
+  const reported = t.mock.method(app.logger, 'error', () => {})
+  const failure = new Error('Adapter setup failed')
+  /** @type {Promise<void> | undefined} */
+  let stopping
+  const listener = app.plugin(httpListener, {
+    host, port: 0,
+    prepare() {
+      return {
+        /** @returns {never} */
+        get handle() {
+          stopping = listener.dispose()
+          throw failure
+        },
+      }
+    },
+  })
+  await listener.await()
+  await stopping
+  assert.deepEqual(reported.mock.calls.map(call => call.arguments), [[failure]])
+})
 
 for (const field of ['handle', 'onRouteMiss', 'onUpgrade', 'dispose']) {
   test(`rejects an invalid prepared HTTP ${field} and releases the listener`, { timeout: 5_000 }, async t => {
@@ -77,6 +146,13 @@ test('normalizes prepared HTTP callbacks once and preserves their receiver', { t
           assert.equal(this, adapter)
           disposer()
         },
+      }
+      for (const method of [adapter.respond, adapter.miss, adapter.dispose]) {
+        Object.defineProperties(method, {
+          bind: { value: undefined },
+          length: { get() { throw new Error('Unused callback length') } },
+          name: { get() { throw new Error('Unused callback name') } },
+        })
       }
       return adapter
     },

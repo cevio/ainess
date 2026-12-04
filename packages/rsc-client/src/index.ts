@@ -9,7 +9,7 @@ import type { RscFunctionInvoker, RscRenderer, RscRenderRequest } from '@ainess/
 import { openRscArtifact } from '@ainess/rsc/artifact'
 import { startRscArtifactWorker } from '@ainess/rsc/worker'
 import { mountRscHostRenderer, type RscHostActions, type RscHostRenderer } from '@ainess/rsc-host'
-import { waitForSignal } from '@ainess/runtime/abort'
+import { isAbortFromSignal, waitForSignal } from '@ainess/runtime/abort'
 import { normalizeInject, watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import { createElement, type ComponentType, type ReactElement, type ReactNode } from 'react'
@@ -53,9 +53,10 @@ export async function renderPage(
   if (!('entryId' in page)) {
     throw new TypeError('Controller renderPage() needs the generated entry reference from buildWeb()')
   }
+  if (props == null) throw new TypeError('A generated website page reference requires props')
   const handle = mountedPages.get(request)?.get(buildKey(page))
   if (!handle) throw new Error(`No web publication is installed for ${buildKey(page)}`)
-  await handle(request, page.entryId, props ?? {})
+  await handle(request, page.entryId, props)
 }
 
 async function publicationFile(root: string, path: string): Promise<string> {
@@ -73,7 +74,7 @@ async function prepareAssets(root: string, manifest: WebManifest, signal: AbortS
     ...manifest.publicAssets.map(path => ({ path: `public/${path}`, url: `/${path}`, immutable: false })),
   ].map(async ({ path, url, immutable }) => {
     signal.throwIfAborted()
-    const file = await publicationFile(root, path)
+    const file = await realpath(join(root, path))
     if (!file.startsWith(join(root, immutable ? 'client' : 'public') + sep)) {
       throw new TypeError(`Web publication asset escapes its public directory: ${path}`)
     }
@@ -132,7 +133,7 @@ function createPageRenderer(
         context = await waitForSignal(Promise.resolve(options.context(request)), signal)
         signal.throwIfAborted()
       } catch (error) {
-        if (signal.aborted || request.res.destroyed) return
+        if (isAbortFromSignal(error, signal)) return
         throw error
       }
     }
@@ -199,9 +200,7 @@ export function rscClient(options: WebOptions) {
           signal.throwIfAborted()
         }, 'rscClient()')
       } catch (error) {
-        const cause = error instanceof Error ? error.cause : undefined
-        if (!lifetime.signal.aborted || signal.reason !== lifetime.signal.reason ||
-          (error !== signal.reason && cause !== signal.reason)) throw error
+        if (signal.reason !== lifetime.signal.reason || !isAbortFromSignal(error, lifetime.signal)) throw error
       } finally {
         stopWatchingStartup()
         await stopWatchingService()

@@ -62,7 +62,7 @@ export default defineApp({
 
 ## 公开接口
 
-- `watchConfig<T>(serviceKey, options)` 返回 Cordis 插件。`serviceKey` 是校验后注入的服务名。选项包括必填的 `subscriptions`（每项为 `{ namespace, paths }`）和同步的 `parse(snapshot): T`。返回 Promise 会视为校验失败。`address` 可指定配置 Server 的 `{ host, port }`，省略时从 `ctx.registryClient` 选址。
+- `watchConfig<T>(serviceKey, options)` 返回 Cordis 插件。`serviceKey` 是校验后注入的服务名。选项包括必填的 `subscriptions`（每项为 `{ namespace, paths }`）和同步的 `parse(snapshot): T`。返回 Promise 会视为校验失败。`address` 可指定配置 Server 的 `{ host, port }`，省略时从 `ctx.registryClient` 选址。提供地址时在创建插件阶段校验，非法地址抛出 `TypeError`。
 - `initialTimeoutMs` 默认 `5000`，覆盖建连、选址、首份配置等待和同步解析。客户端在首次解析前后检查各视图的单调时限。逾期时以 `DEADLINE_EXCEEDED` 拒绝该视图，同一 Watch 上的其余视图继续运行。`idleTimeoutMs` 默认 `30000`，覆盖每个 RPC 数据帧间的等待。两者都是 1 至 2147483647 的整数。`onError(error)` 可接管运行诊断，默认记录在 Cordis 日志中。诊断回调失败后，订阅继续运行。
 - `WatchedConfig<T>` 提供固定的 `initial`、读取最新已校验候选的 `latest()`，以及 `onChange(listener)`。监听函数收到注册后的实际变更，参数是整个业务配置。同一个函数登记多次时，每次变更只通知一次。每次登记返回自己的取消函数，可重复调用。最后一份登记取消后，该函数停止接收后续变更。应用在异步启动后可以用 `latest()` 补齐启动中到达的更新，并自行管理异步热切换和局部重启的顺序。
 - `readConfigValue(snapshot, namespace, path)` 在本地投影中按命名空间和路径段取值，也支持取已订阅父对象或数组内的子项。缺失返回 `undefined`，YAML 空值保留为 `null`。主入口还导出 `ConfigPath`、`ConfigSnapshot`、`ConfigSubscription`、`ConfigValue` 和 `WatchConfigOptions`。
@@ -78,11 +78,11 @@ export default defineApp({
 
 ## 生命周期
 
-同一根 Context 内，相同显式地址或同一 Registry 实例、相同规范化订阅和相同 `idleTimeoutMs` 的视图共用一条配置 TCP 连接和 Watch。准备请求时生成的已校验订阅用于本地投影，对应的字节用于匹配共享流和发送。订阅列表可包含多份配置。每个视图独立应用 `parse`、`initialTimeoutMs` 与 `onError`，其首份快照校验失败时拒绝该视图激活。工作中的流断开或空闲超时后，以带抖动的退避重连。Registry 模式每次重新选址，重订阅用新快照完整替换投影，包括补齐删除。
+同一根 Context 内，相同显式地址或同一 Registry 实例、相同规范化订阅和相同 `idleTimeoutMs` 的视图共用一条配置 TCP 连接和 Watch。准备请求时生成的已校验订阅用于本地投影，对应的字节用于匹配共享流和发送。订阅列表可包含多份配置。每个视图独立应用 `parse`、`initialTimeoutMs` 与 `onError`，其首份快照校验失败时拒绝该视图激活。连接为 `UNAVAILABLE`、超过时限、收到远端 `CANCELLED` 或遇到本地调用 ID 耗尽时，以带抖动的退避持续重连。启动中的视图仍受各自首份时限约束。Registry 模式每次重新选址，重订阅用新快照完整替换投影，包括补齐删除。
 
-启动时遇到 Registry 控制连接因本地 RPC 调用 ID 耗尽而轮换，配置视图在 `initialTimeoutMs` 内重新选址。首次绑定期间收到远端 `RESOURCE_EXHAUSTED` 时，启动失败并返回该错误。
+Watch 遇到永久错误时停止恢复，例如不兼容的 RPC HELLO、配置协议解析失败或远端 `INVALID_ARGUMENT`、`RESOURCE_EXHAUSTED`。尚未就绪的视图以原错误拒绝启动，已就绪的视图通过 `onError` 接收错误并保留最近有效值。同源的后续视图在这条共享订阅仍存在时以同一错误拒绝启动。
 
-收到的增量作为一批更新原始投影，再由应用校验。校验失败保留最近成功的业务候选，以后的变更继续基于已收到的投影。实际正在运行的值、重启门槛和失败处理由消费插件记录。启动取消、Registry 注入撤销、插件卸载及应用停止释放相应视图，最后一个视图离开时关闭 Watch 和连接。
+收到的增量作为一批更新原始投影，再由应用校验。校验失败保留最近成功的业务候选，以后的变更继续基于已收到的投影。实际正在运行的值、重启门槛和失败处理由消费插件记录。启动取消、Registry 注入撤销、插件卸载及应用停止释放相应视图。首份配置已经确定的独立错误仍由插件传播。最后一个视图离开时关闭 Watch 和连接。
 
 `parse(snapshot)` 收到的 `configs` 和各命名空间的 `values` 按规范化订阅中的命名空间和路径顺序排列。缺失值省略，已删除的路径再次出现时回到对应的订阅位置。首次连接、增量更新和重新订阅遵循同一顺序。
 

@@ -1,10 +1,11 @@
 import { restoreRscHtmlScripts } from '@ainess/rsc/html/browser'
 import { createRscBrowserDecoder, createRscHttpFunctionTransport } from '@ainess/rsc/flight/browser'
 import { createRscClientModuleLoader } from '@ainess/rsc/flight/modules'
-import { waitForSignal } from '@ainess/runtime'
+import { createAbortScope, waitForSignal } from '@ainess/runtime'
 import { hydrateRoot, type HydrationOptions } from 'react-dom/client'
 import { createRscNavigationImportMaps } from './browser-import-maps.js'
 import { attachRscHostNavigation, type RscHostBrowserRoot, type RscHostNavigationPage } from './browser-navigation.js'
+import type { ReceivedRscNavigationMetadata } from './navigation-shape.js'
 import {
   composePage, pagePayloadId, pageRootId, type RscHostLayout, type RscHostPagePayload,
 } from './page-shape.js'
@@ -44,36 +45,44 @@ function fromBase64(encoded: string): ReadableStream<Uint8Array> {
 export async function hydrateRscHostPage(options: RscHostHydrationOptions = {}): Promise<RscHostBrowserRoot> {
   const { onRecoverableError } = options
   const lifetime = new AbortController()
-  const signal = options.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal
-  signal.throwIfAborted()
-  const root = document.getElementById(pageRootId)
-  if (!root) throw new Error('Missing the RSC host page hydration root')
+  const scope = options.signal && createAbortScope([options.signal, lifetime.signal])
+  const signal = scope?.signal ?? lifetime.signal
+  try {
+    signal.throwIfAborted()
+    const root = document.getElementById(pageRootId)
+    if (!root) throw new Error('Missing the RSC host page hydration root')
 
-  const applyImportMap = createRscNavigationImportMaps(document)
-  const payload = initialPayload()
-  function decoder({ builds, mode, actionPath }: Pick<RscHostPagePayload, 'builds' | 'mode' | 'actionPath'>) {
-    const load = createRscClientModuleLoader(builds.map(({ moduleId, buildId, url }) => ({
-      moduleId, buildId, load: () => import(new URL(url, document.baseURI).href),
-    })))
-    return createRscBrowserDecoder(load, {
-      mode, functions: actionPath ? { request: createRscHttpFunctionTransport(actionPath), signal } : undefined,
+    const applyImportMap = createRscNavigationImportMaps(document)
+    const payload = initialPayload()
+    function decoder({ builds, mode, actionPath }: Pick<ReceivedRscNavigationMetadata, 'builds' | 'mode' | 'actionPath'>) {
+      const load = createRscClientModuleLoader(builds.map(({ moduleId, buildId, url }) => ({
+        moduleId, buildId, load: () => import(new URL(url, document.baseURI).href),
+      })))
+      return createRscBrowserDecoder(load, {
+        mode, functions: actionPath ? { request: createRscHttpFunctionTransport(actionPath), signal } : undefined,
+      })
+    }
+    const decode = decoder(payload)
+    const views = await waitForSignal(Promise.all(payload.streams.map(encoded => decode(fromBase64(encoded)))), signal)
+    if (payload.hasComponentScripts) await restoreRscHtmlScripts(root.ownerDocument.body, signal)
+    signal.throwIfAborted()
+    const url = new URL(document.URL)
+    const path = payload.pagePath ?? url.pathname
+    const resolveLayout = options.resolveLayout ?? (() => options.layout)
+    const layout = resolveLayout({ path, url, clientEntry: payload.clientEntry ?? '' })
+    signal.throwIfAborted()
+    const content = composePage(views, layout)
+    signal.throwIfAborted()
+    const hydrated = hydrateRoot(root, content, { onRecoverableError })
+    return attachRscHostNavigation({
+      root: hydrated, document, lifetime, signal, disposeScope: scope?.dispose, applyImportMap,
+      layout: resolveLayout, decode: decoder,
+      initial: { path, url, layout, views, slotStyles: payload.slotStyles ?? views.map(() => []),
+        title: document.title, lang: document.documentElement.getAttribute('lang') },
     })
+  } catch (error) {
+    lifetime.abort(error)
+    scope?.dispose()
+    throw error
   }
-  const decode = decoder(payload)
-  const views = await waitForSignal(Promise.all(payload.streams.map(encoded => decode(fromBase64(encoded)))), signal)
-  if (payload.hasComponentScripts) await restoreRscHtmlScripts(root.ownerDocument.body, signal)
-  signal.throwIfAborted()
-  const url = new URL(document.URL)
-  const path = payload.pagePath ?? url.pathname
-  const resolveLayout = options.resolveLayout ?? (() => options.layout)
-  const layout = resolveLayout({ path, url, clientEntry: payload.clientEntry ?? '' })
-  signal.throwIfAborted()
-  const content = composePage(views, layout)
-  signal.throwIfAborted()
-  const hydrated = hydrateRoot(root, content, { onRecoverableError })
-  return attachRscHostNavigation({
-    root: hydrated, document, lifetime, signal, applyImportMap, layout: resolveLayout, decode: decoder,
-    initial: { path, url, layout, views, slotStyles: payload.slotStyles ?? views.map(() => []),
-      title: document.title, lang: document.documentElement.getAttribute('lang') },
-  })
 }

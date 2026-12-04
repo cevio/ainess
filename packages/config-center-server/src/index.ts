@@ -1,11 +1,11 @@
-import { addAbortListener } from 'node:events'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { configCenterServiceId, configWatchMethod, decodeConfigWatchRequest } from '@ainess/config-center-shared'
 import { listenMicro, type MicroServer } from '@ainess/micro'
 import { RegistryClient } from '@ainess/registry-client'
-import { RpcMode, type RpcAddress } from '@ainess/rpc'
+import { RpcError, RpcMode, type RpcAddress } from '@ainess/rpc'
 import { isTimerDelay } from '@ainess/runtime'
+import { waitForSignal } from '@ainess/runtime/abort'
 import { ConfigFiles } from './files.js'
 import { ConfigSubscriptions } from './subscriptions.js'
 
@@ -37,21 +37,19 @@ export class ConfigCenterServer {
 
   static async listen(options: ConfigCenterServerOptions): Promise<ConfigCenterServer> {
     const {
-      registry: registryAddress, host, port, directory,
+      registry: registryAddress, host, port, directory = join(homedir(), '.registry', 'configs'),
       debounceMs: debounce = 75, rescanIntervalMs: rescan = 5000, heartbeatMs = 10_000, signal, onError,
     } = options
     const subscriptions = new ConfigSubscriptions(interval('heartbeatMs', heartbeatMs))
     const debounceMs = interval('debounceMs', debounce)
     const rescanIntervalMs = interval('rescanIntervalMs', rescan)
+    const configDirectory = resolve(directory)
     const registry = await RegistryClient.connect(registryAddress, { signal })
-    const cancelRegistration = signal && addAbortListener(signal, () => {
-      // Config Center owns the control connection, so closing it cancels any pending registration.
-      void registry.close().catch(() => {})
-    })
+    let startupSignal = signal
     let files: ConfigFiles | undefined
     try {
       files = await ConfigFiles.open({
-        directory: resolve(directory ?? join(homedir(), '.registry', 'configs')),
+        directory: configDirectory,
         debounceMs,
         rescanIntervalMs,
         signal,
@@ -60,7 +58,16 @@ export class ConfigCenterServer {
       const listener = await listenMicro({
         host, port,
         services: [configCenterServiceId],
-        registry,
+        registry: {
+          localAddress: registry.localAddress,
+          discovery: {
+            register: (request, options) => waitForSignal(registry.discovery.register(request, options), signal),
+            // On startup cancellation, closing the owned connection removes even confirmed registrations.
+            unregister: (request, options) => startupSignal?.aborted
+              ? registry.close()
+              : registry.discovery.unregister(request, options),
+          },
+        },
         signal,
         methods: [{
           name: configWatchMethod,
@@ -76,11 +83,14 @@ export class ConfigCenterServer {
       }
       return new ConfigCenterServer(listener, files, registry)
     } catch (error) {
-      const failure: unknown = signal?.aborted ? signal.reason : error
       await Promise.all([files?.close(), registry.close()])
-      throw failure
+      if (signal?.aborted && error instanceof RpcError &&
+        error.code === 'CANCELLED' && Object.is(error.cause, signal.reason)) {
+        throw signal.reason
+      }
+      throw error
     } finally {
-      cancelRegistration?.[Symbol.dispose]()
+      startupSignal = undefined
     }
   }
 

@@ -1,4 +1,4 @@
-import { waitForSignal } from '@ainess/runtime'
+import { isAbortFromSignal, waitForSignal } from '@ainess/runtime'
 
 interface QueueNode<Value> {
   readonly value: Value
@@ -102,7 +102,7 @@ export class WebSocketStreamQueue<Value> implements AsyncIterable<Value> {
   next(): Promise<IteratorResult<Value>> {
     const node = this.values.shift()
     if (node) {
-      this.release(node.bytes, 1)
+      if (this.reservation) this.release(this.reservation, node.bytes, 1)
       return Promise.resolve({ value: node.value, done: false })
     }
     if (this.terminal?.error) return Promise.reject(this.terminal.error.reason)
@@ -136,9 +136,7 @@ export class WebSocketStreamQueue<Value> implements AsyncIterable<Value> {
     return { next: () => this.next() }
   }
 
-  private release(bytes: number, messages: number): void {
-    const reservation = this.reservation
-    if (!reservation) return
+  private release(reservation: Reservation, bytes: number, messages: number): void {
     reservation.budget.release(bytes, messages)
     reservation.bytes -= bytes
     reservation.messages -= messages
@@ -146,7 +144,8 @@ export class WebSocketStreamQueue<Value> implements AsyncIterable<Value> {
 
   private clearValues(): void {
     this.values.clear()
-    if (this.reservation) this.release(this.reservation.bytes, this.reservation.messages)
+    const reservation = this.reservation
+    if (reservation) this.release(reservation, reservation.bytes, reservation.messages)
   }
 }
 
@@ -158,23 +157,40 @@ export async function pumpWebSocketStream<Value>(
   source: AsyncIterable<Value>,
   signal: AbortSignal,
   write: (value: Value) => void | Promise<void>,
+  onDetachedError?: (error: unknown) => void | Promise<void>,
 ): Promise<void> {
   signal.throwIfAborted()
   const iterator = source[Symbol.asyncIterator]()
   let ended = false
   let chunksThisTurn = 0
   let yieldTimer: ReturnType<typeof setTimeout> | undefined
+  let waiting: Promise<unknown> | undefined
+  async function reportDetached(error: unknown) {
+    if (!onDetachedError || isAbortFromSignal(error, signal)) return
+    try {
+      await onDetachedError(error)
+    } catch {
+      // The observer cannot change the result of a detached operation.
+    }
+  }
   try {
     while (true) {
       signal.throwIfAborted()
-      const result = await waitWithAbort(iterator.next(), signal)
+      const reading = Promise.resolve(iterator.next())
+      waiting = reading
+      const result = await waitWithAbort(reading, signal)
+      waiting = undefined
       signal.throwIfAborted()
       if (result.done) {
         ended = true
         return
       }
       const writing = write(result.value)
-      if (writing) await waitWithAbort(writing, signal)
+      if (writing) {
+        waiting = Promise.resolve(writing)
+        await waitWithAbort(waiting, signal)
+        waiting = undefined
+      }
       if (++chunksThisTurn === 64) {
         chunksThisTurn = 0
         // An immediately ready producer must give the transport a turn to deliver replies and cancellation.
@@ -184,8 +200,13 @@ export async function pumpWebSocketStream<Value>(
         await waitWithAbort(yielding, signal)
       }
     }
+  } catch (error) {
+    if (waiting && onDetachedError && signal.aborted && Object.is(error, signal.reason)) {
+      void waiting.catch(reportDetached)
+    }
+    throw error
   } finally {
     clearTimeout(yieldTimer)
-    if (!ended) void Promise.resolve().then(() => iterator.return?.()).catch(() => {})
+    if (!ended) void Promise.resolve().then(() => iterator.return?.()).catch(reportDetached)
   }
 }

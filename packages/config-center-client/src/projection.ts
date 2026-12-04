@@ -1,5 +1,5 @@
 import { configPathKey } from './protocol.js'
-import type { ConfigDelta, ConfigEntry, ConfigPath, ConfigSnapshot, ConfigWatchRequest } from './protocol.js'
+import type { ConfigDelta, ConfigEntry, ConfigNamespace, ConfigPath, ConfigSnapshot, ConfigWatchRequest } from './protocol.js'
 
 export function configSelections(request: ConfigWatchRequest): ReadonlyMap<string, ReadonlySet<string>> {
   return new Map(request.subscriptions.map(({ namespace, paths }) => [
@@ -31,12 +31,12 @@ function orderedValues(selected: ReadonlySet<string>, values: ReadonlyMap<string
 }
 
 function freezeSnapshot(snapshot: ConfigSnapshot): ConfigSnapshot {
-  for (const config of snapshot.configs) {
-    Object.freeze(config.values)
-    Object.freeze(config)
-  }
   Object.freeze(snapshot.configs)
   return Object.freeze(snapshot)
+}
+
+function freezeNamespace(namespace: string, values: ConfigEntry[]): ConfigNamespace {
+  return Object.freeze({ namespace, values: Object.freeze(values) })
 }
 
 export function initialSnapshot(
@@ -49,7 +49,7 @@ export function initialSnapshot(
   const configs = Array.from(selected, ([namespace, paths]) => {
     const values = byNamespace.get(namespace)
     if (!values) throw new TypeError('Configuration message contains an unsubscribed namespace')
-    return { namespace, values: orderedValues(paths, indexSelectedPaths(values, paths)) }
+    return freezeNamespace(namespace, orderedValues(paths, indexSelectedPaths(values, paths)))
   })
   return freezeSnapshot({ ...snapshot, configs })
 }
@@ -75,7 +75,7 @@ export function applyConfigDelta(
         values.set(key, entry)
       }
     }
-    return { namespace: config.namespace, values: orderedValues(paths, values) }
+    return freezeNamespace(config.namespace, orderedValues(paths, values))
   })
   return freezeSnapshot({ ...snapshot, revision: delta.revision, configs })
 }

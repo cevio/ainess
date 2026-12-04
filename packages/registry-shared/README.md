@@ -26,9 +26,10 @@
 | `encodeRegistryMessage(value)`、`decodeRegistryMessage(bytes)` | 将可表示为 JSON 的消息转换成 UTF-8 字节，或将字节解析为待校验的值。无效 UTF-8 或 JSON 引发 `TypeError`。 |
 | `parseRegistration(value)`、`parseServiceQuery(value)`、`parsePickQuery(value)` | 校验请求并返回新对象。服务 ID 和主机名为非空白字符串，端口是 1 至 65535 的整数。服务数组允许为空，重复 ID 只保留一次。`exclude` 可省略或传入地址数组。 |
 | `parseRegisterResponse(value)`、`parseUnregisterResponse(value)` | 校验写入响应，返回对应的服务 ID 列表。 |
-| `parseRegistryListBatch(value)`、`parseRegistryPickResponse(value)` | 校验列表批次或单个轮询结果。空候选的轮询结果为 `null`。 |
+| `parseRegistryListBatch(value)`、`parseRegistryPickResponse(value)` | 校验列表批次或单个轮询结果。每个地址是可以直接交给 RPC 拨号的只读值。空候选的轮询结果为 `null`。 |
 | `registryAddressKey(address)` | 返回由原始主机名和端口组成的稳定键。沿用 `@ainess/rpc` 的 `rpcAddressKey()`。 |
-| `encodeRegistryRegistration(request)` | 编码一次登记请求。注册和注销共用 65,506 字节的请求限额，确保每个服务都能单独注销。超出限额引发 `TypeError`。 |
+| `prepareRegistryRegistration(value)` | 校验输入、归一化地址和服务 ID，并编码单帧登记请求。返回冻结的请求和服务 ID 数组，可交给 Registry 客户端复用已检查的值。 |
+| `encodeRegistryRegistration(request)` | 返回一次登记请求的独立字节。传入已准备的请求时复用其编码。注册和注销共用 65,506 字节的请求限额，确保每个服务都能单独注销。超出限额引发 `TypeError`。 |
 | `encodeRegistryRegistrationBatches(request)` | 按帧大小和输入顺序惰性编码注册或注销批次，每次返回 `{ data, services }`。服务 ID 可用于校验该批确认。空输入产生零个批次，单项超出帧限额引发 `TypeError`。 |
 | `encodeRegistryListBatches(addresses)` | 按相同规则分批编码地址，每次返回一个 `Uint8Array`。 |
 
@@ -39,9 +40,10 @@ import {
   decodeRegistryMessage,
   encodeRegistryRegistration,
   parseRegistration,
+  prepareRegistryRegistration,
 } from '@ainess/registry-shared'
 
-const request = parseRegistration({
+const request = prepareRegistryRegistration({
   host: '127.0.0.1',
   port: 7001,
   services: ['com.example.orders', 'com.example.refunds'],

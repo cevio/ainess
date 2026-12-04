@@ -1,4 +1,4 @@
-import { backoffDelay, deadlineAfter, deadlineReached, isTimerDelay } from '@ainess/runtime'
+import { backoffDelay, deadlineAfter, deadlineReached, isTimerDelay, observeAbort } from '@ainess/runtime'
 
 export type WebSocketClientMessage = string | Uint8Array
 
@@ -28,6 +28,10 @@ export interface WebSocketClientOptions {
   onError?(error: unknown, client: WebSocketClient): void | Promise<void>
 }
 
+type ConnectionLifecycle = Pick<WebSocketClientOptions, 'signal' | 'onOpen' | 'onMessage' | 'onClose' | 'onError'> & {
+  onAbort?(): void
+}
+
 const terminalCloseCodes = new Set([1000, 1002, 1003, 1007, 1008, 1009, 1010])
 
 export function integerOption(name: string, value: number, min: number): number {
@@ -37,23 +41,29 @@ export function integerOption(name: string, value: number, min: number): number 
   return value
 }
 
-export function connectWebSocket(url: string | URL, options?: WebSocketClientOptions): WebSocketClient {
-  return connectWebSocketTransport(url, options)
+export function connectWebSocket(url: string | URL, options: WebSocketClientOptions = {}): WebSocketClient {
+  const { signal } = options
+  signal?.throwIfAborted()
+  const { onOpen, onMessage, onClose, onError } = options
+  return connectWebSocketTransport(url, options, { signal, onOpen, onMessage, onClose, onError })
 }
 
 export function connectWebSocketTransport(
   url: string | URL,
-  options: WebSocketClientOptions = {},
-  onAbort?: () => void,
+  options: Omit<WebSocketClientOptions, keyof ConnectionLifecycle>,
+  lifecycle: ConnectionLifecycle,
 ): WebSocketClient {
-  const { signal, shouldReconnect, onOpen, onMessage, onClose, onError } = options
-  signal?.throwIfAborted()
+  const { signal, onOpen, onMessage, onClose, onError, onAbort } = lifecycle
+  const { shouldReconnect } = options
   const address = String(url)
   const offeredProtocols = options.protocols
   const protocols = typeof offeredProtocols === 'string' ? offeredProtocols : offeredProtocols?.slice()
-  const connectTimeout = integerOption('connectTimeoutMs', options.connectTimeoutMs ?? 10_000, 1)
-  const initialDelay = integerOption('initialDelayMs', options.initialDelayMs ?? 500, 1)
-  const maxDelay = integerOption('maxDelayMs', options.maxDelayMs ?? 10_000, initialDelay)
+  const { connectTimeoutMs = 10_000 } = options
+  const connectTimeout = integerOption('connectTimeoutMs', connectTimeoutMs, 1)
+  const { initialDelayMs = 500 } = options
+  const initialDelay = integerOption('initialDelayMs', initialDelayMs, 1)
+  const { maxDelayMs = 10_000 } = options
+  const maxDelay = integerOption('maxDelayMs', maxDelayMs, initialDelay)
   const maxAttempts = options.maxAttempts
   const limit = maxAttempts === undefined || maxAttempts === Infinity
     ? Infinity : integerOption('maxAttempts', maxAttempts, 0)
@@ -61,6 +71,7 @@ export function connectWebSocketTransport(
   let socket: WebSocket | undefined
   let connectTimer: ReturnType<typeof setTimeout> | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let stopObservingAbort: (() => void) | undefined
   let attempts = 0
   let stopped = false
 
@@ -95,7 +106,7 @@ export function connectWebSocketTransport(
     stopped = true
     clearTimeout(connectTimer)
     clearTimeout(retryTimer)
-    signal?.removeEventListener('abort', abort)
+    stopObservingAbort?.()
   }
 
   async function report(error: unknown) {
@@ -191,6 +202,6 @@ export function connectWebSocketTransport(
   }
 
   open()
-  signal?.addEventListener('abort', abort, { once: true })
+  if (signal) stopObservingAbort = observeAbort(signal, abort)
   return client
 }

@@ -3,10 +3,15 @@ import { isRscIdentifier } from '../manifest.js'
 type ClientModule = Readonly<Record<string, unknown>>
 type LoadModule = () => unknown
 
-export interface RscClientBuild {
+interface RscClientBuildInput {
+  readonly moduleId: unknown
+  readonly buildId: unknown
+  load(): unknown
+}
+
+export interface RscClientBuild extends RscClientBuildInput {
   readonly moduleId: string
   readonly buildId: string
-  load(): unknown
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -30,7 +35,7 @@ function readClientModules(index: unknown, build: string): ReadonlyMap<string, L
 
 /** Resolves Flight references through artifact entry points already approved by the application. */
 export function createRscClientModuleLoader(
-  builds: readonly RscClientBuild[],
+  builds: readonly RscClientBuildInput[],
 ): (id: string) => Promise<ClientModule> {
   const registry = new Map<string, () => Promise<ReadonlyMap<string, LoadModule>>>()
   for (const build of builds) {

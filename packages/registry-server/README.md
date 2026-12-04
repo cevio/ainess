@@ -8,10 +8,10 @@
 
 | 入口 | 契约 |
 | --- | --- |
-| `RegistryServer.listen({ host, port }, { signal }?)` | 等 TCP 监听就绪，返回 `Promise<RegistryServer>`。`port: 0` 由系统分配端口。绑定失败时拒绝。可用 `signal` 取消启动，此时以 `CANCELLED` 拒绝。成功返回后的监听由 `server.close()` 关闭。 |
+| `RegistryServer.listen({ host, port }, { signal }?)` | 等 TCP 监听就绪，返回 `Promise<RegistryServer>`。`port: 0` 由系统分配端口。监听地址沿用 RPC 校验，无效值以 `INVALID_ARGUMENT` 拒绝。实际绑定失败原样传播。可用 `signal` 取消启动，此时以 `CANCELLED` 拒绝，错误的 `cause` 保留信号原因。成功返回后的监听由 `server.close()` 关闭。 |
 | `server.address` | 监听期间返回实际绑定的 `{ host, port }`。监听关闭后读取会抛出 `UNAVAILABLE`。 |
 | `server.close()` | 关闭监听和全部接入连接，返回 `Promise<void>`。重复调用等待同一次关闭。 |
-| `registryServer(ctx, { host, port })` | Cordis 插件。通过 `ctx.effect()` 托管监听器，绑定成功后提供 `ctx.registryServer`。启动期间卸载插件或应用会取消尚未完成的绑定。 |
+| `registryServer(ctx, { host, port })` | Cordis 插件。通过 `ctx.effect()` 托管监听器，绑定成功后提供 `ctx.registryServer`。启动期间卸载插件或应用会取消尚未完成的绑定，独立的绑定错误仍向调用方传播。 |
 
 主入口复用 `@ainess/rpc` 和 `@ainess/registry-shared`。使用插件的应用提供 `@deepseek-ai/cordis`，消费插件声明 `inject: ['registryServer']`。通过 `ctx.plugin(registryServer, address).await()` 等待监听就绪，应用退出时等待根 Fiber 清理。
 

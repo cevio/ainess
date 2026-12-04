@@ -28,22 +28,35 @@ export function timerOption(name: string, value: number, min: number): number {
 }
 
 export function resolveOptions(options: WebSocketOptions): WebSocketTransportOptions {
-  const { named = {} } = options
+  const {
+    maxPayload = 1024 * 1024,
+    maxBufferedBytes = 4 * 1024 * 1024,
+    heartbeatIntervalMs = 30_000,
+    handshakeTimeoutMs = 5_000,
+    closeTimeoutMs = 5_000,
+    named = {},
+  } = options
   if (typeof named !== 'object' || named === null || Array.isArray(named)) {
     throw new TypeError('named must be an object')
   }
   const defaults = defaultNamedEndpointLimits
+  const {
+    maxPayload: namedMaxPayload = defaults.maxPayload,
+    maxBufferedBytes: namedMaxBufferedBytes = defaults.maxBufferedBytes,
+    maxQueuedMessages = defaults.maxQueuedMessages,
+    maxConcurrentCalls = defaults.maxConcurrentCalls,
+  } = named
   return {
-    maxPayload: integerOption('maxPayload', options.maxPayload ?? 1024 * 1024, 1),
-    maxBufferedBytes: integerOption('maxBufferedBytes', options.maxBufferedBytes ?? 4 * 1024 * 1024, 1),
+    maxPayload: integerOption('maxPayload', maxPayload, 1),
+    maxBufferedBytes: integerOption('maxBufferedBytes', maxBufferedBytes, 1),
     named: {
-      maxPayload: integerOption('named.maxPayload', named.maxPayload ?? defaults.maxPayload, 1),
-      maxBufferedBytes: integerOption('named.maxBufferedBytes', named.maxBufferedBytes ?? defaults.maxBufferedBytes, 1),
-      maxQueuedMessages: integerOption('named.maxQueuedMessages', named.maxQueuedMessages ?? defaults.maxQueuedMessages, 1),
-      maxConcurrentCalls: integerOption('named.maxConcurrentCalls', named.maxConcurrentCalls ?? defaults.maxConcurrentCalls, 1),
+      maxPayload: integerOption('named.maxPayload', namedMaxPayload, 1),
+      maxBufferedBytes: integerOption('named.maxBufferedBytes', namedMaxBufferedBytes, 1),
+      maxQueuedMessages: integerOption('named.maxQueuedMessages', maxQueuedMessages, 1),
+      maxConcurrentCalls: integerOption('named.maxConcurrentCalls', maxConcurrentCalls, 1),
     },
-    heartbeatIntervalMs: timerOption('heartbeatIntervalMs', options.heartbeatIntervalMs ?? 30_000, 0),
-    handshakeTimeoutMs: timerOption('handshakeTimeoutMs', options.handshakeTimeoutMs ?? 5_000, 1),
-    closeTimeoutMs: timerOption('closeTimeoutMs', options.closeTimeoutMs ?? 5_000, 0),
+    heartbeatIntervalMs: timerOption('heartbeatIntervalMs', heartbeatIntervalMs, 0),
+    handshakeTimeoutMs: timerOption('handshakeTimeoutMs', handshakeTimeoutMs, 1),
+    closeTimeoutMs: timerOption('closeTimeoutMs', closeTimeoutMs, 0),
   }
 }

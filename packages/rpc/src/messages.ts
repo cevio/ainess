@@ -31,12 +31,18 @@ export function invalidProtocol(message: string): never {
 }
 
 export function byteBody(data: Bytes, prefix = 0): Buffer {
+  if (!isUint8Array(data)) {
+    throw new RpcError('INVALID_ARGUMENT', `Expected a byte payload of at most ${MAX_BODY - prefix} bytes`)
+  }
+  return checkedByteBody(data, prefix)
+}
+
+export function checkedByteBody(data: Bytes, prefix = 0): Buffer {
   if (data === EMPTY) return EMPTY
-  const isBytes = isUint8Array(data)
   // Ordinary Buffers already expose the correct view to the socket.
-  const standardBuffer = isBytes && Object.getPrototypeOf(data) === Buffer.prototype && !Object.hasOwn(data, 'length')
-  const length: number = !isBytes ? -1 : standardBuffer ? data.length : viewLength.call(data)
-  if (length < 0 || length > MAX_BODY - prefix) {
+  const standardBuffer = Object.getPrototypeOf(data) === Buffer.prototype && !Object.hasOwn(data, 'length')
+  const length: number = standardBuffer ? data.length : viewLength.call(data)
+  if (length > MAX_BODY - prefix) {
     throw new RpcError('INVALID_ARGUMENT', `Expected a byte payload of at most ${MAX_BODY - prefix} bytes`)
   }
   if (length === 0) {

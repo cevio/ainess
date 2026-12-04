@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
-import fs, { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import fs, { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,6 +27,29 @@ async function createHarness(t) {
   const registry = await app.plugin(models).await()
   return { app, directory, registry }
 }
+
+test('reports a Model loading error even when the caller retires the directory', async t => {
+  const { app } = await createHarness(t)
+  const reported = t.mock.method(app.logger, 'error', () => {})
+  const failure = new Error('Model directory option failed')
+  /** @type {Promise<void> | undefined} */
+  let stopping
+  const owner = app.plugin({
+    inject: ['models'],
+    async apply(ctx) {
+      await loadModels(ctx, {
+        /** @returns {never} */
+        get directory() {
+          stopping = ctx.fiber.dispose()
+          throw failure
+        },
+      })
+    },
+  })
+  await owner.await()
+  await stopping
+  assert.deepEqual(reported.mock.calls.map(call => call.arguments), [[failure]])
+})
 
 test('registers Models and operations composed from separate installations', async t => {
   const { app, directory } = await createHarness(t)
@@ -135,6 +158,97 @@ test('configured Model validation and loading retain the selected release direct
     const registrations = await loadModels(app, { config })
     assert.deepEqual(registrations.map(({ name }) => name), ['orders'])
   })
+})
+
+test('configured Model loading and publication can reselect a macOS release link that moves during realpath', async t => {
+  const { app, directory } = await createHarness(t)
+  const from = join(directory, 'from')
+  const to = join(directory, 'to')
+  const active = join(directory, 'current')
+  const staging = join(directory, 'staging')
+  const config = join(directory, 'ainess.models.json')
+  const source = join(directory, 'src', 'models')
+  const file = 'orders.model.mjs'
+  const manifest = '.ainess-models.json'
+  for (const release of [from, to]) {
+    const models = join(release, 'models')
+    await mkdir(models, { recursive: true })
+    const definition = release === to ? 'resourceModel' : 'ordersModel'
+    await writeFile(join(models, file), `export { ${definition} as default } from ${fixture}`)
+    await writeFile(join(models, manifest), JSON.stringify({ generatedBy: '@ainess/model', files: [file] }, null, 2))
+  }
+  await mkdir(source, { recursive: true })
+  await writeFile(join(source, file), `export { ordersModel as default } from ${fixture}`)
+  await writeFile(config, JSON.stringify({ runtimeRoot: 'current' }))
+  await symlink(from, active, 'junction')
+  await symlink(to, staging, 'junction')
+  const publish = await prepareModelBuild(config)
+  const path = join(active, 'models')
+  const realpath = fs.realpath
+  const failure = Object.assign(new Error('EINVAL in realpath'), { code: 'EINVAL', syscall: 'realpath', path })
+  const denied = Object.assign(new Error('EACCES in realpath'), { code: 'EACCES', syscall: 'realpath', path })
+  const missing = Object.assign(new Error('ENOENT in realpath'), { code: 'ENOENT', syscall: 'realpath', path })
+  let attempts = 0
+  let error = failure
+  /** @type {Error | undefined} */
+  let retryError
+  let keepFailing = false
+  const mock = t.mock.method(fs, 'realpath', async (/** @type {Parameters<typeof realpath>} */ ...args) => {
+    if (args[0] === path) {
+      attempts++
+      if (attempts <= 2 || keepFailing) {
+        if (!keepFailing && attempts === 2 && process.platform === 'darwin') await rename(staging, active)
+        throw attempts === 1 ? error : retryError ?? error
+      }
+    }
+    return realpath(...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  })
+
+  if (process.platform === 'darwin') {
+    const registrations = await loadModels(app, { config })
+    assert.deepEqual(registrations.map(({ name }) => name), ['resource'])
+    assert.equal(attempts, 3)
+    await app.models.unregister(registrations[0])
+
+    // Retarget again while the build selects its runtime directory for publication.
+    await rm(active)
+    await symlink(from, active, 'junction')
+    await symlink(to, staging, 'junction')
+    const output = join(to, 'models', manifest)
+    await writeFile(output, JSON.stringify({ generatedBy: '@ainess/model', files: [] }, null, 2))
+    attempts = 0
+    await publish()
+    assert.equal(attempts, 3)
+    assert.deepEqual(JSON.parse(await readFile(output, 'utf8')).files, [file])
+  } else {
+    await assert.rejects(loadModels(app, { config }), cause => cause === failure)
+    assert.equal(attempts, 1)
+  }
+
+  keepFailing = true
+  attempts = 0
+  await assert.rejects(loadModels(app, { config }), cause => cause === failure)
+  assert.equal(attempts, process.platform === 'darwin' ? 3 : 1)
+
+  retryError = missing
+  attempts = 0
+  await assert.rejects(loadModels(app, { config }), cause => cause === failure)
+  assert.equal(attempts, process.platform === 'darwin' ? 2 : 1)
+
+  retryError = denied
+  attempts = 0
+  await assert.rejects(loadModels(app, { config }), cause => cause === (process.platform === 'darwin' ? denied : failure))
+  assert.equal(attempts, process.platform === 'darwin' ? 2 : 1)
+
+  error = denied
+  attempts = 0
+  await assert.rejects(loadModels(app, { config }), cause => cause === denied)
+  assert.equal(attempts, 1)
 })
 
 test('loads Model definitions by their declared names and keeps each registration accessible', async (t) => {

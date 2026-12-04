@@ -3,7 +3,7 @@ import { RpcError } from '@ainess/rpc'
 import { deadlineAfter, deadlineReached } from '@ainess/runtime'
 import type { ConfigSnapshot } from './protocol.js'
 import { equalParsedSnapshots, ownParsedSnapshot, type ParsedSnapshot } from './snapshot.js'
-import { retryable, type configWatchSource } from './watch-source.js'
+import type { configWatchSource } from './watch-source.js'
 
 export interface WatchedConfig<T> {
   readonly initial: Readonly<T>
@@ -104,9 +104,9 @@ export function startWatch<T>(
   const closed = new Promise<void>(resolve => { finish = resolve })
   const release = source.subscribe({
     snapshot: accept,
-    error(error) {
+    error(error, terminal) {
       if (stopped()) return
-      if (!binding && !retryable(error)) rejectReady(error)
+      if (!binding && terminal) rejectReady(error)
       else options.report(error)
     },
   })

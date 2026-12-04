@@ -88,8 +88,9 @@ export class RegistryDirectory {
   unregister(peer: RpcPeer, request: RegistrationRequest): string[] {
     const key = registryAddressKey(request)
     const addresses = this.#owners.get(peer)
-    const claims = addresses?.get(key)
-    if (!addresses || !claims) return []
+    if (!addresses) return []
+    const claims = addresses.get(key)
+    if (!claims) return []
     const removed: string[] = []
     for (const service of request.services) {
       if (!claims.delete(service)) continue

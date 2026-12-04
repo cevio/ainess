@@ -7,7 +7,26 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { constants, createGzip } from 'node:zlib'
-import { createRscHtmlOrderTransform, createRscHtmlScriptCollector, isRscDeferredScriptLimit } from '@ainess/rsc/html'
+import { prepareRscHtmlScripts } from '@ainess/rsc/html'
+
+const htmlScripts = prepareRscHtmlScripts()
+
+test('a prepared script budget is reused with independent accounting for each document and fragment', async () => {
+  const script = '<script>test()</script>'
+  const prepared = prepareRscHtmlScripts({ maxDeferredScriptBytes: Buffer.byteLength(script) })
+  const first = prepared.createOrderTransform()
+  const second = prepared.createOrderTransform()
+  const { markup, scripts } = prepared.createCollector(() => '<!--script-->')
+  const source = `<body>${script}</body>`
+  assert.deepEqual(await Promise.all([first, second, markup].map(async stream => {
+    let result = ''
+    await pipeline(Readable.from([source]), stream, async chunks => {
+      for await (const chunk of chunks) result += chunk.toString()
+    })
+    return result
+  })), [source, source, '<body><!--script--></body>'])
+  assert.deepEqual(scripts, [script])
+})
 
 /**
  * @param {readonly (Buffer | string)[]} chunks
@@ -16,16 +35,18 @@ import { createRscHtmlOrderTransform, createRscHtmlScriptCollector, isRscDeferre
 async function transform(chunks, options) {
   /** @type {Buffer[]} */
   const output = []
-  await pipeline(Readable.from(chunks), createRscHtmlOrderTransform(options), async source => {
+  await pipeline(Readable.from(chunks), prepareRscHtmlScripts(options).createOrderTransform(), async source => {
     for await (const chunk of source) output.push(chunk)
   })
   return Buffer.concat(output)
 }
 
 test('a deferred script limit accepts omission and positive safe integer byte counts', () => {
-  for (const value of [undefined, 1, Number.MAX_SAFE_INTEGER]) assert.equal(isRscDeferredScriptLimit(value), true)
+  for (const value of [undefined, 1, Number.MAX_SAFE_INTEGER]) {
+    assert.doesNotThrow(() => prepareRscHtmlScripts({ maxDeferredScriptBytes: value }))
+  }
   for (const value of [null, 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '1024']) {
-    assert.equal(isRscDeferredScriptLimit(value), false)
+    assert.throws(() => Reflect.apply(prepareRscHtmlScripts, undefined, [{ maxDeferredScriptBytes: value }]), TypeError)
   }
 })
 
@@ -47,7 +68,7 @@ test('moves all script byte sequences after body markup without reserializing UT
 })
 
 test('emits ordinary HTML before a pending script finishes', { timeout: 2_000 }, async () => {
-  const stream = createRscHtmlOrderTransform()
+  const stream = htmlScripts.createOrderTransform()
   /** @type {Buffer[]} */
   const output = []
   stream.on('data', chunk => output.push(Buffer.from(chunk)))
@@ -61,7 +82,7 @@ test('emits ordinary HTML before a pending script finishes', { timeout: 2_000 },
 })
 
 test('streams open-element text up to an unfinished tag while preserving split UTF-8 and entities', async () => {
-  const stream = createRscHtmlOrderTransform()
+  const stream = htmlScripts.createOrderTransform()
   /** @type {Buffer[]} */ const output = []
   stream.on('data', chunk => output.push(Buffer.from(chunk)))
   const text = () => Buffer.concat(output).toString()
@@ -88,7 +109,7 @@ test('streams open-element text up to an unfinished tag while preserving split U
 test('groups available HTML tokens so streaming gzip retains normal compression', async () => {
   const html = '<body><ul>' + '<li>Hello</li>'.repeat(1_000) + '</ul></body>'
   let bytes = 0
-  await pipeline(Readable.from([html]), createRscHtmlOrderTransform(),
+  await pipeline(Readable.from([html]), htmlScripts.createOrderTransform(),
     createGzip({ flush: constants.Z_SYNC_FLUSH }), async source => {
       for await (const chunk of source) bytes += chunk.length
     })
@@ -96,7 +117,7 @@ test('groups available HTML tokens so streaming gzip retains normal compression'
 })
 
 test('the parser releases literal comparisons as text while retaining possible markup between chunks', async () => {
-  const order = createRscHtmlOrderTransform()
+  const order = htmlScripts.createOrderTransform()
   /** @type {Buffer[]} */ const output = []
   order.on('data', chunk => output.push(Buffer.from(chunk)))
   const ended = once(order, 'end')
@@ -129,7 +150,7 @@ test('defers scripts found after the body closer and handles fragments at EOF', 
 })
 
 test('fails at the configured script byte limit without sending buffered scripts', { timeout: 2_000 }, async () => {
-  const stream = createRscHtmlOrderTransform({ maxDeferredScriptBytes: 30 })
+  const stream = prepareRscHtmlScripts({ maxDeferredScriptBytes: 30 }).createOrderTransform()
   /** @type {Buffer[]} */
   const chunks = []
   stream.on('data', chunk => chunks.push(Buffer.from(chunk)))
@@ -155,11 +176,10 @@ test('rejects representations that cannot preserve the HTML and script boundary'
   await assert.rejects(transform(['<body><script>unfinished']), /unterminated script/i)
   await assert.rejects(transform(['<body></body><footer>late markup</footer>']), /after the document closing tag/i)
   await assert.rejects(transform([Buffer.of(0xc0, 0xaf)]), /UTF-8/i)
-  assert.throws(() => createRscHtmlOrderTransform({ maxDeferredScriptBytes: 0 }), RangeError)
 })
 
 test('collects complete fragment scripts and streams HTML comments at their original positions', async () => {
-  const { markup, scripts } = createRscHtmlScriptCollector({ placeholder: index => `<!--slot:${index}-->` })
+  const { markup, scripts } = htmlScripts.createCollector(index => `<!--slot:${index}-->`)
   const external = '<SCRIPT src="/app.js" nonce="s"></SCRIPT>'
   const inline = '<script type="module">const x = "😀";</script>'
   const first = '<main><span>early</span>'
@@ -178,9 +198,8 @@ test('collects complete fragment scripts and streams HTML comments at their orig
 
 test('fragment collection enforces one byte budget across complete and pending scripts', async () => {
   const script = '<script>é</script>'
-  const { markup } = createRscHtmlScriptCollector({
-    maxDeferredScriptBytes: Buffer.byteLength(script) * 2 - 1, placeholder: () => '<!--script-->',
-  })
+  const limitedScripts = prepareRscHtmlScripts({ maxDeferredScriptBytes: Buffer.byteLength(script) * 2 - 1 })
+  const { markup } = limitedScripts.createCollector(() => '<!--script-->')
   await assert.rejects(pipeline(Readable.from([script, '<main></main>', script]), markup, async source => {
     for await (const _chunk of source) {}
   }), /Deferred script/)
@@ -188,7 +207,7 @@ test('fragment collection enforces one byte budget across complete and pending s
 
 test('a fragment marker must occupy exactly one HTML comment node', async () => {
   for (const marker of ['ordinary text', '<!-->', '<!--a--><!--b-->', '<!--script-->\n']) {
-    const { markup } = createRscHtmlScriptCollector({ placeholder: () => marker })
+    const { markup } = htmlScripts.createCollector(() => marker)
     await assert.rejects(pipeline(Readable.from(['<script></script>']), markup, async source => {
       for await (const _chunk of source) {}
     }), /single HTML comment/)
@@ -201,9 +220,8 @@ test('document writers can preserve script positions across independent document
   async function withPositions(value) {
     /** @type {Buffer[]} */
     const chunks = []
-    await pipeline(Readable.from([value]), createRscHtmlOrderTransform({ preserveScriptPositions: true }), async source => {
-      for await (const chunk of source) chunks.push(chunk)
-    })
+    await pipeline(Readable.from([value]), htmlScripts.createOrderTransform({ preserveScriptPositions: true }),
+      async source => { for await (const chunk of source) chunks.push(chunk) })
     return Buffer.concat(chunks).toString()
   }
   const html = await withPositions(original)

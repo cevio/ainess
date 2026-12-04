@@ -1,9 +1,11 @@
 import { isPromise } from 'node:util/types'
-import { importModules, parseFileRoute, scanModules, type FileRouteOptions, type LoadModulesOptions } from '@ainess/loader'
+import {
+  createFileRouteParser, importModules, scanModules, type FileRouteSegment, type LoadModulesOptions,
+} from '@ainess/loader'
 import { captureFiberScope, normalizeInject, watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import type { HttpMethod, HttpRouteMiddleware } from './index.js'
-import { registerRoute } from './route.js'
+import { composeMiddleware, registerRoute } from './route.js'
 
 export interface HttpControllerDefinition {
   readonly method: HttpMethod
@@ -37,8 +39,11 @@ function controllerError(file: string, cause: unknown): Error {
 }
 
 /** Projects a Controller file stem to HTTP route syntax. */
-export function resolveHttpFileRoute(stem: string, options?: FileRouteOptions) {
-  const segments = parseFileRoute(stem, options)
+export function resolveHttpFileRoute(stem: string, { prefix, source }: { prefix?: string; source?: string } = {}) {
+  return projectHttpFileRoute(createFileRouteParser(prefix, source)(stem, source))
+}
+
+function projectHttpFileRoute(segments: readonly FileRouteSegment[]) {
   const path = '/' + segments.map(segment => {
     if (segment.kind === 'static') return segment.value
     if (segment.kind === 'parameter') return `:${segment.name}`
@@ -52,7 +57,7 @@ export async function loadHttpControllers(
   ctx: Context,
   { directory, extensions, prefix = '' }: HttpControllersOptions,
 ): Promise<void> {
-  if (prefix) parseFileRoute('index', { prefix, source: 'HTTP controller prefix' })
+  const parseRoute = createFileRouteParser(prefix, 'HTTP controller prefix')
   const loading = new AbortController()
   const { signal } = loading
   const scope = captureFiberScope(ctx)
@@ -74,7 +79,7 @@ export async function loadHttpControllers(
     const files = await scanModules({ directory, suffix: 'controller', extensions })
     if (isCancelled()) return
 
-    const fileRoutes = files.map(file => resolveHttpFileRoute(file.stem, { prefix, source: file.relativePath }))
+    const fileRoutes = files.map(file => projectHttpFileRoute(parseRoute(file.stem, file.relativePath)))
 
     const modules = await importModules(files, (value) => {
       isCancelled()
@@ -86,7 +91,7 @@ export async function loadHttpControllers(
       file: string
       path: string
       method: HttpMethod
-      middlewares: HttpRouteMiddleware[]
+      handle: HttpRouteMiddleware
       catchAllName?: string
     }[] = []
     for (const [index, { file, value: create }] of modules.entries()) {
@@ -102,11 +107,11 @@ export async function loadHttpControllers(
         if (!definitions.length) throw new TypeError('The factory must return at least one controller')
 
         for (const definition of definitions) {
-          if (typeof definition !== 'object' || definition === null || !('method' in definition)
-            || typeof definition.method !== 'string') {
+          if (typeof definition !== 'object' || definition === null) {
             throw new TypeError('A controller must specify one HTTP method')
           }
-          const middleware = 'middlewares' in definition ? definition.middlewares : undefined
+          const { method, middlewares: middleware } = definition as { method?: unknown; middlewares?: unknown }
+          if (typeof method !== 'string') throw new TypeError('A controller must specify one HTTP method')
           const middlewares = Array.isArray(middleware) ? [...middleware] : []
           if (!middlewares.length || middlewares.some(fn => typeof fn !== 'function')) {
             throw new TypeError('A controller must provide a non-empty list of middleware functions')
@@ -114,8 +119,8 @@ export async function loadHttpControllers(
           routes.push({
             path,
             file: file.relativePath,
-            method: definition.method as HttpMethod,
-            middlewares: middlewares as HttpRouteMiddleware[],
+            method: method as HttpMethod,
+            handle: composeMiddleware(middlewares as HttpRouteMiddleware[]),
             catchAllName,
           })
         }
@@ -126,9 +131,9 @@ export async function loadHttpControllers(
 
     if (!routes.length || isCancelled()) return
     ctx.effect(function* () {
-      for (const { file, method, path, middlewares, catchAllName } of routes) {
+      for (const { file, method, path, handle, catchAllName } of routes) {
         try {
-          yield ctx.http[registerRoute](method, path, middlewares, { catchAllName })
+          yield ctx.http[registerRoute](method, path, handle, { catchAllName })
         } catch (cause) {
           throw controllerError(file, cause)
         }

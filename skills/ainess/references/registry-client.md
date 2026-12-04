@@ -6,7 +6,7 @@
 
 - 业务监听就绪后，用 `register({ services, host, port })` 登记可拨号的地址，成功返回 `{ registered: string[] }`。用 `unregister({ services, host, port })` 注销指定服务。
 - `list({ service })` 读取完整地址列表。`pick({ service, exclude? }, { signal }?)` 在单个请求帧内提交服务名和可选的排除地址，按等权轮询选出一个地址，无可选实例时返回 `null`。可选信号只取消该次选址。消费方用单独的 RPC 连接直连选出的地址。
-- 首次连接失败由启动方处理。运行期断线后，客户端等待退避结束和旧控制 socket 关闭，再拨号并恢复仍有效的已确认登记。短暂恢复后再次断开会延续退避。恢复期间，查询和新的注册返回 `UNAVAILABLE`。
+- 首次连接失败由启动方处理。运行期断线后，客户端等待退避结束和旧控制 socket 关闭，再拨号并恢复仍有效的已确认登记。短暂恢复后再次断开会延续退避。恢复期间，查询和新的注册返回 `UNAVAILABLE`。暂时不可用、单次 RPC 超时和本地调用 ID 耗尽持续重试。不兼容的 RPC HELLO 或其他永久恢复错误使客户端进入 `closed`，后续发现和写入传播该错误。
 
 `options.signal` 可取消首次拨号和握手，`timeoutMs` 默认 `5000` 毫秒，用于控制连接上的发现和登记 RPC。观察 `client.state` 可区分 `ready`、`reconnecting` 和 `closed`。离线注销更新本地恢复清单，重新就绪后仅恢复剩余登记。直接建连的应用等待 `client.close()`，插件装配随 Fiber 清理。
 

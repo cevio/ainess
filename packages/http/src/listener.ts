@@ -4,6 +4,7 @@ import type { AddressInfo, Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { isPromise } from 'node:util/types'
 import { isTimerDelay, maximumTimerDelay } from '@ainess/runtime'
+import { isAbortFromSignal } from '@ainess/runtime/abort'
 import { requestSignalStorage } from './request-signal-storage.js'
 
 export type HttpHandler = (request: IncomingMessage, response: ServerResponse) => void | Promise<void>
@@ -47,7 +48,7 @@ function bindPreparedMethod<Key extends keyof PreparedHttp>(
   if (method === undefined ? name === 'handle' : typeof method !== 'function') {
     throw new TypeError(`Prepared HTTP adapter ${name} must be a function`)
   }
-  return method?.bind(adapter) as PreparedHttp[Key]
+  return (method && ((...args: unknown[]) => Reflect.apply(method, adapter, args))) as PreparedHttp[Key]
 }
 
 async function prepareListener(
@@ -69,7 +70,7 @@ async function prepareListener(
         else resolve(adapter)
       }, (error) => {
         if (!interrupted) reject(error)
-        else if (error !== signal.reason) reportError(error)
+        else if (!isAbortFromSignal(error, signal)) reportError(error)
       }).catch(reportError)
     })
   } finally {
@@ -188,6 +189,7 @@ export function createListener(
         const handle = prepared?.handle ?? handleHttp
         await requestSignalStorage.run(cancellation.signal, () => handle(request, response))
       } catch (error) {
+        if (isAbortFromSignal(error, cancellation.signal)) return
         reportError(error)
         if (response.writableEnded || response.destroyed) return
         if (response.headersSent) {
@@ -207,7 +209,7 @@ export function createListener(
       try {
         await once(server, 'listening', { signal })
       } catch (error) {
-        signal.throwIfAborted()
+        if (isAbortFromSignal(error, signal)) throw signal.reason
         throw error
       }
       server.on('error', reportError)

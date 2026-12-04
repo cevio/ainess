@@ -73,8 +73,15 @@ local dryRun = ARGV[4] == '1'
 local time = redis.call('TIME')
 local now = time[1] * 1000 + math.floor(time[2] / 1000)
 local bucket = redis.call('HMGET', key, 'tokens', 'ts')
-local balance = tonumber(bucket[1]) or capacity
-local previous = tonumber(bucket[2]) or now
+local balance = tonumber(bucket[1])
+local previous = tonumber(bucket[2])
+if not bucket[1] and not bucket[2] and redis.call('EXISTS', key) == 0 then
+  balance = capacity
+  previous = now
+elseif not (balance and balance >= 0 and balance < math.huge and previous and previous == math.floor(previous)
+    and previous >= 0 and previous < math.huge) then
+  return redis.error_reply('Invalid Redis token bucket state')
+end
 -- Keep the refill origin across Redis clock rollback, including after failover.
 local refillFrom = math.max(now, previous)
 if refillFrom > 9007199254740991 - idleTtl then
@@ -118,11 +125,11 @@ function createConsume(
   redis: RedisClient,
   options: RedisRateLimitOptions,
 ): (subjectKey: string, dryRun: boolean) => Promise<RedisRateLimitResult> {
-  const { name, limit, algorithm = 'fixed-window' } = options
-  const prefix = `rate-limit:${algorithm}:${redisKeyPart(name, 'name')}`
+  const { name, limit, algorithm } = options
+  const prefix = `rate-limit:${algorithm === undefined ? 'fixed-window' : algorithm}:${redisKeyPart(name, 'name')}`
   assertPositiveInteger(limit, 'limit')
 
-  if (options.algorithm === 'sliding-window') {
+  if (algorithm === 'sliding-window') {
     const { windowMs } = options
     assertPositiveInteger(windowMs, 'windowMs')
     return async (subjectKey, dryRun) => {
@@ -132,7 +139,7 @@ function createConsume(
     }
   }
 
-  if (options.algorithm === 'token-bucket') {
+  if (algorithm === 'token-bucket') {
     const { amount, intervalMs } = options.refill
     assertPositiveInteger(amount, 'refill.amount')
     assertPositiveInteger(intervalMs, 'refill.intervalMs')
@@ -146,9 +153,12 @@ function createConsume(
     }
   }
 
-  if (algorithm !== 'fixed-window') throw new TypeError(`Unsupported rate limit algorithm: ${algorithm}`)
-  assertPositiveInteger(options.windowMs, 'windowMs')
-  const limiter = new Limiter({ redis, limit, prefix, algorithm, window: `${options.windowMs}ms`, fail: 'closed' })
+  if (algorithm !== undefined && algorithm !== 'fixed-window') {
+    throw new TypeError(`Unsupported rate limit algorithm: ${algorithm}`)
+  }
+  const { windowMs } = options
+  assertPositiveInteger(windowMs, 'windowMs')
+  const limiter = new Limiter({ redis, limit, prefix, algorithm: 'fixed-window', window: `${windowMs}ms`, fail: 'closed' })
 
   return async (subjectKey, dryRun) => {
     const result = await (dryRun ? limiter.peek(subjectKey) : limiter.limit(subjectKey))

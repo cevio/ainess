@@ -1,4 +1,4 @@
-import { hasStandardSchemaValidator } from '@ainess/runtime'
+import { captureStandardSchemaValidator } from '@ainess/runtime'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 import type { HttpRouteMiddleware } from './index.js'
 
@@ -26,8 +26,10 @@ export function defineController<Input>(
   controller: ControllerHandler<HttpControllerInput> | HttpControllerOptions<Input> | UnvalidatedControllerOptions,
 ): HttpRouteMiddleware {
   const options = 'handle' in controller ? controller : { handle: controller, schema: undefined }
-  if (typeof options.handle !== 'function') throw new TypeError('Controller handle must be a function')
-  if (options.schema !== undefined && !hasStandardSchemaValidator(options.schema)) {
+  const { handle, schema } = options
+  if (typeof handle !== 'function') throw new TypeError('Controller handle must be a function')
+  const validate = schema === undefined ? undefined : captureStandardSchemaValidator(schema)
+  if (schema !== undefined && !validate) {
     throw new TypeError('Controller schema must provide Standard Schema validation')
   }
   return async (request) => {
@@ -35,12 +37,12 @@ export function defineController<Input>(
     const input: HttpControllerInput = { params: request.params, query: request.query, body }
 
     let result: unknown
-    if (options.schema === undefined) {
-      result = await options.handle(request, input)
-    } else {
-      const parsed = await options.schema['~standard'].validate(input)
+    if (validate) {
+      const parsed = await validate(input)
       if (parsed.issues) return request.throw(400, 'Invalid request', { issues: parsed.issues })
-      result = await options.handle(request, parsed.value)
+      result = await Reflect.apply(handle, options, [request, parsed.value])
+    } else {
+      result = await Reflect.apply(handle, options, [request, input])
     }
 
     if (result !== undefined) request.body = result

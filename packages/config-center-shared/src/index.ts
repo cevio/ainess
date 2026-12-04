@@ -7,6 +7,7 @@ export const configMessageLimit = 8 * 1024 * 1024
 const frameLimit = rpcPayloadLimit()
 const lengthBytes = 4
 const maxDepth = 64
+const maxValueNodes = 200_000
 const utf8 = new TextDecoder('utf-8', { fatal: true })
 
 export type ConfigPath = readonly string[]
@@ -114,7 +115,7 @@ export function readConfigValue(snapshot: ConfigSnapshot, namespace: string, pat
   return match && readConfigPath(match.value, path.slice(match.path.length))
 }
 
-function freezeValue(value: unknown, depth = 0, budget = { nodes: 200_000 }): ConfigValue {
+function freezeValue(value: unknown, depth = 0, budget = { nodes: maxValueNodes }): ConfigValue {
   if (depth > maxDepth || --budget.nodes < 0) throw new TypeError('Configuration value is too deeply nested or large')
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
   if (typeof value === 'number' && Number.isFinite(value)) return value
@@ -122,13 +123,16 @@ function freezeValue(value: unknown, depth = 0, budget = { nodes: 200_000 }): Co
     for (const item of value) freezeValue(item, depth + 1, budget)
     return Object.freeze(value) as readonly ConfigValue[]
   }
-  const object = record(value)
+  return freezeRecord(record(value), depth, budget)
+}
+
+function freezeRecord(object: Record<string, unknown>, depth: number, budget: { nodes: number }): ConfigDocument {
   for (const item of Object.values(object)) freezeValue(item, depth + 1, budget)
   return Object.freeze(object) as ConfigDocument
 }
 
 export function parseConfigDocument(value: unknown): ConfigDocument {
-  return freezeValue(record(value)) as ConfigDocument
+  return freezeRecord(record(value), 0, { nodes: maxValueNodes - 1 })
 }
 
 function normalizeWatchRequest(value: unknown): ConfigWatchRequest {
@@ -183,8 +187,7 @@ function parseVersion({ epoch, revision }: Record<string, unknown>): ConfigVersi
   return { epoch, revision }
 }
 
-function parseEntry(value: unknown): ConfigEntry {
-  const entry = record(value)
+function parseEntry(entry: Record<string, unknown>): ConfigEntry {
   return Object.freeze({ path: parsePath(entry.path), value: freezeValue(entry.value) })
 }
 
@@ -210,7 +213,7 @@ function parseMessage(value: unknown): ConfigMessage {
   if (message.type === 'snapshot') {
     const configs = array(message.configs).map((value) => {
       const { namespace, values } = record(value)
-      return { namespace: parseConfigNamespace(namespace), values: array(values).map(parseEntry) }
+      return { namespace: parseConfigNamespace(namespace), values: array(values).map(entry => parseEntry(record(entry))) }
     })
     return { type: message.type, ...version, configs }
   }
@@ -236,20 +239,20 @@ export async function* decodeConfigMessages(frames: AsyncIterable<Uint8Array>): 
   let received = 0
   for await (const frame of frames) {
     let chunk = frame
-    if (!pending) {
+    let length = pending?.length
+    if (length === undefined) {
       if (chunk.length < lengthBytes) throw new TypeError('Incomplete configuration message length')
-      const length = Buffer.from(chunk.buffer, chunk.byteOffset, lengthBytes).readUInt32BE(0)
+      length = Buffer.from(chunk.buffer, chunk.byteOffset, lengthBytes).readUInt32BE(0)
       if (length === 0 || length > configMessageLimit) throw new TypeError('Invalid configuration message length')
       chunk = chunk.subarray(lengthBytes)
       if (chunk.length === length) {
         yield parseMessage(decodeJson(chunk))
         continue
       }
-      if (chunk.length > length) throw new TypeError('Configuration frame exceeds its message length')
-      pending = Buffer.allocUnsafe(length)
       received = 0
     }
-    if (received + chunk.length > pending.length) throw new TypeError('Configuration frame exceeds its message length')
+    if (received + chunk.length > length) throw new TypeError('Configuration frame exceeds its message length')
+    pending ??= Buffer.allocUnsafe(length)
     pending.set(chunk, received)
     received += chunk.length
     if (received === pending.length) {

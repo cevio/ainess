@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { RpcError, RpcPeer } from '@ainess/rpc'
-import { backoffDelay, isTimerDelay } from '@ainess/runtime'
+import { prepareRpcDialAddress, RpcCallIdsExhaustedError, RpcError, RpcPeer } from '@ainess/rpc'
+import { backoffDelay } from '@ainess/runtime'
 import {
   decodeRegistryMessage,
   encodeRegistryMessage,
@@ -13,6 +13,7 @@ import {
   parseRegistryPickResponse,
   parseServiceQuery,
   parseUnregisterResponse,
+  prepareRegistryRegistration,
   registryAddressKey,
   registryKeepAliveInitialDelayMs,
   registryMethods,
@@ -38,8 +39,8 @@ export interface RegistryWriteOptions {
 export interface RegistryDiscovery {
   register(request: RegistrationRequest, options?: RegistryWriteOptions): Promise<RegisterResponse>
   unregister(request: RegistrationRequest, options?: RegistryWriteOptions): Promise<void>
-  list(query: ServiceQuery): Promise<RpcAddress[]>
-  pick(query: PickQuery, options?: { signal?: AbortSignal }): Promise<RpcAddress | null>
+  list(query: ServiceQuery): Promise<Readonly<RpcAddress>[]>
+  pick(query: PickQuery, options?: { signal?: AbortSignal }): Promise<Readonly<RpcAddress> | null>
 }
 
 interface Registration {
@@ -75,6 +76,11 @@ function rejectedBeforeRegistration(error: unknown): boolean {
     (error.code === 'INVALID_ARGUMENT' || error.code === 'NOT_FOUND' || error.code === 'RESOURCE_EXHAUSTED')
 }
 
+function retryableRecovery(error: unknown): boolean {
+  return error instanceof RpcCallIdsExhaustedError || (error instanceof RpcError &&
+    (error.code === 'UNAVAILABLE' || error.code === 'DEADLINE_EXCEEDED'))
+}
+
 export class RegistryClient {
   #state: RegistryClientState = 'ready'
   #readySince: number | undefined = performance.now()
@@ -86,6 +92,7 @@ export class RegistryClient {
   #writes: Promise<void> = Promise.resolve()
   #reconnecting: Promise<void> | undefined
   #reconnectAttempts = 0
+  #recoveryFailure?: { error: unknown }
   #closing: Promise<void> | undefined
 
   readonly discovery: RegistryDiscovery = {
@@ -95,18 +102,16 @@ export class RegistryClient {
     pick: (query, options) => this.#pick(query, options?.signal),
   }
 
-  private constructor(private readonly address: RpcAddress, private readonly timeoutMs: number, peer: RpcPeer) {
+  private constructor(private readonly address: Readonly<RpcAddress>, private readonly timeoutMs: number, peer: RpcPeer) {
     this.#own(peer)
   }
 
   static async connect(address: RpcAddress, options: RegistryClientOptions = {}): Promise<RegistryClient> {
-    const timeoutMs = options.timeoutMs ?? 5000
-    if (!isTimerDelay(timeoutMs)) {
-      throw new RangeError('Registry timeoutMs must be an integer from 1 to 2147483647')
-    }
-    const endpoint = { host: address.host, port: address.port }
+    const { timeoutMs = 5000 } = options
+    const endpoint = prepareRpcDialAddress(address)
     const peer = await RpcPeer.connect(endpoint, {
       signal: options.signal,
+      defaultTimeoutMs: timeoutMs,
       keepAliveInitialDelayMs: registryKeepAliveInitialDelayMs,
     })
     return new RegistryClient(endpoint, timeoutMs, peer)
@@ -134,8 +139,16 @@ export class RegistryClient {
   }
 
   #readyPeer(): RpcPeer {
-    if (this.#state !== 'ready' || !this.#peer) throw unavailable()
+    if (this.#state !== 'ready' || !this.#peer) throw this.#operationError()
     return this.#peer
+  }
+
+  #checkOpen(): void {
+    if (this.#state === 'closed') throw this.#operationError()
+  }
+
+  #operationError(): unknown {
+    return this.#recoveryFailure ? this.#recoveryFailure.error : unavailable()
   }
 
   async #runCall<T>(peer: RpcPeer, call: () => Promise<T>): Promise<T> {
@@ -161,7 +174,6 @@ export class RegistryClient {
     if (this.#peer !== peer) return
     this.#peer = undefined
     this.#peerClosed = peer.close()
-    if (this.#state === 'closed') return
     if (this.#readySince !== undefined && performance.now() - this.#readySince >= STABLE_CONNECTION_MS) {
       this.#reconnectAttempts = 0
     }
@@ -210,7 +222,7 @@ export class RegistryClient {
   async #register(value: RegistrationRequest, signal?: AbortSignal): Promise<RegisterResponse> {
     checkWriteSignal(signal)
     const peer = this.#readyPeer()
-    const request = parseRegistration(value)
+    const request = prepareRegistryRegistration(value)
     const data = encodeRegistryRegistration(request)
     return this.#runCall(peer, () => this.#write(async () => {
       if (this.#readyPeer() !== peer) throw unavailable()
@@ -228,10 +240,10 @@ export class RegistryClient {
 
   async #unregister(value: RegistrationRequest, signal?: AbortSignal): Promise<void> {
     checkWriteSignal(signal)
-    if (this.#state === 'closed') throw unavailable()
+    this.#checkOpen()
     const request = parseRegistration(value)
     await this.#write(async () => {
-      if (this.#state === 'closed') throw unavailable()
+      this.#checkOpen()
       const removed = this.#withdraw(request)
       if (!removed.length) return
       if (this.#state === 'reconnecting') {
@@ -243,7 +255,7 @@ export class RegistryClient {
         try {
           const batches = encodeRegistryRegistrationBatches({ ...request, services: removed })
           for (const { data, services } of batches) {
-            const bytes = await peer.request(registryMethods.unregister, data, { timeoutMs: this.timeoutMs })
+            const bytes = await peer.request(registryMethods.unregister, data)
             const response = decodeResponse(bytes, parseUnregisterResponse)
             const requested = new Set(services)
             if (!response.removed.every((id) => requested.delete(id))) {
@@ -251,38 +263,36 @@ export class RegistryClient {
             }
           }
         } catch (error) {
-          const draining = error instanceof RpcError && error.code === 'RESOURCE_EXHAUSTED' &&
-            peer.remainingOutgoingCallIds === 0
-          if (!draining) await this.#retire(peer)
+          if (!(error instanceof RpcCallIdsExhaustedError)) await this.#retire(peer)
           throw error
         }
       })
     }, signal)
   }
 
-  async #list(query: ServiceQuery): Promise<RpcAddress[]> {
+  async #list(query: ServiceQuery): Promise<Readonly<RpcAddress>[]> {
     const peer = this.#readyPeer()
     return this.#runCall(peer, async () => {
       const data = encodeRegistryMessage(parseServiceQuery(query))
-      const addresses: RpcAddress[] = []
-      for await (const batch of peer.stream(registryMethods.list, data, { timeoutMs: this.timeoutMs })) {
+      const addresses: Readonly<RpcAddress>[] = []
+      for await (const batch of peer.stream(registryMethods.list, data)) {
         for (const address of decodeResponse(batch, parseRegistryListBatch)) addresses.push(address)
       }
       return addresses
     })
   }
 
-  async #pick(query: PickQuery, signal?: AbortSignal): Promise<RpcAddress | null> {
+  async #pick(query: PickQuery, signal?: AbortSignal): Promise<Readonly<RpcAddress> | null> {
     const peer = this.#readyPeer()
     return this.#runCall(peer, async () => {
       const data = encodeRegistryMessage(parsePickQuery(query))
-      const response = await peer.request(registryMethods.pick, data, { timeoutMs: this.timeoutMs, signal })
+      const response = await peer.request(registryMethods.pick, data, { signal })
       return decodeResponse(response, parseRegistryPickResponse)
     })
   }
 
   async #sendRegister(peer: RpcPeer, data: Uint8Array, services: readonly string[]): Promise<RegisterResponse> {
-    const response = await peer.request(registryMethods.register, data, { timeoutMs: this.timeoutMs })
+    const response = await peer.request(registryMethods.register, data)
     const acknowledged = decodeResponse(response, parseRegisterResponse)
     if (!registrationAcknowledged(acknowledged, services)) {
       throw new RpcError('INTERNAL', 'Registry did not acknowledge the requested registrations')
@@ -292,7 +302,12 @@ export class RegistryClient {
 
   #startReconnect(): void {
     if (this.#reconnecting) return
-    this.#reconnecting = this.#reconnect().finally(() => {
+    this.#reconnecting = this.#reconnect().catch((error: unknown) => {
+      if (this.#lifetime.signal.aborted) return
+      this.#recoveryFailure = { error }
+      this.#state = 'closed'
+      this.#registrations.clear()
+    }).finally(() => {
       this.#reconnecting = undefined
       if (this.#state === 'reconnecting') this.#startReconnect()
     })
@@ -307,12 +322,15 @@ export class RegistryClient {
         await Promise.all([delay(pause, undefined, { signal }), this.#peerClosed])
         signal.throwIfAborted()
         this.#reconnectAttempts++
-        peer = await RpcPeer.connect(this.address, { signal, keepAliveInitialDelayMs: registryKeepAliveInitialDelayMs })
+        peer = await RpcPeer.connect(this.address, {
+          signal, keepAliveInitialDelayMs: registryKeepAliveInitialDelayMs, defaultTimeoutMs: this.timeoutMs,
+        })
         if (signal.aborted) return
         this.#own(peer)
         if (await this.#restore(peer)) return
-      } catch {
-        // An incomplete connection will discard its registrations on close.
+      } catch (error) {
+        if (signal.aborted) return
+        if (!retryableRecovery(error)) throw error
       } finally {
         if (peer && this.#state !== 'ready') await peer.close()
       }

@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { setTimeout as delay } from 'node:timers/promises'
+import { setImmediate, setTimeout as delay } from 'node:timers/promises'
 import { microListener, microWithRegistry } from '@ainess/micro'
 import { microControllers } from '@ainess/micro/controllers'
 import { RegistryClient, registry } from '@ainess/registry-client'
@@ -248,6 +248,31 @@ test('keeps confirmed registrations when a replacement service list is invalid',
   assert.deepEqual(await discovery.list({ service: 'initial' }), [])
 })
 
+test('encodes a prepared replacement once across Micro and Registry', { timeout: 5_000 }, async t => {
+  const host = '127.0.0.1'
+  const server = await RegistryServer.listen({ host, port: 0 })
+  const app = new Context()
+  t.after(async () => {
+    await app.fiber.dispose()
+    await server.close()
+  })
+  await app.plugin(registry, { address: server.address }).await()
+  app.provide('microControllers', [])
+  const initial = app.plugin(microWithRegistry({ services: ['old'] }))
+  await initial.await()
+  await app.plugin(microListener, { host, services: ['new'] }).await()
+  const stringify = t.mock.method(JSON, 'stringify')
+  await initial.dispose()
+
+  const signal = AbortSignal.timeout(2_000)
+  const discovery = app.registryClient.discovery
+  while (!(await discovery.list({ service: 'new' })).length) await delay(10, undefined, { signal })
+  const registrations = stringify.mock.calls.filter(({ arguments: [value] }) =>
+    value?.host === host && value.services?.length === 1 && value.services[0] === 'new')
+  assert.equal(registrations.length, 1)
+  assert.deepEqual(await discovery.list({ service: 'old' }), [])
+})
+
 test('applies the current service IDs when a superseded change fails', { timeout: 5_000 }, async (t) => {
   const host = '127.0.0.1'
   const server = await RegistryServer.listen({ host, port: 0 })
@@ -295,6 +320,43 @@ test('applies the current service IDs when a superseded change fails', { timeout
   }
   assert.deepEqual(latest, [endpoint])
   assert.deepEqual(await discovery.list({ service: 'common' }), [endpoint])
+})
+
+test('a replacement service configuration interrupts a pending Registry backoff', { timeout: 5_000 }, async t => {
+  const host = '127.0.0.1'
+  const server = await RegistryServer.listen({ host, port: 0 })
+  const app = new Context()
+  t.after(async () => {
+    await app.fiber.dispose()
+    await server.close()
+  })
+  await app.plugin(registry, { address: server.address }).await()
+  app.provide('microControllers', [])
+  const initial = await app.plugin(microWithRegistry({ services: ['common'] })).await()
+  await app.plugin(microListener, { host, services: ['common', 'temporary'] }).await()
+
+  const discovery = app.registryClient.discovery
+  const events = new EventEmitter()
+  const { register } = discovery
+  let attempts = 0
+  t.mock.method(discovery, 'register', async (/** @type {RegistrationRequest} */ request) => {
+    const services = request.services
+    if (services.includes('temporary')) {
+      if (++attempts === 5) events.emit('temporary')
+      throw new RpcError('UNAVAILABLE', 'Registry temporarily unavailable')
+    }
+    const result = await register(request)
+    if (services.includes('latest')) events.emit('latest')
+    return result
+  })
+  t.mock.method(Math, 'random', () => 0.99)
+  const temporary = once(events, 'temporary', { signal: AbortSignal.timeout(3_000) })
+  await initial.dispose()
+  await temporary
+  await setImmediate()
+  const replacement = once(events, 'latest', { signal: AbortSignal.timeout(600) })
+  await app.plugin(microWithRegistry({ services: ['common', 'latest'] })).await()
+  await replacement
 })
 
 for (const operation of /** @type {const} */ (['register', 'unregister'])) {
@@ -565,4 +627,38 @@ test('does not retry a remote resource rejection as local Registry call ID exhau
   await delay(250)
   assert.equal(rejected.mock.callCount(), 1)
   assert.equal(app.registryClient.state, 'ready')
+})
+
+test('a Registry rejection during Micro startup disposal remains visible', { timeout: 5_000 }, async t => {
+  const host = '127.0.0.1'
+  const events = new EventEmitter()
+  const registering = once(events, 'registering', { signal: t.signal })
+  const reply = once(events, 'reply', { signal: t.signal })
+  const server = await RpcServer.listen({
+    host, port: 0, methods: [{
+      name: registryMethods.register,
+      mode: RpcMode.Unary,
+      async handle() {
+        events.emit('registering')
+        await reply
+        throw new RpcError('CANCELLED', 'Registry rejected registration independently')
+      },
+    }],
+  })
+  const app = new Context()
+  t.after(async () => {
+    events.emit('reply')
+    await app.fiber.dispose()
+    await server.close()
+  })
+  await app.plugin(registry, { address: server.address }).await()
+  app.provide('microControllers', [])
+  const owner = await app.plugin({ inject: microListener.inject, apply() {} }).await()
+  const failed = assert.rejects(microListener.apply(owner.ctx, { host, services: ['orders'] }), {
+    code: 'CANCELLED', message: 'Registry rejected registration independently',
+  })
+  await registering
+  const disposing = owner.dispose()
+  events.emit('reply')
+  await Promise.all([disposing, failed])
 })

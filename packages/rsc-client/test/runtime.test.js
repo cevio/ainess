@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { defineApp, use } from '@ainess/framework'
 import { http, httpListener } from '@ainess/http'
 import { renderPage, rscClient } from '@ainess/rsc-client'
+import { parseWebManifest, WEB_MANIFEST } from '@ainess/rsc-client/manifest'
 import { buildWeb } from '../../rsc-site-build/dist/index.js'
 import { Context } from '@deepseek-ai/cordis'
 import { createElement } from 'react'
@@ -25,6 +26,12 @@ test('rejects empty Controller injection slots before creating a Cordis plugin',
 test('rejects a Controller which did not go through the website build', async () => {
   const request = /** @type {Parameters<typeof renderPage>[0]} */ ({})
   await assert.rejects(renderPage(request, createElement('main')), /buildWeb/)
+})
+
+test('rejects a generated page reference supplied without props', async () => {
+  const request = {}
+  const target = { moduleId: 'shop', buildId: 'v1', entryId: 'catalog' }
+  await assert.rejects(Reflect.apply(renderPage, undefined, [request, target]), /props/)
 })
 
 test('rejects an invalid website manifest before installing Controller routes', async t => {
@@ -64,6 +71,17 @@ async function publishShop(t, publicFiles = {}) {
   await buildWeb({ root, outputDir: directory, layout: 'src/web/layout.tsx', moduleId: 'shop', buildId: 'abort' })
   return directory
 }
+
+test('the public website manifest parser rejects missing page entries and non-Unicode asset paths', async t => {
+  const directory = await publishShop(t, { 'cart-🛒.txt': 'ready' })
+  const manifest = parseWebManifest(JSON.parse(await readFile(join(directory, WEB_MANIFEST), 'utf8')))
+  assert.ok(manifest.publicAssets.includes('cart-🛒.txt'))
+  const sparse = manifest.pages.slice()
+  sparse.length++
+  assert.throws(() => parseWebManifest({ ...manifest, pages: sparse }), /manifest pages/)
+  assert.throws(() => parseWebManifest({ ...manifest, publicAssets: ['invalid-\uD800.txt'] }), /asset list/)
+  assert.throws(() => parseWebManifest({ ...manifest, clientAssets: ['client/invalid-\uD800.js'] }), /asset list/)
+})
 
 test('separate site installations share page lookup and isolate requests, builds and unloading', async t => {
   const { sandbox, webPackage, runtime } = await createSiteSandbox(t)
@@ -175,6 +193,33 @@ test('disposing the site ends a page request while its context callback is pendi
     resume()
     await response
   }
+})
+
+test('a website context failure reaches HTTP middleware even if the response was destroyed', async t => {
+  const directory = await publishShop(t)
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http).await()
+  let record = (/** @type {unknown} */ _error) => {}
+  const observed = new Promise(resolve => { record = resolve })
+  app.http.use(async (_request, next) => {
+    try {
+      await next()
+      record(undefined)
+    } catch (error) {
+      record(error)
+    }
+  })
+  const failure = new Error('website context failed')
+  await app.plugin(rscClient({ directory, context(request) {
+    request.res.destroy()
+    throw failure
+  } })).await()
+  await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+  const address = app.http.address()
+  assert.ok(address)
+  await assert.rejects(fetch(`http://127.0.0.1:${address.port}/`))
+  assert.equal(await observed, failure)
 })
 
 test('default site startup reads its RSC manifest once in the host', async t => {
@@ -376,6 +421,50 @@ test('removing an injected service cancels the pending startup and permits react
   } finally {
     await ctx.fiber.dispose()
   }
+})
+
+test('a website manifest read failure with a cancellation cause still fails startup', { timeout: 5_000 }, async t => {
+  const directory = await publishShop(t)
+  const manifest = join(await realpath(directory), WEB_MANIFEST)
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http).await()
+  const provider = app.plugin(ctx => { ctx.provide('auditToken', true) })
+  await provider.await()
+  let markEntered = () => {}
+  const entered = new Promise(resolve => { markEntered = () => resolve(undefined) })
+  const failure = new Error('website manifest storage failed')
+  const original = files.readFile
+  const read = t.mock.method(files, 'readFile', async (/** @type {Parameters<typeof files.readFile>} */ ...args) => {
+    if (args[0] !== manifest) return Reflect.apply(original, files, args)
+    const options = args[1]
+    assert.ok(options && typeof options === 'object' && options.signal)
+    const { signal } = options
+    const stopped = once(signal, 'abort', { signal: t.signal })
+    markEntered()
+    await stopped
+    failure.cause = signal.reason
+    throw failure
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    read.mock.restore()
+    syncBuiltinESMExports()
+  })
+
+  const plugin = rscClient({ directory, inject: ['auditToken'] })
+  let apply = Promise.resolve()
+  const site = app.plugin({ ...plugin, apply(ctx) {
+    return apply = plugin.apply(ctx)
+  } })
+  const startup = Promise.allSettled([site.await()])
+  await Promise.race([entered, startup.then(() => assert.fail('The site ended before reading its manifest'))])
+  const outcome = Promise.allSettled([apply])
+  const removal = Promise.allSettled([provider.dispose()])
+  const [result] = await outcome
+  await removal
+  assert.equal(result.status, 'rejected')
+  assert.equal(result.reason, failure)
 })
 
 test('updating a parent cancels the old layout wait and starts the replacement site', { timeout: 10_000 }, async t => {

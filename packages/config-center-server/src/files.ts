@@ -49,10 +49,10 @@ function stamp(info: BigIntStats): string {
 
 export class ConfigFiles {
   readonly #abort = new AbortController()
-  readonly #stamps = new Map<string, string>()
+  readonly #stamps = new Map<string, { namespace: string, fingerprint: string }>()
   #watcher: FSWatcher | undefined
   #watchIdentity: string | undefined
-  #dirty = new Set<string>()
+  #dirty = new Map<string, string>()
   #rescan = true
   #debounce: ReturnType<typeof setTimeout> | undefined
   #interval: ReturnType<typeof setInterval> | undefined
@@ -106,13 +106,10 @@ export class ConfigFiles {
     }
   }
 
-  private schedule(filename?: string, rescan = false): void {
+  private schedule(file?: readonly [name: string, namespace: string], rescan = false): void {
     if (this.#abort.signal.aborted) return
-    if (filename !== undefined) {
-      if (namespaceOf(filename) === undefined) return
-      this.#dirty.add(filename)
-    }
-    if (rescan || filename === undefined) this.#rescan = true
+    if (file) this.#dirty.set(...file)
+    if (rescan || !file) this.#rescan = true
     if (this.#debounce) return
     this.#debounce = setTimeout(() => {
       this.#debounce = undefined
@@ -135,7 +132,7 @@ export class ConfigFiles {
       const rescan = this.#rescan
       const dirty = this.#dirty
       this.#rescan = false
-      this.#dirty = new Set()
+      this.#dirty = new Map()
       await this.readDirectory(rescan, dirty)
       if (this.#debounce) return
     }
@@ -148,7 +145,11 @@ export class ConfigFiles {
     this.#watchIdentity = directoryId
     try {
       const watcher = watch(this.options.directory, { persistent: false }, (event, filename) => {
-        this.schedule(filename ?? undefined, event === 'rename')
+        if (filename === null) this.schedule()
+        else {
+          const namespace = namespaceOf(filename)
+          if (namespace !== undefined) this.schedule([filename, namespace], event === 'rename')
+        }
       })
       this.#watcher = watcher
       watcher.on('error', (cause) => {
@@ -164,7 +165,7 @@ export class ConfigFiles {
     }
   }
 
-  private async readDirectory(rescan: boolean, dirty: Set<string>): Promise<void> {
+  private async readDirectory(rescan: boolean, dirty: ReadonlyMap<string, string>): Promise<void> {
     const directory = await stat(this.options.directory, { bigint: true })
     if (!directory.isDirectory()) throw new TypeError('Configuration path must be a directory')
     if (this.#abort.signal.aborted) return
@@ -172,9 +173,9 @@ export class ConfigFiles {
     const replaced = this.#watchIdentity !== directoryId
     this.attachWatcher(directoryId)
     const listed = rescan || replaced ? new Set(await readdir(this.options.directory)) : undefined
-    const names = listed ? new Set([...listed, ...this.#stamps.keys(), ...dirty]) : dirty
-    const candidates = new Set<string>()
-    await this.readNames(names, listed, dirty, (name) => { candidates.add(name) })
+    const names = listed ? this.listedNamespaces(listed, dirty) : dirty
+    const candidates = new Map<string, string>()
+    await this.readNames(names, listed, dirty, (name, namespace) => { candidates.set(name, namespace) })
     if (!candidates.size || this.#abort.signal.aborted) return
     if (!listed) {
       this.schedule()
@@ -189,21 +190,30 @@ export class ConfigFiles {
     }
     const confirmed = new Set(await readdir(this.options.directory))
     await this.readNames(candidates, confirmed, dirty, (name, namespace) => {
-      this.#stamps.delete(name)
       this.commit(namespace, undefined)
+      this.#stamps.delete(name)
     })
   }
 
+  private listedNamespaces(listed: ReadonlySet<string>, dirty: ReadonlyMap<string, string>): Map<string, string> {
+    const names = new Map<string, string>()
+    for (const name of listed) {
+      const namespace = dirty.get(name) ?? this.#stamps.get(name)?.namespace ?? namespaceOf(name)
+      if (namespace !== undefined) names.set(name, namespace)
+    }
+    for (const [name, { namespace }] of this.#stamps) names.set(name, namespace)
+    for (const [name, namespace] of dirty) names.set(name, namespace)
+    return names
+  }
+
   private async readNames(
-    names: Iterable<string>,
+    names: ReadonlyMap<string, string>,
     listed: ReadonlySet<string> | undefined,
-    dirty: ReadonlySet<string>,
+    dirty: ReadonlyMap<string, string>,
     onMissing: (name: string, namespace: string) => void,
   ): Promise<void> {
-    for (const name of names) {
+    for (const [name, namespace] of names) {
       if (this.#abort.signal.aborted) return
-      const namespace = namespaceOf(name)
-      if (namespace === undefined) continue
       try {
         const path = join(this.options.directory, name)
         // Directory entries preserve exact spelling even when stat() folds case.
@@ -212,7 +222,7 @@ export class ConfigFiles {
         if (info) await this.readFile(path, name, namespace, info, dirty.has(name))
         else if (this.#stamps.has(name)) onMissing(name, namespace)
       } catch (cause) {
-        if (missing(cause)) this.schedule(name)
+        if (missing(cause)) this.schedule([name, namespace])
         else this.report(new Error('Could not load configuration ' + namespace, { cause }))
       }
     }
@@ -223,22 +233,30 @@ export class ConfigFiles {
   ): Promise<void> {
     const { signal } = this.#abort
     const fingerprint = stamp(info)
-    if (!force && this.#stamps.get(name) === fingerprint) return
+    if (!force && this.#stamps.get(name)?.fingerprint === fingerprint) return
     if (!info.isFile() || info.size > BigInt(fileLimit)) {
-      this.#stamps.set(name, fingerprint)
+      this.#stamps.set(name, { namespace, fingerprint })
       throw new TypeError('A configuration file must be a regular file within 1 MiB')
     }
     const bytes = await readFile(path, { signal })
     const current = await fileStat(path)
     if (!current || stamp(current) !== fingerprint) {
-      this.schedule(name)
+      this.schedule([name, namespace])
       return
     }
     signal.throwIfAborted()
-    this.#stamps.set(name, fingerprint)
-    if (bytes.length > fileLimit) throw new TypeError('Configuration file exceeds 1 MiB')
-    const parsed = parseDocument(utf8.decode(bytes), { stringKeys: true, prettyErrors: false })
-    if (parsed.errors.length || parsed.warnings.length) throw parsed.errors[0] ?? parsed.warnings[0]
-    this.commit(namespace, parseConfigDocument(parsed.toJS()))
+    const observed = { namespace, fingerprint }
+    let document: ConfigDocument
+    try {
+      if (bytes.length > fileLimit) throw new TypeError('Configuration file exceeds 1 MiB')
+      const parsed = parseDocument(utf8.decode(bytes), { stringKeys: true, prettyErrors: false })
+      if (parsed.errors.length || parsed.warnings.length) throw parsed.errors[0] ?? parsed.warnings[0]
+      document = parseConfigDocument(parsed.toJS())
+    } catch (error) {
+      this.#stamps.set(name, observed)
+      throw error
+    }
+    this.commit(namespace, document)
+    this.#stamps.set(name, observed)
   }
 }

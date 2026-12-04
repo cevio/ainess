@@ -1,6 +1,8 @@
 import type { RscRenderStream } from '@ainess/rsc'
 import type { ReactNode } from 'react'
-import { parseRscNavigationMetadata, type RscNavigationMetadata } from './navigation-shape.js'
+import {
+  parseRscNavigationMetadata, type ReceivedRscNavigationMetadata, type RscNavigationMetadata,
+} from './navigation-shape.js'
 
 // Header: one kind byte, then big-endian uint32 slot ordinal and payload length.
 const headerSize = 9
@@ -165,13 +167,12 @@ function channel(cancel: (reason: unknown) => void) {
 type Decoder = (stream: ReadableStream<Uint8Array>) => PromiseLike<ReactNode>
 
 export async function decodeRscNavigation(
-  body: ReadableStream<Uint8Array> | null, signal: AbortSignal, makeDecoder: (metadata: RscNavigationMetadata) => Decoder,
+  body: ReadableStream<Uint8Array>, signal: AbortSignal, makeDecoder: (metadata: ReceivedRscNavigationMetadata) => Decoder,
 ): Promise<{
-  metadata: RscNavigationMetadata
+  metadata: ReceivedRscNavigationMetadata
   views: readonly Promise<ReactNode>[]
   completed: Promise<void>
 }> {
-  if (!body) throw new Error('Missing navigation response body')
   const reader = body.getReader()
   const slots: ReturnType<typeof channel>[] = []
   let failed = false

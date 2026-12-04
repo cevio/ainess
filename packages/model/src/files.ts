@@ -1,12 +1,12 @@
-import { realpath, stat } from 'node:fs/promises'
-import { scanModules, type LoadModulesOptions } from '@ainess/loader'
+import { stat } from 'node:fs/promises'
+import { resolveModuleDirectory, scanModules, type LoadModulesOptions } from '@ainess/loader'
 
 export interface ModelFilesOptions extends Omit<LoadModulesOptions, 'suffix'> {
   allowMissing?: boolean
 }
 
 export function resolveExistingPath(path: string): Promise<string | undefined> {
-  return realpath(path).catch((error: NodeJS.ErrnoException) => {
+  return resolveModuleDirectory(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error
     return undefined
   })

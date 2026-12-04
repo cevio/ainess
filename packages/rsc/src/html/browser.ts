@@ -1,3 +1,4 @@
+import { observeAbort } from '@ainess/runtime'
 import { anchorPrefix, readMarker, tailPrefix } from './markers.js'
 
 // A document can outlive many islands. Neither discarded DOM nodes nor discarded documents are kept alive.
@@ -40,18 +41,17 @@ function locateScript(key: string, index: TailIndex) {
   }
 }
 
-async function documentParsed(document: Document, signal?: AbortSignal): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
+function documentParsed(document: Document, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
     const cleanup = () => {
       document.removeEventListener('readystatechange', parsed)
-      signal?.removeEventListener('abort', aborted)
+      unsubscribe?.()
     }
     const parsed = () => {
       if (document.readyState !== 'loading') { cleanup(); resolve() }
     }
-    const aborted = () => { cleanup(); reject(signal?.reason) }
+    const unsubscribe = signal && observeAbort(signal, () => { cleanup(); reject(signal.reason) })
     document.addEventListener('readystatechange', parsed)
-    signal?.addEventListener('abort', aborted, { once: true })
   })
 }
 
@@ -81,16 +81,23 @@ export async function restoreRscHtmlScripts(element: Element, signal?: AbortSign
   }
   const previous = documents.get(document)
   let index = previous ?? indexTails(document)
-  const plan = () => Array.from(anchors, ([key, anchor]) => ({ anchor, found: locateScript(key, index) }))
+  const plan = () => {
+    const entries: { anchor: Comment; found: NonNullable<ReturnType<typeof locateScript>> }[] = []
+    for (const [key, anchor] of anchors) {
+      const found = locateScript(key, index)
+      if (!found) return
+      entries.push({ anchor, found })
+    }
+    return entries
+  }
   let entries = plan()
-  if (previous && entries.some(entry => !entry.found)) {
+  if (previous && !entries) {
     // A host can add new marked fragments to an already indexed document.
     index = indexTails(document)
     entries = plan()
   }
-  if (entries.some(entry => !entry.found)) throw new Error('Missing a deferred RSC component script')
+  if (!entries) throw new Error('Missing a deferred RSC component script')
   for (const { anchor, found } of entries) {
-    if (!found) continue
     if (found.script) anchor.replaceWith(found.script)
     else anchor.remove()
     for (const marker of found.markers) marker.remove()

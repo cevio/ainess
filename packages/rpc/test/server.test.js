@@ -41,3 +41,16 @@ test('a TCP bind failure preserves the native error with a startup signal', { ti
   await assert.rejects(RpcServer.listen({ ...occupied.address, signal }), { code: 'EADDRINUSE' })
   assert.equal(getEventListeners(signal, 'abort').length, 0)
 })
+
+test('TCP listen rejects malformed binding options before using native defaults', async t => {
+  const listen = t.mock.method(Server.prototype, 'listen', () => {
+    throw new Error('invalid binding options reached the native listener')
+  })
+  for (const options of [
+    { port: 0 }, { host: null, port: 0 }, { host: '  ', port: 0 }, { host: address.host },
+    { host: address.host, port: null }, { host: address.host, port: '0' }, { host: address.host, port: 65536 },
+  ]) {
+    await assert.rejects(RpcServer.listen(JSON.parse(JSON.stringify(options))), { code: 'INVALID_ARGUMENT' })
+  }
+  assert.equal(listen.mock.callCount(), 0)
+})

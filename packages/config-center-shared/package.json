@@ -1,6 +1,6 @@
 {
   "name": "@ainess/config-center-shared",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "publishConfig": { "access": "public" },
   "type": "module",
   "files": ["dist", "README.md"],

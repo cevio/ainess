@@ -1,10 +1,11 @@
 {
   "name": "@ainess/rsc-build",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "files": ["dist"],
   "exports": {
     ".": "./dist/index.js",
+    "./esbuild": "./dist/esbuild.js",
     "./node-esm": "./dist/node-esm.js",
     "./publish": "./dist/publish-directory.js"
   },
@@ -20,6 +21,7 @@
   },
   "dependencies": {
     "@ainess/rsc": "workspace:^",
+    "@ainess/runtime": "workspace:^",
     "esbuild": "0.28.2",
     "oxc-parser": "0.161.0"
   },

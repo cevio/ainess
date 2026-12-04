@@ -86,7 +86,7 @@ const listener = app.plugin(httpListener, { host: '127.0.0.1', port: 0 })
 | `handshakeTimeoutMs` | `5_000` 毫秒 | 路由认领 Upgrade 后等待鉴权和握手的时限，早于 `101` 超时返回 `408`。 |
 | `closeTimeoutMs` | `5_000` 毫秒 | 主动关闭连接、卸载端点、适配器或服务的等待上限。关闭监听器使用对应入口的 `shutdownTimeoutMs`。`0` 表示尽快结束剩余连接。 |
 
-这些选项接受上限为 `2_147_483_647` 的整数。消息大小、缓冲上限和握手时限至少为 `1`。服务禁用 WebSocket 消息压缩。 [ws 服务端选项](https://github.com/websockets/ws/blob/master/doc/ws.md#new-websocketserveroptions-callback)
+这些选项接受上限为 `2_147_483_647` 的整数。消息大小、缓冲上限和握手时限至少为 `1`。省略时使用默认值，显式 `null` 会拒绝启动。服务禁用 WebSocket 消息压缩。 [ws 服务端选项](https://github.com/websockets/ws/blob/master/doc/ws.md#new-websocketserveroptions-callback)
 
 ### 端点与连接
 
@@ -98,6 +98,8 @@ const listener = app.plugin(httpListener, { host: '127.0.0.1', port: 0 })
 - `onClose(connection, info)` 在底层连接关闭后通知一次。`WebSocketCloseInfo` 提供 `code` 和 `reason`。异步通知独立完成，拒绝交给 Cordis 日志。
 
 关闭某个入口只清理它接入的连接。关闭应用时先等待入口 Fiber 排空，再卸载根 Fiber。撤销端点时，该端点停止接收新的握手，取消在途鉴权，并向它的连接发送 `1001`。新注册可以复用同一路径。到达关闭时限时销毁剩余 socket。 [Cordis 应用生命周期](../framework/README.md#就绪失败与停止)
+
+鉴权和原生 `onOpen`、`onMessage` 回调在取消后仍可能报告独立失败。取消信号自身造成的异常结束当前工作，独立失败交给 Cordis 日志。
 
 ## 命名端点与中间件
 
@@ -117,9 +119,10 @@ const listener = app.plugin(httpListener, { host: '127.0.0.1', port: 0 })
 - `WebSocketEndpointOptions` 可提供 `authorize`、`methods`、`events`、`middlewares`、`onOpen`、`onClose` 和 `onError`。`WebSocketEndpointContext` 提供鉴权后的 `connection.state` 和向当前连接发送事件的 `emit(name, data?)`。`onOpen` 和 `onClose` 异步通知连接状态，业务依赖的握手初始状态可以在 `authorize` 中准备。`onError` 异步观察业务和事件异常，后续事件可以继续处理。
 - 方法的 `schema` 校验启动数据，`inputSchema` 在消费时校验上行流块。Schema 使用 `StandardSchemaV1`，例如业务应用可传入 Zod Schema。`defineWebSocketMethod()` 根据传入的 Schema 推导 `handle(data, ctx)` 的入参类型。显式指定具体的 Schema 泛型时，需要同时传入对应的 Schema。方法上下文 `WebSocketMethodContext` 的 `signal` 属于本次调用。`ClientStream` 和 `Bidi` 的类型提供 `ctx.input` 和 `inputSchema`，`ServerStream` 和 `Bidi` 的 handler 返回 `AsyncIterable`。 [Standard Schema](https://standardschema.dev/)
 - 事件的 `schema` 校验事件数据，`handle(data, ctx)` 接收校验后的输出。显式为事件指定具体的 Schema 泛型时，须同时提供对应的运行时 `schema`。无 Schema 的事件处理器接收 `unknown` 类型的原始数据。
-- `middlewares` 是按声明顺序执行的 `WebSocketEndpointMiddleware` 数组，每项必须是函数。`WebSocketMiddlewareContext` 提供 `kind`、`name`、解析后的 `data` 和调用上下文。中间件应在本次执行完成前最多调用一次 `next()`。分发器等待已启动的下游工作并传播未处理的异常。中间件可用 `await next()` 捕获下游异常。执行完成前未调用 `next()` 会拦截事件，方法收到 `REQUEST_BLOCKED`。输出流全部发送完后，`next()` 才完成。连接鉴权在握手阶段执行，分片、结束和取消由帧分发器处理。
-- handler 和中间件可以抛出 `WebSocketEndpointError('FORBIDDEN')` 来指定公开错误，要求 `code` 是非空字符串、`message` 是字符串。其他异常通过 `INTERNAL_ERROR` 结束对应调用，原始异常交给 `onError`。
-- 方法按调用 ID 独立运行，帧分发可以同时推进。事件保持入站顺序，即使中间件抛出异常，下一个事件也会等待已启动的下游工作结束。调用完成时，服务端在写入终态帧之前释放上行队列，随后到达的上行分片会被丢弃。取消或断线时，调用停止等待异步 Schema 校验和流读写。如果异步处理器随后交出响应流，服务端尝试调用其迭代器的 `return()`，期间不拉取分片。连接关闭时清空尚未处理的事件。应用可以把方法或连接的取消信号传给下游。 [可运行的调用与事件示例](../../skills/ainess/references/websocket.md#按文件装配命名端点)
+- 端点定义时读取并捕获方法、流分片和事件的 Standard Schema 验证函数，后续调用复用这些函数并保留各自的 `this`。
+- `middlewares` 是按声明顺序执行的 `WebSocketEndpointMiddleware` 数组，每项必须是函数。方法表、事件表和中间件链可省略，显式 `null` 会在端点声明时抛出 `TypeError`。`WebSocketMiddlewareContext` 提供 `kind`、`name`、解析后的 `data` 和调用上下文。中间件应在本次执行完成前最多调用一次 `next()`。分发器等待已启动的下游工作并传播未处理的异常。中间件可用 `await next()` 捕获下游异常。执行完成前未调用 `next()` 会拦截事件，方法收到 `REQUEST_BLOCKED`。输出流全部发送完后，`next()` 才完成。连接鉴权在握手阶段执行，分片、结束和取消由帧分发器处理。
+- handler 和中间件可以抛出 `WebSocketEndpointError('FORBIDDEN')` 来指定公开错误，要求 `code` 是非空字符串、`message` 是字符串。其他异常通过 `INTERNAL_ERROR` 结束对应调用，原始异常交给 `onError`。取消后已启动的 Schema 验证、handler 和中间件下游工作发生独立异常时，仍交给 `onError`。
+- 方法按调用 ID 独立运行，帧分发可以同时推进。事件保持入站顺序，即使中间件抛出异常，下一个事件也会等待已启动的下游工作结束。调用完成时，服务端在写入终态帧之前释放上行队列，随后到达的上行分片会被丢弃。取消或断线时，调用停止等待异步 Schema 校验和流读写。响应流迭代器通过 `return()` 发起清理。如果异步处理器随后才交出响应流，服务端会直接启动清理，跳过分片读取。独立的迟到读写和迭代器清理故障异步交给 `onError`。连接关闭时清空尚未处理的事件。应用可以把方法或连接的取消信号传给下游。 [可运行的调用与事件示例](../../skills/ainess/references/websocket.md#按文件装配命名端点)
 
 ## 按目录装配
 
@@ -153,7 +156,7 @@ export default defineApp({
 
 对已安装的 WebSocket 服务，可以从 `@ainess/websocket/loader` 导入 `websocketRoutes({ directory, prefix?, extensions?, inject? })` 并独立挂载。插件自动注入 `websocket` 和 `inject` 指定的服务。`inject` 的每个位置须为非空服务名，包含空槽时抛出 `TypeError`，重复名称会合并。已有消费插件可直接 `await loadWebSocketRoutes(ctx, { directory, prefix?, extensions? })`，并在自己的 `inject` 声明所需服务。Loader 在传入的 Context 中解析服务、监听服务撤销并注册路由，支持 Cordis 隔离作用域。
 
-目录加载通过 `ctx.websocket.route()` 注册。同一 Node.js 运行环境中，可以从不同的同版本安装加载 WebSocket 服务、命名端点、目录插件和独立或共享监听入口。
+目录加载将编码后的路径交给 WebSocket 服务，沿用手动注册的端点检查和生命周期。同一 Node.js 运行环境中，可以从不同的同版本安装加载 WebSocket 服务、命名端点、目录插件和独立或共享监听入口。
 
 `directory` 为路径或文件 URL，默认扩展名是 `.js` 和 `.mjs`，文件后缀固定为 `.ws`。TypeScript 源码通常编译到对应的 `.ws.js`，原生环境可用 `extensions` 替换扩展名列表。模块默认导出同步 `WebSocketRouteModule<State>`，接收注册方 `ctx` 并返回一个路由。工厂返回 Promise 或其他带有可调用 `then` 的值时，Loader 报告启动错误。
 

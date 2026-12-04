@@ -1,5 +1,6 @@
 import { lstat, mkdtemp, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { isAbortFromSignal } from '@ainess/runtime/abort'
 
 export interface DirectoryPublicationOptions {
   readonly stagingPrefix: string
@@ -41,7 +42,7 @@ export async function publishDirectory<T>(
     await rename(staging, output)
     return result
   } catch (error) {
-    const failure = signal?.aborted ? signal.reason : error
+    const failure = signal && isAbortFromSignal(error, signal) ? signal.reason : error
     try {
       await rm(staging, { recursive: true, force: true })
     } catch (cleanupError) {

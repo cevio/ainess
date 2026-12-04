@@ -13,6 +13,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import { readOptionalFile } from './read-optional-file.js'
 
 const exec = promisify(execFile)
 const workspace = fileURLToPath(new URL('../../../', import.meta.url))
@@ -233,8 +234,8 @@ async function checkApp(cwd, templates, preload, command, { revision, healthStat
     await waitFor(async () => {
       assert.equal(child.exitCode, null, logs)
       assert.equal(child.signalCode, null, logs)
-      const launch = await readFile(pidFile, 'utf8').catch(() => '')
-      if (launch === '') return false
+      const launch = await readOptionalFile(pidFile)
+      if (!launch) return false
       const info = JSON.parse(launch)
       runtimePid = info.pid
       runtimeConfig = resolve(cwd, info.config)

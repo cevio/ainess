@@ -21,9 +21,13 @@ function pauseStartupRetry(client: Context['ioredis']): () => void {
     return () => { client.options.clusterRetryStrategy = retry }
   }
 
-  const retry = client.options.retryStrategy
+  const { retryStrategy, sentinelRetryStrategy } = client.options
   client.options.retryStrategy = null
-  return () => { client.options.retryStrategy = retry }
+  client.options.sentinelRetryStrategy = undefined
+  return () => {
+    client.options.retryStrategy = retryStrategy
+    client.options.sentinelRetryStrategy = sentinelRetryStrategy
+  }
 }
 
 async function disconnectRedis(client: Redis): Promise<void> {
@@ -123,13 +127,23 @@ export async function ioredis(ctx: Context, options: IoredisOptions = {}): Promi
       stopClusterStartup?.()
       await disconnect()
     })
+    let startupError: Error | undefined
+    const recordStartupError = (error: Error) => {
+      if (!interrupted) startupError = error
+    }
+    client.on('error', recordStartupError)
     try {
       const connecting = client.connect()
       await (clusterStopped ? Promise.race([connecting, clusterStopped]) : connecting)
     } catch (error) {
+      // ioredis reports handshake errors before rejecting connect() with a generic close error.
+      const failure = error instanceof Error && error.message === 'Connection is closed.'
+        ? startupError ?? error : error
       await disconnect()
-      if (!interrupted && ctx.fiber.uid !== null) throw error
+      if (!interrupted && ctx.fiber.uid !== null) throw failure
+      if (startupError) ctx.logger.error(startupError)
     } finally {
+      client.off('error', recordStartupError)
       stopWatching()
       if (stopClusterStartup) client.off('end', stopClusterStartup)
       restoreRetry()

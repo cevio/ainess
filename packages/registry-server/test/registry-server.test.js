@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import dns from 'node:dns'
+import { EventEmitter, once } from 'node:events'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
@@ -99,6 +100,33 @@ test('disposing the Registry plugin cancels a pending hostname bind without leav
   const rebound = await RegistryServer.listen(address)
   t.after(() => rebound.close())
   assert.deepEqual(rebound.address, address)
+})
+
+test('an independent Registry listen failure remains visible during disposal', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const owner = await ctx.plugin(() => {}).await()
+  const events = new EventEmitter()
+  const binding = once(events, 'binding')
+  const failure = Object.assign(new Error('address in use'), { code: 'EADDRINUSE' })
+  t.mock.method(RegistryServer, 'listen', async (
+    /** @type {RpcAddress} */ _address,
+    /** @type {{ signal?: AbortSignal }} */ { signal },
+  ) => {
+    assert.ok(signal)
+    const stopping = new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+    events.emit('binding')
+    await stopping
+    throw failure
+  })
+  const starting = registryServer(owner.ctx, listenAddress)
+  const failed = assert.rejects(starting, error => error === failure)
+  await binding
+  try {
+    await owner.dispose()
+  } finally {
+    await failed
+  }
 })
 
 test('registration merges service IDs and unregister removes only the requesting peer’s claims', {

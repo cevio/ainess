@@ -91,7 +91,7 @@ export default defineApp(async ({ signal }) => {
 | `defineApp(config: AppConfig \| AppConfigFactory): AppDefinition` | 返回可启动的定义。对象参数在定义时检查，工厂返回的配置在每次启动时检查。 |
 | `AppConfigFactory`、`AppStartOptions` | 工厂接收只读的启动选项，返回 `AppConfig` 或 `PromiseLike<AppConfig>`。启动选项可传 `signal`。 |
 | `use(plugin, options?)` | 将原生 `Context.plugin()` 的参数转成 `PluginEntry`，插件的配置类型保留在调用处。 |
-| `PluginEntry` | `mount(ctx): Fiber` 把插件挂载到传入的 Context。自定义安装项每次须返回该 Context 下新挂载的直接子 Fiber。 |
+| `PluginEntry` | `mount(ctx): Fiber` 把插件挂载到传入的 Context。框架准备装配计划时读取并保留 `mount` 和它的接收者。自定义安装项每次须返回该 Context 下新挂载的直接子 Fiber。 |
 | `AppDefinition.start({ signal }?)` | 等待应用就绪，返回 `Promise<RunningApp>`。`signal` 可取消启动。 |
 | `RunningApp` | `ctx` 是本次运行的根 Context，`stop(): Promise<void>` 等待入口和根作用域清理。 |
 
@@ -104,6 +104,8 @@ export default defineApp(async ({ signal }) => {
 | `startupTimeoutMs` | 可选的启动期限，单位毫秒，接受 `1` 到 `2_147_483_647` 的整数，按单调时钟覆盖两个装配阶段。省略时持续等待就绪。 |
 
 两组都接受普通对象，省略时为空组。单项值为 `use(...)` 的返回值或 `false`。名称用于启动诊断，服务键由提供者定义。用 Cordis 的 `inject` 表达依赖，同组插件可以先于其依赖的提供者出现在配置中。`plugins` 所需的服务在 `plugins` 组内完成装配，`entries` 可消费这些服务。
+
+静态配置在调用 `defineApp()` 时固定各安装项的 `mount` 方法。升级前若通过修改安装项来切换后续启动的插件，改用配置工厂，在每次启动时生成所需安装项。
 
 ## 就绪、失败与停止
 

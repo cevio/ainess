@@ -85,8 +85,9 @@ function readGroup(group: AppConfig['plugins'], name: string): ConfiguredPlugin[
   for (const [key, entry] of Object.entries(group)) {
     if (entry === false) continue
     const path = `${name}.${key}`
-    if (typeof entry?.mount !== 'function') throw new TypeError(`${path} must be a plugin entry or false`)
-    plugins.push({ path, entry })
+    const mount = entry?.mount
+    if (typeof mount !== 'function') throw new TypeError(`${path} must be a plugin entry or false`)
+    plugins.push({ path, mount: (ctx) => Reflect.apply(mount, entry, [ctx]) })
   }
   return plugins
 }

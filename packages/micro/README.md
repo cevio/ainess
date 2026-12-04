@@ -187,14 +187,14 @@ for await (const chunk of updates) {
 
 从 `@ainess/micro/controllers` 导入 `microControllers`、`loadMicroControllers`、`MicroControllerDirectoryOptions`、`MicroControllersOptions`、`MicroControllerModule` 和 `MicroControllerDefinition`。
 
-通常在 `micro` 插件内配置 `controllers`，并用 Cordis 的 `inject` 格式声明工厂所需的服务。单独装配时可调用 `microControllers(options)` 创建目录插件。目录加载成功后，插件提供 `ctx.microControllers: readonly RpcMethod[]`。每个 Cordis 隔离作用域安装一个提供者，停用时由 Cordis 撤销服务。装配错误通过 `Fiber.await()` 传播。 [Framework 装配示例](#快速开始) · [Registry 与 Micro 完整示例](../../skills/ainess/references/micro.md#通过-micro-调用已登记服务)
+通常在 `micro` 插件内配置 `controllers`，并用 Cordis 的 `inject` 格式声明工厂所需的服务。单独装配时可调用 `microControllers(options)` 创建目录插件。目录加载成功后，插件提供 `ctx.microControllers: readonly Readonly<RpcMethod>[]`。每个 Cordis 隔离作用域安装一个提供者，停用时由 Cordis 撤销服务。装配错误通过 `Fiber.await()` 传播。 [Framework 装配示例](#快速开始) · [Registry 与 Micro 完整示例](../../skills/ainess/references/micro.md#通过-micro-调用已登记服务)
 
-在业务插件内直接装配时，由调用方声明工厂需要的服务，并等待 `loadMicroControllers(ctx, options)` 返回 `readonly RpcMethod[]`。三种装配方式共用文件加载规则。
+在业务插件内直接装配时，由调用方声明工厂需要的服务，并等待 `loadMicroControllers(ctx, options)` 返回 `readonly Readonly<RpcMethod>[]`。每个方法记录都已冻结。升级后需要调整目录方法名时，优先使用 `prefix` 或调整文件路径。三种装配方式共用文件加载规则。
 
 | `MicroControllersOptions` | 用法 |
 | --- | --- |
 | `directory` | 必填。传入目录字符串或 `file:` URL。相对字符串以工作目录为基准。用 `new URL('./controllers/', import.meta.url)` 可定位到入口旁的目录。 |
-| `prefix` | 可选。点分方法名前缀，如 `orders.v1`。服务发现键由应用独立指定。 |
+| `prefix` | 可选。点分方法名前缀，如 `orders.v1`。一次目录加载共用已校验的前缀。服务发现键由应用独立指定。 |
 | `extensions` | 可选。替换默认扩展名列表 `['.js', '.mjs']`。加载文件必须能由宿主的 Node.js 模块加载器导入。 |
 
 默认扫描 `*.rpc.js` 和 `*.rpc.mjs`。默认导出是接收 Cordis `Context` 的同步工厂 `MicroControllerModule`，每个工厂返回一个 `{ mode, handle }` 定义。`MicroControllerDefinition` 沿用四种 `RpcMode` 与处理函数的类型对应关系，处理函数接收原生 RPC 调用上下文和 `signal`。流式输入与输出沿用 `@ainess/rpc` 的字节流。生产部署应将 `*.rpc.ts` 编译到扫描目录。 [RPC 模式与字节流](../rpc/README.md#发起调用)
@@ -210,7 +210,7 @@ for await (const chunk of updates) {
 
 方法名区分大小写，受 RPC 的 UTF-8 长度限制。路径参数和通配段会在加载时被拒绝，业务参数通过请求载荷传入。方法名发生变化属于 RPC 接口变更。 [文件路径语法](../loader/README.md#文件路由)
 
-Loader 在装配阶段扫描目录并检查本批名称，名称冲突时报告两个文件。通过检查后才导入模块和执行工厂。路径、导入或定义错误会拒绝本批，模块相关错误包含文件路径。生命周期检查从调用 `loadMicroControllers()` 时开始。加载期间如果调用方失去必需服务，或调用方及其上层 Fiber 开始重启或卸载，加载以 `CANCELLED` 拒绝。启动中通过 `Fiber.update()` 切换目录，可在旧模块仍求值时装配新目录。旧装配停止等待已开始的原生导入，跳过剩余导入和工厂。原生导入本身继续求值。工厂应使用传入的 `ctx` 获取资源，由拥有资源的插件负责关闭。扫描目录为空时返回空数组。
+Loader 在装配阶段扫描目录并检查本批名称，名称冲突时报告两个文件。通过检查后才导入模块和执行工厂。路径、导入或定义错误会拒绝本批，模块相关错误包含文件路径。生命周期检查从调用 `loadMicroControllers()` 时开始。加载期间如果调用方失去必需服务，或调用方及其上层 Fiber 开始重启或卸载，加载以 `CANCELLED` 拒绝。若装配已经失败，释放临时监听期间发生的卸载仍保留原失败。启动中通过 `Fiber.update()` 切换目录，可在旧模块仍求值时装配新目录。旧装配停止等待已开始的原生导入，跳过剩余导入和工厂。原生导入本身继续求值。工厂应使用传入的 `ctx` 获取资源，由拥有资源的插件负责关闭。扫描目录为空时返回空数组。
 
 应用可以合并多个目录的方法与手写定义，RPC 在绑定端口前校验整批注册。监听成功后，入口可以向 Registry 登记服务地址。入口持有监听器和登记，停机时注销并关闭监听器。`RpcServer.close()` 关闭连接并取消在途调用。目录加载本身只生成方法定义。 [RPC 方法注册与关闭](../rpc/README.md#注册与注销方法)
 
@@ -218,11 +218,11 @@ Loader 在装配阶段扫描目录并检查本批名称，名称冲突时报告�
 
 在 Framework 的 `entries` 中配置 `micro: use(microListener, { host: '127.0.0.1', port: 3001 })`，登记所需的服务 ID 在 `micro.services` 中声明。直接使用 Cordis 时，可在 `micro` 就绪后调用 `await ctx.plugin(microListener, options).await()`。自行装配 Registry 和目录插件时，可在 `MicroListenerOptions.services` 提供服务 ID。监听器优先读取 `micro.services`，缺少服务 ID 配置时在绑定前报告错误。
 
-运行期间，如果 Micro 服务 ID 的提供者被撤销或替换，监听器只注销被移除的服务 ID，并登记新增的 ID。两份配置共有且登记已确认的 ID 继续可被发现。注销前使用 Registry 的登记规则校验新列表和新增请求大小。校验失败时保留已确认的登记并记录错误。配置被替换时，监听器取消 Registry Client 队列中尚未开始的旧写入。已开始的写入结束后，监听器按确认结果和最新配置继续更新。若注销失败且结果未确认，最新配置仍需要的 ID 会重新登记，其余 ID 继续待注销。缺少提供者时使用 `MicroListenerOptions.services`。两种配置均缺失时暂停 Registry 登记，直到有新的提供者。更新登记期间保留 RPC 端口、连接和在途调用。Registry 暂时不可用、登记超时或控制连接因调用 ID 耗尽而轮换时，监听器按当前配置退避重试，卸载会中止退避等待。当前配置的其他登记错误会写入日志。
+运行期间，如果 Micro 服务 ID 的提供者被撤销或替换，监听器只注销被移除的服务 ID，并登记新增的 ID。两份配置共有且登记已确认的 ID 继续可被发现。注销前使用 Registry 的登记规则校验新列表并准备新增请求，登记时复用已校验的新增请求。校验失败时保留已确认的登记并记录错误。配置被替换时，监听器取消 Registry Client 队列中尚未开始的旧写入。已开始的写入结束后，监听器按确认结果和最新配置继续更新。若注销失败且结果未确认，最新配置仍需要的 ID 会重新登记，其余 ID 继续待注销。缺少提供者时使用 `MicroListenerOptions.services`。两种配置均缺失时暂停 Registry 登记，直到有新的提供者。更新登记期间保留 RPC 端口、连接和在途调用。Registry 暂时不可用、登记超时或控制连接因调用 ID 耗尽而轮换时，监听器按当前配置持续退避重试，配置被替换或卸载时中止这份配置的退避等待。当前配置的其他登记错误会写入日志。
 
-监听主机依次取显式 `host`、去除首尾空白后非空的 `MICRO_HOST` 环境变量、自动选择的本机 IPv4。自动选址优先使用 Registry 控制连接采用的非环回本端 IPv4。当 Registry 通过环回或 IPv6 访问时，用 `internal-ip` 辅助选址，并在回退时过滤 `198.18.0.0/15`。只有环回接口时使用 `127.0.0.1`。存在多网卡歧义时可指定 `host` 或 `MICRO_HOST`。 [internal-ip](https://github.com/sindresorhus/internal-ip)
+监听主机依次取显式 `host`、去除首尾空白后非空的 `MICRO_HOST` 环境变量、自动选择的本机 IPv4。自动选址优先使用 Registry 控制连接采用的非环回本端 IPv4。当 Registry 通过环回或 IPv6 访问时，枚举并过滤 `198.18.0.0/15` 等网卡地址，只有多个候选时才用 `internal-ip` 辅助选址。只有环回接口时使用 `127.0.0.1`。存在多网卡歧义时可指定 `host` 或 `MICRO_HOST`。 [internal-ip](https://github.com/sindresorhus/internal-ip)
 
-省略 `port` 或显式传入 `0` 时，系统在绑定时分配空闲端口。配置 `0.0.0.0` 或 `::` 时，在绑定前选定用于登记的本机 IPv4。Registry 使用绑定前确定的主机和实际绑定端口，配置的主机名按原名称登记。 [系统分配端口](https://nodejs.org/api/net.html#serverlistenport-host-backlog-callback)
+省略 `port` 或显式传入 `0` 时，系统在绑定时分配空闲端口。配置空字符串、`0.0.0.0` 或 `::` 时，在绑定前选定用于登记的本机 IPv4。显式的无效监听地址以 `INVALID_ARGUMENT` 拒绝。Registry 使用绑定前确定的主机和实际绑定端口，配置的主机名按原名称登记。 [系统分配端口](https://nodejs.org/api/net.html#serverlistenport-host-backlog-callback)
 
 `onPeer` 与 `keepAliveInitialDelayMs` 沿用 `RpcServerOptions`。 [RPC 监听选项](../rpc/README.md)
 
@@ -230,7 +230,7 @@ Micro 1.3 移除了 `advertiseHost`。从 1.2 升级时，通过 `host` 或 `MIC
 
 程序化服务可直接调用 `listenMicro(options)`。`MicroServerOptions` 在监听选项之外接受 `registry`、`services`、`methods?` 和用于启动取消的 `signal?`。`registry` 可使用 `RegistryClient` 或提供 `localAddress`、`discovery.register()` 和 `discovery.unregister()` 的适配器。适配器没有本地地址时可用 `undefined`。返回的 `MicroServer` 提供实际 `address` 和 `close()`。多次调用 `close()` 共用同一个关闭任务，包含应用在注销回调中再次触发的调用。关闭时先注销，再关闭 RPC，调用方最后关闭 Registry 控制连接。 [配置中心程序化装配](../config-center-server/README.md#启动)
 
-`Fiber.await()` 等待绑定及 Registry 确认。登记失败时关闭业务监听并传播错误。启动期撤销依赖或卸载入口及其上层 Fiber 会取消尚未完成的绑定。已发出的登记等待控制请求结束，确认的登记在关闭监听前注销。 [Registry 登记示例](../../skills/ainess/references/micro.md#通过-micro-调用已登记服务)
+`Fiber.await()` 等待绑定及 Registry 确认。登记失败时关闭业务监听并传播错误。启动期撤销依赖或卸载入口及其上层 Fiber 会取消尚未完成的绑定。已发出的登记等待控制请求结束，确认的登记在关闭监听前注销。同时发生的独立 Registry 拒绝继续传播。 [Registry 登记示例](../../skills/ainess/references/micro.md#通过-micro-调用已登记服务)
 
 ## 并发、切换和关闭
 
@@ -238,7 +238,7 @@ Micro 1.3 移除了 `advertiseHost`。从 1.2 升级时，通过 `host` 或 `MIC
 - Registry 暂时不可用、发现超时或控制连接因调用 ID 耗尽而轮换时，可在 `staleRouteMs` 范围内暂用仍符合冷却和熔断条件的已连接地址。备用发现暂时失败时，先给已发起的首次拨号用完剩余选址预算，成功则优先使用该连接。反复失败不会延长旧地址的使用时限。明确返回无候选后，结束已失效候选的回退资格。回退使用当前调用的剩余时间，发现耗尽本次调用时限时返回超时。应用可将 `resolveTimeoutMs` 设得短于调用时限，为首次回退留出业务调用时间。
 - 调用 ID 耗尽后，新调用可使用同一地址的新连接。旧连接在在途调用结束后关闭。
 - 冷路径的发现和连接等待共用 `resolveTimeoutMs`。第一次连接等待最多使用当时剩余预算的一半，按毫秒向下取整且至少 1 毫秒。第一次拨号失败或等待到期时，将该地址放进 `exclude`，用剩余预算最多再选一次。第二次连接等待可使用全部剩余预算。
-- 如果首次拨号在第二次发现或连接等待期间成功，选址可立即使用该连接，并取消备用查询或等待。备用查询返回 `null`、查询拒绝或备用连接失败时，可用剩余预算继续等待已发起的首次拨号。发现返回的地址仍须通过校验，无效地址以 `INVALID_ARGUMENT` 报告。每轮最多发现两次、启动两个拨号任务。继续等待时复用原拨号任务，按地址共享的实际拨号受自身期限约束。
+- 如果首次拨号在第二次发现或连接等待期间成功，选址可立即使用该连接，并取消备用查询或等待。备用查询返回 `null`、查询拒绝或备用连接失败时，可用剩余预算继续等待已发起的首次拨号。自定义发现返回的地址须通过校验，无效地址以 `INVALID_ARGUMENT` 报告。内置 Registry 直接交付已准备的地址。每轮最多发现两次、启动两个拨号任务。继续等待时复用原拨号任务，按地址共享的实际拨号受自身期限约束。
 - 单次发现或共享选址到期会结束相应的等待，并通过 `options.signal` 通知发现端。Micro 丢弃迟到的地址，发现端负责停止自身的查询。按地址共享的实际拨号可继续，受自身的时限和客户端生命周期约束。握手完成时若拨号时限已到，Micro 关闭该连接并按建连失败处理。地址没有其他已建立的业务连接时，实际建连失败或最后一条连接意外断开会触发 5 秒本地冷却。无可达实例时返回 `UNAVAILABLE`。选址任务失败后，同服务通常等 200 毫秒再查找，若地址冷却更早结束，可在冷却结束后再次查找。
 - 每轮选址确认第一个就绪的地址。若本轮未确认地址且该服务仍未开始下一轮，迟到的共享拨号可以供后续调用复用。其余拨号仍可完成地址级连接，由查询到该地址的服务复用。
 - 业务 RPC 最多发起一次。RPC 提交初始请求前检查适用的总时限和首响应时限，即使请求已因 TCP 背压或窗口额度不足而排队。提交后，成功响应受适用的读取时限约束。已经收到的对端错误可直接返回给调用方。

@@ -76,6 +76,35 @@ test('rejects a named result at the deadline and leaves the connection available
   assert.equal(await fast, 'ready')
 })
 
+test('locally cancels a named call even if another listener stops its abort event', async t => {
+  const { client, socket } = await connect(t)
+  const controller = new AbortController()
+  controller.signal.addEventListener('abort', event => event.stopImmediatePropagation(), { once: true })
+  const pending = client.call('pending', undefined, { signal: controller.signal })
+  void pending.catch(() => {})
+  const id = socket.lastCallId()
+  controller.abort()
+  assert.deepEqual(socket.sent.at(-1), { type: 'cancel', id })
+  await assert.rejects(pending, { code: 'CANCELLED' })
+})
+
+test('cancels a named call without AbortSignal.any', async t => {
+  const original = Object.getOwnPropertyDescriptor(AbortSignal, 'any')
+  assert.ok(original)
+  Object.defineProperty(AbortSignal, 'any', { value: undefined })
+  t.after(() => { Object.defineProperty(AbortSignal, 'any', original) })
+
+  const { client, socket } = await connect(t)
+  const reason = new Error('Call cancelled')
+  const controller = new AbortController()
+  const pending = client.call('pending', undefined, { signal: controller.signal })
+  void pending.catch(() => {})
+  const id = socket.lastCallId()
+  controller.abort(reason)
+  assert.deepEqual(socket.sent.at(-1), { type: 'cancel', id })
+  await assert.rejects(pending, { code: 'CANCELLED', cause: reason })
+})
+
 for (const frame of ['chunk', 'end']) {
   test(`rejects a named stream ${frame} at the deadline and keeps local timeout cleanup`, async t => {
     const { client, socket, expire } = await connect(t)

@@ -57,6 +57,10 @@ test('inline Micro controllers wait for their declared services and the Micro cl
   app.provide('greeting', 'ready')
   await starting
   assert.deepEqual(app.microControllers.map(({ name }) => name), ['method-prefix.echo'])
+  assert.throws(() => {
+    // @ts-expect-error A prepared controller method is immutable.
+    app.microControllers[0].name = 'different.echo'
+  }, TypeError)
   await fiber.dispose()
   assert.equal(app.get('microControllers'), undefined)
 })
@@ -543,6 +547,28 @@ for (const stage of ['scan', 'factory']) {
     await assert.rejects(result, { code: 'CANCELLED' })
   })
 }
+
+test('preserves an already rejected controller factory during loader cleanup', async t => {
+  const directory = await fixture(t, {
+    'failed.rpc.mjs': 'export default ctx => ctx.get("failController")()',
+  })
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const failure = new TypeError('The controller rejected its configuration')
+  /** @type {ReturnType<import('@deepseek-ai/cordis').Fiber['dispose']> | undefined} */
+  let unloading
+  app.provide('failController', () => {
+    queueMicrotask(() => { unloading = owner.dispose() })
+    throw failure
+  })
+  const owner = await app.plugin({ inject: ['failController'], apply() {} }).await()
+  try {
+    await assert.rejects(loadMicroControllers(owner.ctx, { directory }),
+      error => error instanceof Error && /failed\.rpc\.mjs/.test(error.message) && error.cause === failure)
+  } finally {
+    await unloading
+  }
+})
 
 test('cancels a load whose injected service is replaced before methods are returned', async (t) => {
   const directory = await fixture(t, {

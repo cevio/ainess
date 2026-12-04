@@ -36,13 +36,13 @@ Micro 的注册和 `pnpm check:rpc` 共用项目根目录的 `micro-service.json
 
 `scripts/build-components.mjs` 记录生成项目选择的 Next 和 RSC 组件。完整的 `pnpm build`、`pnpm dev` 和从 `scripts/build.mjs` 导出调用的 `build({ signal })` 都包含该声明中的组件。原有 `--next`、`--rsc` 或程序中的 `next: true`、`rsc: true` 可显式追加组件。已有项目可以对照同组合的新模板，把 `build.mjs` 和 `build-components.mjs` 一同更新到项目的 `scripts/` 中，原命令可继续使用。
 
-编译期间收到 `SIGINT` 或 `SIGTERM` 时，构建命令等待编译子进程停止，再清理本次尚未发布的目录。取消分别返回状态码 `130` 或 `143`。入口替换完成后，本次发布可用于启动。开发应用启动后，退出信号交给应用进程，由它等待插件清理。开发命令在应用进程退出或启动失败后删除本次开发目录。
+编译期间收到 `SIGINT` 或 `SIGTERM` 时，构建命令等待编译子进程停止，再清理本次尚未发布的目录。取消分别返回状态码 `130` 或 `143`。入口替换完成后，本次发布可用于启动。开发应用启动后，退出信号交给应用进程，由它等待插件清理。开发命令在应用进程退出或启动失败后删除本次开发目录。子进程因信号退出时返回 `128 + 信号编号`。
 
 生产和单项 Next 构建使用本次构建目录下的 `next/` 作为项目目录。它复制 `public/`，并用 Next 的文件追踪复制 `next.config.mjs` 及可追踪的本地依赖。追踪范围取最近的工作区，独立项目使用应用父目录。应用根目录可以通过 `pnpm-workspace.yaml` 的 `packages` 或 `package.json` 的 `workspaces` 声明自身工作区。配置可以用相对路径引用该范围内的兄弟目录，发布副本保留文件之间的相对位置。配置通过文件相对路径计算的 `turbopack.root` 和 `outputFileTracingRoot` 对应原工作区中的目录。Next 从这份配置分别求值构建和生产启动阶段，生产重启继续使用同一发布的配置和静态文件。npm 依赖由应用的安装目录提供。Next 生成的 `next-env.d.ts` 和 `.next/` 也在本次目录中。应用根目录的 `tsconfig.next.json` 通过 `dist/ainess.config.js` 读取当前生产发布的 Next 路由类型，可用 `pnpm exec tsc -p tsconfig.next.json` 验证。
 
 配置追踪范围内的符号链接会指向同次发布中的文件或目录。通过链接加载的模块仍以真实位置解析相对导入。构建含文件符号链接的配置时，宿主须允许创建文件符号链接。
 
-Next 模板使用开发依赖 `yaml` 解析应用根的 pnpm 工作区清单，识别块式、流式和通过 YAML 合并键提供的 `packages` 字符串列表。应用根的 pnpm 文件只配置安装策略时，追踪范围沿用父级工作区或独立应用规则。
+Next 模板使用开发依赖 `yaml` 解析应用根的 pnpm 工作区清单，识别块式、流式和通过 YAML 合并键提供的 `packages` 字符串列表。应用根的 pnpm 文件只配置安装策略时，追踪范围沿用父级工作区或独立应用规则。查找工作区时跳过缺失的 `package.json`，读取或解析失败会报告源文件。
 
 网页模板的 `pnpm dev` 在独立目录构建服务端和所选 RSC，然后用该目录启动开发进程。Next 开发进程直接监听项目根下的 `src/app/`，在本次目录生成开发产物和路由类型，开发配置直接加载这些类型。Next 还会写项目根下的 `next-env.d.ts`，生成的项目已将其加入 Git 忽略列表，开发和生产类型配置均使用各自的声明来源。可用 `pnpm run -- dev --env-file .env` 传入环境文件。修改 Ainess 源码后重新运行开发命令。
 
@@ -59,7 +59,7 @@ const project = await createProject({ directory: './my-app', templates: ['http',
 console.log(project.directory, project.templates)
 ```
 
-`createProject({ directory, templates?, registry? })` 返回 `Promise<CreatedProject>`，包含绝对 `directory`、`name` 和去重排序后的 `templates`。目录可以尚未创建或为空，最后一个路径段用作小写包名。每次创建先查询 registry 的 `latest`，按选定模板的依赖约束取兼容版本。发生冲突时会尝试降低参与冲突的包版本，包括 Ainess 适配器。Next 和 RSC 组合时共享一组 React 运行时。`registry` 可以传 HTTP(S) URL，默认从 `npm_config_registry`、`NPM_CONFIG_REGISTRY` 或公共 npm registry 取值。Registry 连接失败、HTTP 408、429 或 5xx 时重试一次。
+`createProject({ directory, templates?, registry? })` 返回 `Promise<CreatedProject>`，包含绝对 `directory`、`name` 和去重排序后的 `templates`。目录可以尚未创建或为空，最后一个路径段用作小写包名。每次创建先查询 registry 的 `latest`，按选定模板的依赖约束取兼容版本。发生冲突时会尝试降低参与冲突的包版本，包括 Ainess 适配器。Next 和 RSC 组合时共享一组 React 运行时。`registry` 可以传 HTTP(S) URL，默认从 `npm_config_registry`、`NPM_CONFIG_REGISTRY` 或公共 npm registry 取值。URL 禁止内嵌凭据。整个请求及正文读取遇到暂时网络故障、超时、HTTP 408、429 或 5xx 时重试一次。格式错误直接报告。
 
 目标非空时在查询 registry 前拒绝生成。未知选项、空模板列表、依赖解析失败或文件写入冲突也会拒绝生成。写入失败时回收本次创建的文件和空目录。
 

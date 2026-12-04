@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
+import { resolveModuleDirectory } from '@ainess/loader'
 
 const lockMarker = '.ainess-model-lock-'
 const lockIdLength = 16
@@ -16,7 +17,7 @@ export interface GeneratedFileWriteOptions {
 export async function resolveGeneratedFile(filename: string): Promise<string> {
   const directory = dirname(filename)
   await mkdir(directory, { recursive: true })
-  return join(await realpath(directory), basename(filename))
+  return join(await resolveModuleDirectory(directory), basename(filename))
 }
 
 export function generatedFileLockPath(directory: string, { dev, ino }: Pick<BigIntStats, 'dev' | 'ino'>): string {

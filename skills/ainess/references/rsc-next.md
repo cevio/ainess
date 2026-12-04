@@ -58,6 +58,8 @@ export async function renderModule(renderer, request, options, runtimeUrl) {
 export { hydrateRscNextIsland, mountRscNextIsland } from '@ainess/rsc-next/browser'
 ```
 
-应用退出时先关闭 HTTP 监听，再释放 Worker 或 Micro。浏览器离开页面时取消该次区块的函数调用、解码及挂载。直接调用浏览器水合或挂载入口时，使用返回的清理函数取消该区块的在途动作并卸载 React 根。应用管理传入的信号。Next 的路由缓存仍可回放已接收的 Flight，HTTP 请求或 Next 消费的流被取消时停止上游渲染。
+应用退出时先关闭 HTTP 监听，再释放 Worker 或 Micro。浏览器离开页面时取消该次区块的函数调用、解码及挂载。直接调用浏览器水合或挂载入口时，使用返回的清理函数取消该区块的在途动作并卸载 React 根。区块可在缺少原生 `AbortSignal.any()` 的浏览器中使用取消信号。应用管理传入的信号。Next 的路由缓存仍可回放已接收的 Flight，HTTP 请求或 Next 消费的流被取消时停止上游渲染。
+
+Chrome 115 验证了独立浏览器入口的水合、导航挂载和取消。应用在 Next 触发模块加载后才放置区块的 import map 时，浏览器须支持在同一文档中追加映射。生产集成示例适用这一部署条件。
 
 独立组件的脚本在首份 HTML 中随正文后置。区块水合入口恢复这些节点在组件中的位置，保留脚本执行状态。需要在每次站内导航挂载时运行初始化逻辑，可在客户端组件中使用 effect。

@@ -2,9 +2,34 @@ import type findMyWay from 'find-my-way'
 import type { HttpMethod, HttpRouteMiddleware } from './index.js'
 
 // Controllers can load through a separate installation of this package.
-export const registerRoute = Symbol.for('@ainess/http/register-route/v1')
+export const registerRoute = Symbol.for('@ainess/http/register-route/v2')
 
 export type HttpRouter = findMyWay.Instance<findMyWay.HTTPVersion.V1>
+
+type Next = () => Promise<unknown>
+type Middleware<Context> = (context: Context, next: Next) => unknown
+
+export function composeMiddleware<Context>(middlewares: readonly Middleware<Context>[]): Middleware<Context> {
+  return (context, next) => {
+    let last = -1
+    async function dispatch(index: number): Promise<unknown> {
+      if (index <= last) throw new Error('next() called multiple times')
+      last = index
+      const middleware = middlewares[index]
+      return middleware ? middleware(context, () => dispatch(index + 1)) : next()
+    }
+    return dispatch(0)
+  }
+}
+
+export function prepareRouteHandler(method: HttpMethod, middleware: HttpRouteMiddleware[]): HttpRouteMiddleware {
+  if (typeof method !== 'string') throw new TypeError('An HTTP route must use one method')
+  if (!middleware.length) throw new TypeError('An HTTP route requires at least one middleware')
+  for (const handler of middleware) {
+    if (typeof handler !== 'function') throw new TypeError('Middleware must be composed of functions!')
+  }
+  return composeMiddleware(middleware)
+}
 
 export function resolveLiteralHttpPath(
   router: HttpRouter, method: HttpMethod, path: string,

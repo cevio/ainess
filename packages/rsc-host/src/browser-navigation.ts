@@ -1,8 +1,9 @@
+import { createAbortScope, waitForSignal } from '@ainess/runtime'
 import { startTransition, type ReactNode } from 'react'
 import type { Root } from 'react-dom/client'
 import type { createRscNavigationImportMaps } from './browser-import-maps.js'
 import { decodeRscNavigation } from './navigation-stream.js'
-import { rscNavigationMediaType, rscSlotHeader, type RscNavigationMetadata } from './navigation-shape.js'
+import { rscNavigationMediaType, rscSlotHeader, type ReceivedRscNavigationMetadata } from './navigation-shape.js'
 import { composePage, hostStyleAttribute, type RscHostLayout } from './page-shape.js'
 
 export interface RscHostNavigationPage {
@@ -32,9 +33,10 @@ interface BrowserNavigationOptions {
   readonly initial: BrowserPage
   readonly lifetime: AbortController
   readonly signal: AbortSignal
+  readonly disposeScope?: () => void
   readonly applyImportMap: ReturnType<typeof createRscNavigationImportMaps>
   layout(page: RscHostNavigationPage): RscHostLayout | undefined
-  decode(metadata: RscNavigationMetadata): (stream: ReadableStream<Uint8Array>) => PromiseLike<ReactNode>
+  decode(metadata: ReceivedRscNavigationMetadata): (stream: ReadableStream<Uint8Array>) => PromiseLike<ReactNode>
 }
 
 function ownedStyles(document: Document) {
@@ -106,7 +108,7 @@ function withSlot(page: BrowserPage, index: number, value: SlotValue): BrowserPa
 }
 
 export function attachRscHostNavigation(options: BrowserNavigationOptions): RscHostBrowserRoot {
-  const { root, document, initial, lifetime, signal: rootSignal, applyImportMap } = options
+  const { root, document, initial, lifetime, signal: rootSignal, applyImportMap, disposeScope } = options
   const stylesheets = ownedStyles(document)
   const unmount = root.unmount.bind(root)
   const refreshes = new Map<number, SlotRefresh>()
@@ -162,26 +164,27 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
 
   async function receive(
     url: URL, slot: number | 'page', before: BrowserPage, signal: AbortSignal,
-    prepare: (metadata: RscNavigationMetadata) => (index: number, value: SlotValue) => void,
+    prepare: (metadata: ReceivedRscNavigationMetadata) => (index: number, value: SlotValue) => void,
   ) {
     const headers = new Headers({ Accept: rscNavigationMediaType })
     if (slot !== 'page') headers.set(rscSlotHeader, String(slot))
-    const response = await fetch(url, { headers, signal, redirect: 'error', credentials: 'same-origin' })
+    const response = await waitForSignal(fetch(url, { headers, signal, redirect: 'error', credentials: 'same-origin' }), signal)
+    const { body } = response
     const media = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
-    if (!response.ok || !response.body || media !== rscNavigationMediaType) {
-      void response.body?.cancel().catch(() => {})
+    if (!response.ok || !body || media !== rscNavigationMediaType) {
+      void body?.cancel().catch(() => {})
       throw new Error(`Expected RSC navigation response (HTTP ${response.status})`)
     }
-    const { metadata, views, completed } = await decodeRscNavigation(response.body, signal, metadata => {
+    const { metadata, views, completed } = await decodeRscNavigation(body, signal, metadata => {
       const matches = slot === 'page'
         ? metadata.totalSlots === metadata.slots.length && metadata.slots.every((id, i) => id === i)
         : metadata.page === before.path && metadata.totalSlots === before.views.length &&
           metadata.slots.length === 1 && metadata.slots[0] === slot
       if (!matches) throw new Error('RSC navigation response does not match the requested page or slot')
+      const decode = options.decode(metadata)
       applyImportMap(metadata.importMap, url)
-      return options.decode(metadata)
+      return decode
     })
-    void completed.catch(() => {})
     signal.throwIfAborted()
     const accept = prepare(metadata)
     await Promise.all([completed, ...views.map(async (pending, i) => {
@@ -200,7 +203,7 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
     const controller = new AbortController()
     const operation: PageNavigation = { controller, refreshed: new Set(), shown: false }
     navigation = operation
-    const signal = AbortSignal.any([controller.signal, rootSignal, ...(caller ? [caller] : [])])
+    const { signal, dispose } = createAbortScope([controller.signal, rootSignal, ...(caller ? [caller] : [])])
     const rollback = () => {
       if (navigation !== operation) return
       navigation = undefined
@@ -237,6 +240,7 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
       throw error
     } finally {
       signal.removeEventListener('abort', rollback)
+      dispose()
       if (navigation === operation) navigation = undefined
     }
   }
@@ -253,7 +257,7 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
     const controller = new AbortController()
     const refresh: SlotRefresh = { controller }
     refreshes.set(index, refresh)
-    const signal = AbortSignal.any([controller.signal, rootSignal, ...(caller ? [caller] : [])])
+    const { signal, dispose } = createAbortScope([controller.signal, rootSignal, ...(caller ? [caller] : [])])
     const rollback = () => {
       if (refreshes.get(index) !== refresh) return
       refreshes.delete(index)
@@ -274,6 +278,7 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
       throw error
     } finally {
       signal.removeEventListener('abort', rollback)
+      dispose()
       if (refreshes.get(index) === refresh) refreshes.delete(index)
     }
   }
@@ -282,6 +287,7 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
     navigate, refreshSlot,
     unmount() {
       lifetime.abort()
+      disposeScope?.()
       stylesheets.dispose()
       unmount()
     },

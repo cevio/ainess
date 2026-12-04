@@ -28,6 +28,10 @@ interface Call {
   abort?: () => void
 }
 
+export interface RpcResponseIterator extends AsyncIterableIterator<Bytes> {
+  return(): Promise<IteratorResult<Bytes>>
+}
+
 function cancelled(signal?: AbortSignal): RpcError {
   return new RpcError('CANCELLED', 'RPC call cancelled', signal && { cause: signal.reason })
 }
@@ -55,7 +59,7 @@ function notifyObserver(observer: () => void): void {
 
 function responseIterator(
   open: (output: IncomingStream) => (() => void) | undefined,
-): AsyncIterableIterator<Bytes> {
+): RpcResponseIterator {
   const output = new IncomingStream()
   let start: typeof open | undefined = open
   return {
@@ -79,7 +83,7 @@ function responseIterator(
 export class OutgoingCalls {
   #calls = new Map<number, Call>()
 
-  constructor(private readonly modem: MessageModem) {}
+  constructor(private readonly modem: MessageModem, private readonly defaultTimeoutMs?: number) {}
 
   request(name: string, dataOrOptions?: Bytes | RpcCallOptions, options?: RpcCallOptions): Promise<Bytes> {
     const result = deferred<Bytes>()
@@ -91,13 +95,13 @@ export class OutgoingCalls {
     return result.promise
   }
 
-  stream(name: string, dataOrOptions?: Bytes | RpcCallOptions, options?: RpcCallOptions): AsyncIterableIterator<Bytes> {
+  stream(name: string, dataOrOptions?: Bytes | RpcCallOptions, options?: RpcCallOptions): RpcResponseIterator {
     return responseIterator(output => {
       try {
         const call = this.#start(name, dataOrOptions, options, { output })
         return () => this.#cancel(call, cancelled())
       } catch (error) {
-        output.fail(isError(error, Error) ? error : new RpcError('INTERNAL', 'RPC startup failed'))
+        output.fail(isError(error, Error) ? error : new RpcError('INTERNAL', 'RPC startup failed', { cause: error }))
       }
     })
   }
@@ -139,10 +143,11 @@ export class OutgoingCalls {
     if (beforeResponse !== undefined && typeof beforeResponse !== 'function') {
       throw new RpcError('INVALID_ARGUMENT', 'RPC response check must be a function')
     }
-    const timeoutMs = options?.timeoutMs
-    if (timeoutMs !== undefined && !isTimerDelay(timeoutMs)) {
+    const timeoutOverride = options?.timeoutMs
+    if (timeoutOverride !== undefined && !isTimerDelay(timeoutOverride)) {
       throw new RpcError('INVALID_ARGUMENT', 'Invalid RPC call timeout')
     }
+    const timeoutMs = timeoutOverride === undefined ? this.defaultTimeoutMs : timeoutOverride
     const openDeadline = options?.openDeadline
     const openAt = openDeadline?.at
     if (openDeadline !== undefined && (typeof openAt !== 'number' || !Number.isFinite(openAt) || openAt < 0)) {

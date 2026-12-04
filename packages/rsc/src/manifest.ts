@@ -75,7 +75,7 @@ function parseRuntime(value: unknown): RscRuntimeCompatibility {
 
 function artifactPath(value: unknown, label: string): string {
   if (typeof value !== 'string' || value.split('/').some((part) =>
-    !part || /[<>:"\\|?*\u0000-\u001f\u007f]/u.test(part) || /[. ]$/.test(part))) {
+    !part || /[<>:"\\|?*\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(part) || /[. ]$/.test(part))) {
     throw new TypeError(`RSC manifest ${label} must be a safe relative file path`)
   }
   return value
@@ -106,14 +106,14 @@ function parseFiles(value: unknown): Map<string, RscArtifactFile> {
 function parseTargets(value: unknown, files: ReadonlyMap<string, RscArtifactFile>): RscArtifactTargets {
   const { server, ssr, browser } = record(value, 'targets')
   function target(input: unknown, name: keyof RscArtifactTargets): string {
-    const path = artifactPath(input, `target ${name}`)
-    const file = files.get(path)
-    if (!file) throw new TypeError(`RSC manifest target ${name} must be a declared file: ${path}`)
+    if (typeof input !== 'string') throw new TypeError(`RSC manifest target ${name} must be a safe relative file path`)
+    const file = files.get(input)
+    if (!file) throw new TypeError(`RSC manifest target ${name} must be a declared file: ${input}`)
     const shouldBePublic = name === 'browser'
     if (Boolean(file.public) !== shouldBePublic) {
-      throw new TypeError(`RSC manifest target ${name} must be ${shouldBePublic ? 'public' : 'private'}: ${path}`)
+      throw new TypeError(`RSC manifest target ${name} must be ${shouldBePublic ? 'public' : 'private'}: ${file.path}`)
     }
-    return path
+    return file.path
   }
   return Object.freeze({
     server: target(server, 'server'),

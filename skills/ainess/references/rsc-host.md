@@ -2,7 +2,7 @@
 
 需要在同一个 Ainess HTTP 应用里挂载独立构建、页面和 Server Functions 时，使用 `mountRscHost()`。它和 HTTP 监听器共用现有服务，通过应用提供的渲染器选择 Worker 或 Micro。 [包手册](https://github.com/cevio/ainess/blob/main/packages/rsc-host/README.md) · [构建模块](rsc-build.md)
 
-已由 HTTP Controller 注册页面 URL 时，使用 `mountRscHostRenderer()` 准备构建及资源，再从 Controller 调用 `await host.renderPage(request, content, { path, clientEntry, importMap, layout })`。应用卸载时等待 `host.close()`，它撤销宿主路由并取消页面和函数响应。`mountRscHost()` 的页面解析等待，以及函数授权、开流和首字节等待也会结束。使用 Controller TSX 时，网站插件会完成这组装配。 [Controller TSX 网站](rsc-client.md)
+已由 HTTP Controller 注册页面 URL 时，使用 `mountRscHostRenderer()` 准备构建及资源，再从 Controller 调用 `await host.renderPage(request, content, { path, clientEntry, importMap, layout })`。应用卸载时等待 `host.close()`，它撤销宿主路由并中断在途的 HTML、导航和函数响应。`mountRscHost()` 的页面解析等待，以及函数授权、开流和首字节等待也会结束。独立的解析、HTML 转换和流错误交给 HTTP。使用 Controller TSX 时，网站插件会完成这组装配。 [Controller TSX 网站](rsc-client.md)
 
 同一 `@ainess/rsc` 模块实例生成的句柄可作为 `builds[].artifact`，对应 `directory` 传 `artifact.root`。省略句柄或宿主解析到另一份安装时，宿主按配置的 `directory` 重新验件。
 
@@ -51,7 +51,7 @@ export function pages({ builds, slots, origin, clientEntry, importMap }) {
 }
 ```
 
-在应用入口按顺序启动 `http`、渲染器和页面插件，然后启动 `httpListener`。传给 `builds` 的每项包含 `{ directory, renderer, functions? }`。Worker 可提供 `renderer` 和 `worker.functions`。Micro 用 `createMicroRscRenderer()` 和 `createMicroRscFunctionInvoker()` 创建对应接口。`slots` 中的每项提供 `{ target: { moduleId, buildId, entryId }, input, context }`。应用卸载时关闭监听和宿主路由，再释放自己创建的 Worker 和 Micro 连接。 [框架生命周期](framework.md) · [运行时接入](rsc.md)
+在应用入口按顺序启动 `http`、渲染器和页面插件，然后启动 `httpListener`。传给 `builds` 的每项包含 `{ directory, renderer, functions? }`。Worker 可提供 `renderer` 和 `worker.functions`。Micro 用 `createMicroRscRenderer()` 和 `createMicroRscFunctionInvoker()` 创建对应接口。`slots` 中的每项提供 `{ target: { moduleId, buildId, entryId }, input, context }`，宿主在设置响应前选定目标。应用卸载时关闭监听和宿主路由，再释放自己创建的 Worker 和 Micro 连接。 [框架生命周期](framework.md) · [运行时接入](rsc.md)
 
 ## 接入浏览器路由
 
@@ -77,6 +77,6 @@ export async function openPage(url) {
 
 宿主按目标页的区块顺序读取各清单的 `styles`，同一 URL 只挂载一份样式表。省略 `styles` 或写 `[]` 表示该构建无需挂载样式，其他公开资源仍可按 URL 获取。两个区块对同一元素提供相同优先级的全局规则时，直接打开和站内切换会得到相同的样式。
 
-局部刷新失败时，只回退当前区块，优先显示它先前成功刷出的结果，其次显示该区块最新的整页视图。如果 B 的整页请求在完成前失败、取消或被取代，宿主撤回 B 的视图，并取消 B 上仍在进行的刷新。布局准备期间的取消也会保留有效页面的内容、标题和样式。导航与刷新分别等待自己的请求完成。路由器可以给每次调用传入 `signal`，应用退出时调用 `root.unmount()`。 [双构建和两种传输的真实浏览器示例](https://github.com/cevio/ainess/blob/main/packages/rsc-host/test/browser.integration.js)
+局部刷新失败时，只回退当前区块，优先显示它先前成功刷出的结果，其次显示该区块最新的整页视图。如果 B 的整页请求在完成前失败、取消或被取代，宿主撤回 B 的视图，并取消 B 上仍在进行的刷新。布局准备期间的取消也会保留有效页面的内容、标题和样式。导航与刷新分别等待自己的请求完成。路由器可以给每次调用传入 `signal`，浏览器入口支持无原生 `AbortSignal.any()` 的环境。Chrome 115 实测覆盖水合、沿用初始映射的页面导航和局部刷新，以及在途导航取消。同一文档需要扩充模块映射时，浏览器须支持追加 import map。应用退出时调用 `root.unmount()`。 [双构建和两种传输的真实浏览器示例](https://github.com/cevio/ainess/blob/main/packages/rsc-host/test/browser.integration.js)
 
 组件内的交互初始化可用 effect，表单调用按引用所属构建分派。

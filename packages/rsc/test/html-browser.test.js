@@ -30,10 +30,21 @@ test('overlapping restorations during document parsing move a script only once a
     const retry = document.getElementById('retry')
     const removed = document.getElementById('removed')
     async function check() {
+      const caller = new AbortController()
+      const reason = new Error('restoration cancelled')
+      caller.signal.addEventListener('abort', event => event.stopImmediatePropagation())
+      const interrupted = restore(child, caller.signal).then(() => {
+        throw new Error('aborted restoration completed')
+      }, error => {
+        if (error !== reason) throw error
+        document.body.dataset.aborted = document.readyState
+      })
+      caller.abort(reason)
       const overlapping = [restore(child), restore(child), restore(parent)]
       await restore(empty)
       document.body.dataset.early = document.readyState
       await Promise.all(overlapping)
+      await interrupted
       await restore(parent)
       if (child.querySelectorAll('script').length !== 1) throw new Error('Script restored outside its root')
       await restore(removed)
@@ -63,7 +74,7 @@ test('overlapping restorations during document parsing move a script only once a
   ], { timeout: 15_000, maxBuffer: 1_048_576 })
   assert.doesNotMatch(stdout, /data-error=/)
   assert.match(stdout, /<div id="removed"><script type="application\/json">42<\/script><\/div>/)
-  for (const attribute of ['early="loading"', 'missing="reported"', 'runs="1"', 'retried="1"']) {
+  for (const attribute of ['early="loading"', 'aborted="loading"', 'missing="reported"', 'runs="1"', 'retried="1"']) {
     assert.ok(stdout.includes(`data-${attribute}`), stdout)
   }
 })

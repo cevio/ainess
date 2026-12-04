@@ -321,6 +321,27 @@ export async function testRedisPrimitives(t, client) {
     assert.equal((await limiter.consume(subject)).allowed, true)
   })
 
+  await t.test('a corrupt token bucket is reported without resetting the quota', async () => {
+    const { createRedisRateLimiter } = await import('@ainess/ioredis/rate-limit')
+    const name = 'invalid-bucket'
+    const subject = 'orders'
+    const limit = 1
+    const limiter = createRedisRateLimiter(client, {
+      name, limit, algorithm: 'token-bucket', refill: { amount: 1, intervalMs: 60_000 },
+    })
+    assert.equal((await limiter.consume(subject)).allowed, true)
+    assert.equal((await limiter.consume(subject)).allowed, false)
+    const key = `rate-limit:token-bucket:${redisKeyPart(name, 'name')}:{${redisKeyPart(subject, 'subject')}}`
+    for (const tokens of ['invalid', 'inf', 'nan']) {
+      await client.hset(key, 'tokens', tokens)
+      await assert.rejects(limiter.consume(subject), /Invalid Redis token bucket state/)
+      assert.equal(await client.hget(key, 'tokens'), tokens)
+    }
+    await client.hdel(key, 'tokens', 'ts')
+    await client.hset(key, 'unexpected', 'value')
+    await assert.rejects(limiter.consume(subject), /Invalid Redis token bucket state/)
+  })
+
   await t.test('the exact window discounts each expired hit without charging a dry run', async (subtest) => {
     const { createRedisRateLimiter } = await import('@ainess/ioredis/rate-limit')
     const evalScript = subtest.mock.method(client, 'eval')
@@ -523,6 +544,30 @@ export async function testRedisPrimitives(t, client) {
       () => createRedisIdempotency(client, { codec: { encode: JSON.stringify } }),
       { name: 'TypeError', message: /codec/ },
     )
+  })
+
+  await t.test('idempotency reuses the codec methods it checked when creating the store', async () => {
+    const { createRedisIdempotency } = await import('@ainess/ioredis/idempotency')
+    let reads = 0
+    /** @type {NonNullable<import('@ainess/ioredis/idempotency').RedisIdempotencyOptions['codec']>} */
+    const codec = {
+      get encode() {
+        reads++
+        const encode = /** @this {object} @param {unknown} value */ function (value) {
+          assert.equal(this, codec)
+          return JSON.stringify(value)
+        }
+        return Object.setPrototypeOf(encode, null)
+      },
+      get decode() {
+        reads++
+        return JSON.parse
+      },
+    }
+    const idempotency = createRedisIdempotency(client, { namespace: 'prepared-codec', codec })
+    assert.equal(await idempotency.execute('order', () => 'receipt'), 'receipt')
+    assert.equal(await idempotency.execute('order', () => assert.fail('expected replay')), 'receipt')
+    assert.equal(reads, 2)
   })
 
   await t.test('idempotency releases a reservation if the encoded result cannot round-trip through Redis', async () => {

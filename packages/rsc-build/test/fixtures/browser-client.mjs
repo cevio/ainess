@@ -3,6 +3,8 @@ import { hydrateRoot } from 'react-dom/client'
 import { createRscBrowserDecoder, createRscHttpFunctionTransport } from '@ainess/rsc/flight/browser'
 import { createRscClientModuleLoader } from '@ainess/rsc/flight/modules'
 
+export { createRscHttpFunctionTransport }
+
 const root = document.getElementById('root')
 const initial = document.getElementById('initial-flight')
 if (!root || !initial?.textContent) throw new Error('Missing initial Flight')

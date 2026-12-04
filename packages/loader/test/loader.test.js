@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import fs, { chmod, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { importModules, loadModules, parseFileRoute, resolveModuleFiles, scanModules } from '@ainess/loader'
+import {
+  createFileRouteParser, importModules, loadModules, prepareModuleExtensions, prepareModulePaths,
+  resolveModuleDirectory, resolveModuleFiles, scanModules,
+} from '@ainess/loader'
 
 /** @param {import('node:test').TestContext} t */
 async function tempDirectory(t) {
@@ -33,6 +37,99 @@ test('resolves listed modules in order and skips symlinked children and missing 
   await rm(alias)
   const loaded = await importModules(files, value => value)
   assert.deepEqual(loaded.map(({ value }) => value), ['b', 'a'])
+})
+
+for (const entry of [scanModules, resolveModuleFiles]) {
+  test(`${entry.name} pins a macOS module root after consecutive realpath failures`, async t => {
+    const directory = await tempDirectory(t)
+    const before = join(directory, 'before')
+    const after = join(directory, 'after')
+    const current = join(directory, 'current')
+    const next = join(directory, 'next')
+    const root = join(current, 'models')
+    const name = 'status.task.mjs'
+    for (const release of [before, after]) {
+      await mkdir(join(release, 'models'), { recursive: true })
+      await writeFile(join(release, 'models', name), `export default ${JSON.stringify(release)}`)
+    }
+    await symlink(before, current, 'junction')
+    await symlink(after, next, 'junction')
+
+    const failure = Object.assign(new Error('The module root moved'), { code: 'EINVAL', syscall: 'realpath' })
+    const realpath = fs.realpath
+    let calls = 0
+    const mock = t.mock.method(fs, 'realpath', async (/** @type {Parameters<typeof realpath>} */ ...args) => {
+      if (args[0] === root && ++calls <= 2) {
+        if (process.platform === 'darwin' && calls === 2) await rename(next, current)
+        throw failure
+      }
+      return realpath(...args)
+    })
+    syncBuiltinESMExports()
+    t.after(() => {
+      mock.mock.restore()
+      syncBuiltinESMExports()
+    })
+
+    const pending = entry({ directory: root, suffix: 'task' }, [name])
+    if (process.platform !== 'darwin') {
+      await assert.rejects(pending, error => error === failure)
+      assert.equal(calls, 1)
+      return
+    }
+
+    const files = await pending
+    assert.equal(calls, 3)
+    assert.deepEqual(files.map(file => file.absolutePath), [join(root, name)])
+    await rm(current)
+    const loaded = await importModules(files, value => value)
+    assert.deepEqual(loaded.map(({ value }) => value), [after])
+  })
+}
+
+test('module root resolution preserves errors and limits retries to macOS realpath EINVAL', async t => {
+  const root = await tempDirectory(t)
+  const moved = Object.assign(new Error('Root moved'), { code: 'EINVAL', syscall: 'realpath' })
+  const missing = Object.assign(new Error('Root missing'), { code: 'ENOENT', syscall: 'realpath' })
+  const denied = Object.assign(new Error('Root inaccessible'), { code: 'EACCES', syscall: 'realpath' })
+  const again = Object.assign(new Error('Root still moving'), { code: 'EINVAL', syscall: 'realpath' })
+  const exhausted = Object.assign(new Error('Root lookup exhausted'), { code: 'EINVAL', syscall: 'realpath' })
+  const readlink = Object.assign(new Error('Unrelated invalid argument'), { code: 'EINVAL', syscall: 'readlink' })
+  const macOS = process.platform === 'darwin'
+  let calls = 0
+  /** @type {readonly Error[]} */
+  let failures = []
+  const realpath = fs.realpath
+  const mock = t.mock.method(fs, 'realpath', async (/** @type {Parameters<typeof realpath>} */ ...args) => {
+    if (args[0] === root) throw failures[calls++]
+    return realpath(...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  })
+
+  for (const [errors, expected, count] of /** @type {const} */ ([
+    [[missing], missing, 1],
+    [[denied], denied, 1],
+    [[readlink], readlink, 1],
+    [[moved, missing], moved, 2],
+    [[moved, denied], denied, 2],
+    [[moved, again, missing], moved, 3],
+    [[moved, again, exhausted], exhausted, 3],
+  ])) {
+    failures = errors
+    calls = 0
+    await assert.rejects(resolveModuleDirectory(root), error => error === (macOS ? expected : errors[0]))
+    assert.equal(calls, macOS ? count : 1)
+  }
+
+  failures = [moved, missing]
+  calls = 0
+  await assert.rejects(resolveModuleFiles({ directory: root, suffix: 'task' }, ['status.task.mjs']),
+    error => error === moved)
+  assert.equal(calls, macOS ? 2 : 1)
 })
 
 test('scans without executing modules and imports only the selected files', async (t) => {
@@ -281,13 +378,34 @@ test('keeps import and decoder causes with their file paths', async (t) => {
   })
 })
 
+test('keeps a decoder failure when cancellation arrives after the wait has already rejected', async t => {
+  const directory = await tempDirectory(t)
+  await writeFile(join(directory, 'status.handler.mjs'), 'export default 1')
+  const files = await scanModules({ directory, suffix: 'handler' })
+  const failure = new Error('decoder rejected first')
+  const cancellation = new AbortController()
+  const loading = importModules(files, () => {
+    queueMicrotask(() => queueMicrotask(() => cancellation.abort(new Error('owner stopped'))))
+    return Promise.reject(failure)
+  }, cancellation.signal, { stopWaitingOnAbort: true })
+
+  await assert.rejects(loading, error => {
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /Failed to load status\.handler\.mjs/)
+    assert.equal(error.cause, failure)
+    return true
+  })
+  assert.equal(cancellation.signal.aborted, true)
+})
+
 test('parses index, static, parameter and terminal catch-all segments', () => {
-  assert.deepEqual(parseFileRoute('index'), [])
-  assert.deepEqual(parseFileRoute('users/[id]/index'), [
+  const parse = createFileRouteParser()
+  assert.deepEqual(parse('index'), [])
+  assert.deepEqual(parse('users/[id]/index'), [
     { kind: 'static', value: 'users' },
     { kind: 'parameter', name: 'id' },
   ])
-  assert.deepEqual(parseFileRoute('users/[id]/files/[...parts]'), [
+  assert.deepEqual(parse('users/[id]/files/[...parts]'), [
     { kind: 'static', value: 'users' },
     { kind: 'parameter', name: 'id' },
     { kind: 'static', value: 'files' },
@@ -296,33 +414,67 @@ test('parses index, static, parameter and terminal catch-all segments', () => {
 })
 
 test('maps grouped directories with a portable prefix and keeps a literal index in the prefix', () => {
-  assert.deepEqual(parseFileRoute('(staff)/users/(shared)/[id]', { prefix: '/tenants/[tenant]/' }), [
+  assert.deepEqual(createFileRouteParser('/tenants/[tenant]/')('(staff)/users/(shared)/[id]'), [
     { kind: 'static', value: 'tenants' },
     { kind: 'parameter', name: 'tenant' },
     { kind: 'static', value: 'users' },
     { kind: 'parameter', name: 'id' },
   ])
-  assert.deepEqual(parseFileRoute('(staff)/index', { prefix: '/api/index' }), [
+  assert.deepEqual(createFileRouteParser('/api/index')('(staff)/index'), [
     { kind: 'static', value: 'api' },
     { kind: 'static', value: 'index' },
   ])
-  assert.deepEqual(parseFileRoute('files/[...parts]/(shared)/index'), [
+  assert.deepEqual(createFileRouteParser()('files/[...parts]/(shared)/index'), [
     { kind: 'static', value: 'files' },
     { kind: 'catch-all', name: 'parts' },
   ])
 })
 
 test('rejects ambiguous file paths and parameter names', () => {
+  const parse = createFileRouteParser()
   for (const stem of [
     '../index', 'users//index', '/root', 'users/user-[id]', 'files/[[...parts]]', 'users/:id', '(staff)',
   ]) {
-    assert.throws(() => parseFileRoute(stem), TypeError, stem)
+    assert.throws(() => parse(stem), TypeError, stem)
   }
-  assert.throws(() => parseFileRoute('files/[...parts]/edit'), /final segment/)
-  assert.throws(() => parseFileRoute('users/[id]/[...id]'), /duplicate parameter/)
-  assert.throws(() => parseFileRoute('users/[__proto__]'), /invalid parameter/)
+  assert.throws(() => parse('files/[...parts]/edit'), /final segment/)
+  assert.throws(() => parse('users/[id]/[...id]'), /duplicate parameter/)
+  assert.throws(() => parse('users/[__proto__]'), /invalid parameter/)
   assert.throws(
-    () => parseFileRoute('(staff)/[id]', { prefix: '/teams/[id]', source: '(staff)/[id].controller.mjs' }),
+    () => createFileRouteParser('/teams/[id]')('(staff)/[id]', '(staff)/[id].controller.mjs'),
     /\(staff\)\/\[id\]\.controller\.mjs.*duplicate parameter/,
   )
+})
+
+test('shares validated route prefixes and still checks each file against the prefix', () => {
+  const parse = createFileRouteParser('/teams/[team]', 'controller prefix')
+  const first = parse('members/[id]', 'members/[id].controller.mjs')
+  assert.deepEqual(first, [
+    { kind: 'static', value: 'teams' }, { kind: 'parameter', name: 'team' },
+    { kind: 'static', value: 'members' }, { kind: 'parameter', name: 'id' },
+  ])
+  assert.equal(Reflect.set(first[0], 'value', 'other'), false)
+  assert.deepEqual(parse('index'), first.slice(0, 2))
+  assert.throws(() => parse('[team]', 'duplicate.controller.mjs'), /duplicate\.controller\.mjs.*duplicate parameter/)
+  const tail = createFileRouteParser('/files/[...parts]')
+  assert.equal(tail('index').at(-1)?.kind, 'catch-all')
+  assert.throws(() => tail('edit'), /final segment/)
+  assert.throws(() => createFileRouteParser('missing-slash', 'controller prefix'), /controller prefix/)
+})
+
+test('prepared extension and path lists can be reused without sharing mutable input', async (t) => {
+  const directory = await tempDirectory(t)
+  await writeFile(join(directory, 'status.task.mjs'), 'export default 1')
+  const input = ['.mjs']
+  const extensions = prepareModuleExtensions(input)
+  input[0] = '.txt'
+  const paths = prepareModulePaths(['status.task.mjs', 'status.task.mjs'], { unique: true })
+  assert.ok(Object.isFrozen(extensions))
+  assert.ok(Object.isFrozen(paths))
+  assert.deepEqual(paths, ['status.task.mjs'])
+  const options = { directory, suffix: 'task', extensions }
+  assert.equal((await scanModules(options)).length, 1)
+  assert.equal((await resolveModuleFiles(options, paths)).length, 1)
+  assert.throws(() => prepareModuleExtensions([null]), /extensions.*array of strings/)
+  assert.throws(() => prepareModulePaths(new Array(1)), /paths.*array of strings/)
 })

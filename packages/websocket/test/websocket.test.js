@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
-import { get } from 'node:http'
+import { createServer, get } from 'node:http'
+import { Server } from 'node:net'
 import test from 'node:test'
 import { http, httpListener } from '@ainess/http'
 import { websocket, websocketListener } from '@ainess/websocket'
@@ -9,6 +10,55 @@ import { Context } from '@deepseek-ai/cordis'
 import WebSocket from 'ws'
 
 const host = '127.0.0.1'
+
+test('reports a bind error even when the listener retires in the same turn', async t => {
+  const reserved = createServer().listen(0, host)
+  t.after(() => new Promise(resolve => reserved.close(resolve)))
+  await once(reserved, 'listening')
+  const address = reserved.address()
+  assert.ok(address && typeof address !== 'string')
+
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(websocket).await()
+  const reported = t.mock.method(app.logger, 'error', () => {})
+  const emit = Server.prototype.emit
+  /** @type {Promise<void> | undefined} */
+  let stopping
+  t.mock.method(Server.prototype, 'emit', /** @this {Server} */ function (
+    /** @type {string | symbol} */ event, /** @type {unknown[]} */ ...args
+  ) {
+    const result = Reflect.apply(emit, this, [event, ...args])
+    const [error] = args
+    if (event === 'error' && error instanceof Error && 'code' in error && error.code === 'EADDRINUSE') {
+      stopping = listener.dispose()
+    }
+    return result
+  })
+  const listener = app.plugin(websocketListener, { host, port: address.port })
+  await listener.await()
+  await stopping
+  assert.equal(reported.mock.callCount(), 1)
+  assert.match(String(reported.mock.calls[0].arguments[0]), /EADDRINUSE/)
+})
+
+test('rejects null capacity and timing options at each WebSocket entry', async t => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const directOptions = ['maxPayload', 'maxBufferedBytes', 'heartbeatIntervalMs', 'handshakeTimeoutMs', 'closeTimeoutMs']
+  const namedOptions = ['maxPayload', 'maxBufferedBytes', 'maxQueuedMessages', 'maxConcurrentCalls']
+  for (const options of [
+    ...directOptions.map(name => ({ [name]: null })),
+    ...namedOptions.map(name => ({ named: { [name]: null } })),
+  ]) {
+    const provider = Reflect.apply(app.plugin, app, [websocket, options])
+    await assert.rejects(provider.await(), RangeError)
+    await provider.dispose()
+  }
+  await app.plugin(websocket).await()
+  const listener = Reflect.apply(app.plugin, app, [websocketListener, { host, port: 0, shutdownTimeoutMs: null }])
+  await assert.rejects(listener.await(), RangeError)
+})
 
 /**
  * @param {import('node:test').TestContext} t
@@ -158,6 +208,55 @@ test('authorizes before 101 and cancels pending handshakes on route removal', { 
   release()
   assert.equal(await upgradeStatus(address.port, '/auth'), 404)
   assert.equal(onOpen.mock.callCount(), 0)
+})
+
+test('observes independent callback failures after the handshake or connection was closed', {
+  timeout: 7_000,
+}, async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(websocket).await()
+  const lifecycle = new EventEmitter()
+  const errors = new EventEmitter()
+  t.mock.method(app.logger, 'error', (/** @type {unknown} */ error) => { errors.emit('reported', error) })
+  const failures = [new Error('Authorization lookup failed'), new Error('Message processing failed')]
+  const routes = await app.plugin({
+    inject: ['websocket'],
+    apply(ctx) {
+      ctx.websocket.route('/pending', {
+        async authorize({ signal }) {
+          const cancelled = once(signal, 'abort')
+          lifecycle.emit('pending')
+          await cancelled
+          throw failures[0]
+        },
+      })
+    },
+  }).await()
+  app.websocket.route('/message', {
+    onMessage(connection) {
+      connection.close()
+      throw failures[1]
+    },
+  })
+  await app.plugin(websocketListener, { host, port: 0 }).await()
+  const address = app.websocket.address()
+  assert.ok(address)
+
+  const pending = once(lifecycle, 'pending', { signal: AbortSignal.timeout(2_000) })
+  const authError = once(errors, 'reported', { signal: AbortSignal.timeout(2_000) })
+  const response = upgradeStatus(address.port, '/pending')
+  await pending
+  await routes.dispose()
+  assert.equal(await response, 503)
+  assert.equal((await authError)[0], failures[0])
+
+  const connection = await connect(t, address.port, '/message')
+  const closed = once(connection, 'close', { signal: AbortSignal.timeout(2_000) })
+  const messageError = once(errors, 'reported', { signal: AbortSignal.timeout(2_000) })
+  connection.send('complete')
+  assert.equal((await closed)[0], 1000)
+  assert.equal((await messageError)[0], failures[1])
 })
 
 test('disconnecting during asynchronous authorization cancels either listener promptly', {

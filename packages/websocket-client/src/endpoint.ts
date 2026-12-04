@@ -1,4 +1,4 @@
-import { deadlineAfter, deadlineReached, isTimerDelay } from '@ainess/runtime'
+import { deadlineAfter, deadlineReached, isAbortFromSignal, isTimerDelay, observeAbort } from '@ainess/runtime'
 import {
   decodeWebSocketFrame,
   encodeWebSocketFrame,
@@ -63,9 +63,9 @@ export function connectWebSocketEndpoint(
   url: string | URL,
   options: WebSocketEndpointClientOptions = {},
 ): WebSocketEndpointClient {
-  const {
-    onOpen, onClose, onError, maxBufferedBytes = 8 * 1024 * 1024, maxBufferedChunks = 4096, ...transportOptions
-  } = options
+  const { signal } = options
+  signal?.throwIfAborted()
+  const { onOpen, onClose, onError, maxBufferedBytes = 8 * 1024 * 1024, maxBufferedChunks = 4096 } = options
   const budget = new WebSocketBufferBudget(
     integerOption('maxBufferedBytes', maxBufferedBytes, 1),
     integerOption('maxBufferedChunks', maxBufferedChunks, 1),
@@ -151,9 +151,10 @@ export function connectWebSocketEndpoint(
   }
 
   function fail(call: PendingCall, error: unknown, notify: boolean) {
-    if (!retire(call)) return
+    if (!retire(call)) return false
     if (notify) cancel(call.id)
     call.fail(error)
+    return true
   }
 
   function expire(call: PendingCall) {
@@ -203,28 +204,31 @@ export function connectWebSocketEndpoint(
     const abort = () => fail(call, cancellation(), true)
     const deadlineAt = deadlineAfter(timeoutMs)
     const timer = timeoutMs === undefined ? undefined : setTimeout(() => expire(call), timeoutMs)
+    let stopObservingAbort: (() => void) | undefined
     const call: PendingCall = {
       ...output, id, deadlineAt,
       cleanup() {
         clearTimeout(timer)
-        signal?.removeEventListener('abort', abort)
+        stopObservingAbort?.()
         controller.abort()
       },
     }
     calls.set(id, call)
-    signal?.addEventListener('abort', abort, { once: true })
+    if (signal) stopObservingAbort = observeAbort(signal, abort)
     try {
       transport.send(message)
     } catch (error) {
       fail(call, error, false)
     }
     if (input && !controller.signal.aborted) {
+      const source = controller.signal
       void Promise.resolve().then(async () => {
-        const source = controller.signal
         source.throwIfAborted()
-        await pumpWebSocketStream(input(source), source, (chunk) => send({ type: 'chunk', id, data: chunk }))
+        await pumpWebSocketStream(input(source), source, chunk => send({ type: 'chunk', id, data: chunk }), report)
         if (!source.aborted) send({ type: 'input-end', id })
-      }).catch((error) => fail(call, error, true))
+      }).catch(error => {
+        if (!fail(call, error, true) && !isAbortFromSignal(error, source)) return report(error)
+      })
     }
     return call
   }
@@ -237,8 +241,7 @@ export function connectWebSocketEndpoint(
     }
   }
 
-  function sizeForAdmission(message: string | Uint8Array): number {
-    if (typeof message !== 'string') return message.byteLength
+  function sizeForAdmission(message: string): number {
     // An over-limit count of UTF-16 units is already enough to reject a queued frame.
     if (message.length > maxBufferedBytes) return message.length
     return encoder.encode(message).byteLength
@@ -271,7 +274,8 @@ export function connectWebSocketEndpoint(
       }
       if (deadlineReached(call.deadlineAt)) return expire(call)
       if (frame.type === 'chunk') {
-        const bytes = sizeForAdmission(message)
+        // Decoding validates that the frame arrived as a WebSocket text message.
+        const bytes = sizeForAdmission(message as string)
         if (deadlineReached(call.deadlineAt)) return expire(call)
         if (!call.chunk!(frame.data, bytes)) {
           fail(call, new WebSocketEndpointError('RESOURCE_EXHAUSTED', 'WebSocket response buffer limit exceeded'), true)
@@ -288,8 +292,8 @@ export function connectWebSocketEndpoint(
     }
   }
 
-  const transport = connectWebSocketTransport(url, {
-    ...transportOptions,
+  const transport = connectWebSocketTransport(url, options, {
+    signal,
     onOpen() {
       nextId = 0n
       return onOpen?.(client)
@@ -300,6 +304,7 @@ export function connectWebSocketEndpoint(
       return onClose?.(info, client)
     },
     onError: report,
-  }, disconnect)
+    onAbort: disconnect,
+  })
   return client
 }

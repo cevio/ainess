@@ -17,7 +17,10 @@ export async function loadModelDirectory(
   const loading = new AbortController()
   const { signal } = loading
   const scope = captureFiberScope(ctx)
-  const isCancelled = () => signal.aborted || !scope.isCurrent()
+  const isCancelled = () => {
+    if (!scope.isCurrent()) loading.abort()
+    return signal.aborted
+  }
   const stopPreparing = ctx.effect(function* () {
     yield () => loading.abort()
     yield watchStartupInterruption(ctx, () => loading.abort())
@@ -72,7 +75,7 @@ export async function loadModelDirectory(
     committed = true
     return registrations
   } catch (error) {
-    if (!isCancelled()) throw error
+    if (!signal.aborted || error !== signal.reason) throw error
     return []
   } finally {
     if (!committed && registrations.length) {

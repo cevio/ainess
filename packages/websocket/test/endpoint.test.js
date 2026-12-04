@@ -18,6 +18,12 @@ import { copyInstallation } from '../../runtime/test/copy-installation.js'
 
 const host = '127.0.0.1'
 
+test('rejects null method, event, and middleware declarations', () => {
+  for (const name of ['methods', 'events', 'middlewares']) {
+    assert.throws(() => Reflect.apply(defineWebSocketEndpoint, undefined, [{ [name]: null }]), TypeError)
+  }
+})
+
 test('a WebSocket connection delivered after its deadline retries with a fresh deadline', {
   timeout: 5_000,
 }, async t => {
@@ -65,6 +71,158 @@ const numberSchema = {
     validate: (value) => typeof value === 'number' ? { value } : { issues: [{ message: 'Expected a number' }] },
   },
 }
+
+test('captures method, upload and event validators with their original receiver', { timeout: 5_000 }, async t => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(websocket).await()
+  function captureCountedSchema() {
+    const propertyRead = t.mock.fn()
+    const validatorRead = t.mock.fn()
+    /** @type {import('@standard-schema/spec').StandardSchemaV1<unknown, number>['~standard']} */
+    const properties = {
+      version: 1,
+      vendor: 'test',
+      get validate() {
+        validatorRead()
+        return validate
+      },
+    }
+    /** @this {typeof properties} @param {unknown} value */
+    function validate(value) {
+      assert.equal(this, properties)
+      return { value: Number(value) * 2 }
+    }
+    /** @type {import('@standard-schema/spec').StandardSchemaV1<unknown, number>} */
+    const schema = {
+      get '~standard'() {
+        propertyRead()
+        return properties
+      },
+    }
+    return { schema, propertyRead, validatorRead }
+  }
+  const initial = captureCountedSchema()
+  const chunk = captureCountedSchema()
+  const event = captureCountedSchema()
+  app.websocket.route('/ws/echo', defineWebSocketEndpoint({
+    methods: {
+      upload: defineWebSocketMethod({
+        mode: WebSocketMethodMode.ClientStream,
+        schema: initial.schema,
+        inputSchema: chunk.schema,
+        async handle(data, { input }) {
+          const result = [data]
+          for await (const value of input) result.push(value)
+          return result
+        },
+      }),
+    },
+    events: {
+      echo: { schema: event.schema, handle: (value, ctx) => ctx.emit('echoed', value) },
+    },
+  }))
+  await app.plugin(websocketListener, { host, port: 0 }).await()
+  const client = await connect(app, t)
+  assert.deepEqual(await client.call('upload', '1', {
+    async *input() { yield '2'; yield '3' },
+  }), [2, 4, 6])
+  const echoed = new Promise(resolve => client.on('echoed', resolve))
+  client.emit('echo', '4')
+  assert.equal(await echoed, 8)
+  for (const { propertyRead, validatorRead } of [initial, chunk, event]) {
+    assert.equal(propertyRead.mock.callCount(), 1)
+    assert.equal(validatorRead.mock.callCount(), 1)
+  }
+})
+
+test('reports an independent rejection from Schema work that finishes after cancellation', {
+  timeout: 5_000,
+}, async t => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(websocket).await()
+  const events = new EventEmitter()
+  t.after(() => { events.emit('release') })
+  const failure = new Error('Schema work failed')
+  const handle = t.mock.fn()
+  app.websocket.route('/ws/echo', defineWebSocketEndpoint({
+    methods: {
+      check: {
+        schema: { '~standard': {
+          version: 1,
+          vendor: 'test',
+          async validate() {
+            const finish = once(events, 'release')
+            events.emit('validating')
+            await finish
+            throw failure
+          },
+        } },
+        handle,
+      },
+      barrier: { handle: () => true },
+    },
+    onError(error) { events.emit('observed', error) },
+  }))
+  await app.plugin(websocketListener, { host, port: 0 }).await()
+  const client = await connect(app, t)
+  const started = once(events, 'validating', { signal: AbortSignal.timeout(2_000) })
+  const cancel = new AbortController()
+  const cancelled = assert.rejects(client.call('check', undefined, { signal: cancel.signal }), { code: 'CANCELLED' })
+  await started
+  cancel.abort()
+  await cancelled
+  assert.equal(await client.call('barrier'), true)
+  const reported = once(events, 'observed', { signal: AbortSignal.timeout(2_000) })
+  events.emit('release')
+  assert.equal((await reported)[0], failure)
+  assert.equal(handle.mock.callCount(), 0)
+})
+
+test('reports a Schema rejection that races with connection cancellation', { timeout: 5_000 }, async t => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(websocket).await()
+  const events = new EventEmitter()
+  const failure = new Error('Schema raced with connection shutdown')
+  const observed = t.mock.fn()
+  app.websocket.route('/ws/echo', defineWebSocketEndpoint({
+    onOpen({ connection }) { events.emit('peer', connection) },
+    methods: {
+      check: {
+        schema: { '~standard': {
+          version: 1,
+          vendor: 'test',
+          /** @returns {Promise<never>} */
+          validate() {
+            return new Promise((_resolve, reject) => { events.emit('validating', reject) })
+          },
+        } },
+        handle: () => assert.fail('The rejected input must not reach the handler'),
+      },
+    },
+    onError(error) { observed(error) },
+  }))
+  await app.plugin(websocketListener, { host, port: 0 }).await()
+  for (const outcome of ['independent failure', 'signal reason']) {
+    const peer = once(events, 'peer', { signal: AbortSignal.timeout(2_000) })
+    const [client, [connection]] = await Promise.all([connect(app, t, { maxAttempts: 0 }), peer])
+    const started = once(events, 'validating', { signal: AbortSignal.timeout(2_000) })
+    const disconnected = assert.rejects(client.call('check'), { code: 'DISCONNECTED' })
+    const [reject] = await started
+    if (outcome === 'independent failure') {
+      reject(failure)
+      queueMicrotask(() => connection.close())
+    } else {
+      connection.close()
+      reject(connection.signal.reason)
+    }
+    await disconnected
+    await nextTurn()
+    assert.deepEqual(observed.mock.calls.map(call => call.arguments), [[failure]])
+  }
+})
 
 /**
  * @param {Context} app
@@ -204,7 +362,9 @@ test('queries finish during an upload and aborting an upload keeps other calls u
   assert.equal(await client.call('query'), 'ready')
 })
 
-test('cancelled upload releases its consumer during asynchronous chunk validation', { timeout: 6_000 }, async (t) => {
+test('cancelled upload releases its consumer even if a handler stops abort event propagation', {
+  timeout: 6_000,
+}, async (t) => {
   const app = new Context()
   t.after(() => app.fiber.dispose())
   await app.plugin(websocket).await()
@@ -227,6 +387,7 @@ test('cancelled upload releases its consumer during asynchronous chunk validatio
         mode: WebSocketMethodMode.ClientStream,
         inputSchema,
         async handle(_data, { input, signal }) {
+          signal.addEventListener('abort', (event) => event.stopImmediatePropagation(), { once: true })
           try {
             return await collect(input)
           } finally {
@@ -385,6 +546,7 @@ test('a method retains its slot while work started by failing middleware is stil
   const app = new Context()
   const events = new EventEmitter()
   const gate = once(events, 'release')
+  const failure = new Error('Detached method work failed')
   t.after(() => { events.emit('release'); return app.fiber.dispose() })
   await app.plugin(websocket, { named: { maxConcurrentCalls: 1 } }).await()
   app.websocket.route('/ws/echo', defineWebSocketEndpoint({
@@ -394,17 +556,18 @@ test('a method retains its slot while work started by failing middleware is stil
       throw new WebSocketEndpointError('FORBIDDEN')
     }],
     methods: {
-      held: { async handle() { await gate; events.emit('finished') } },
+      held: { async handle() { await gate; throw failure } },
       echo: { handle: () => 'ready' },
     },
+    onError(error) { events.emit('reported', error) },
   }))
   await app.plugin(websocketListener, { host, port: 0 }).await()
   const client = await connect(app, t)
   await assert.rejects(client.call('held', undefined, { timeoutMs: 2_000 }), { code: 'FORBIDDEN' })
   await assert.rejects(client.call('echo', undefined, { timeoutMs: 2_000 }), { code: 'RESOURCE_EXHAUSTED' })
-  const finished = once(events, 'finished', { signal: t.signal })
+  const reported = once(events, 'reported', { signal: AbortSignal.timeout(2_000) })
   events.emit('release')
-  await finished
+  assert.deepEqual(await reported, [failure])
   assert.equal(await client.call('echo', undefined, { timeoutMs: 2_000 }), 'ready')
 })
 
@@ -623,6 +786,169 @@ test('invalid application errors fail only their own WebSocket call', { timeout:
   assert.deepEqual(observed.mock.calls.map(call => call.arguments[0]), [missingCode, invalidMessage])
 })
 
+test('reports independent response iterator failures after cancellation without reporting its reason', {
+  timeout: 5_000,
+}, async t => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(websocket, { named: { maxConcurrentCalls: 1 } }).await()
+  const events = new EventEmitter()
+  const nextFailure = new Error('Response iterator read failed')
+  const returnFailure = new Error('Response iterator release failed')
+  const reported = t.mock.fn()
+  app.websocket.route('/ws/echo', defineWebSocketEndpoint({
+    methods: {
+      streaming: {
+        mode: WebSocketMethodMode.ServerStream,
+        handle(data, { signal }) {
+          return {
+            [Symbol.asyncIterator]() {
+              return {
+                async next() {
+                  const finished = once(events, 'finish read')
+                  events.emit('reading')
+                  await finished
+                  throw data ? signal.reason : nextFailure
+                },
+                async return() {
+                  events.emit('released')
+                  throw data ? signal.reason : returnFailure
+                },
+              }
+            },
+          }
+        },
+      },
+      ready: { handle: () => 'ready' },
+    },
+    onError: reported,
+  }))
+  await app.plugin(websocketListener, { host, port: 0 }).await()
+  const client = await connect(app, t)
+  t.after(() => { events.emit('finish read') })
+  const deadline = AbortSignal.timeout(3_000)
+  for (const expectedCancellation of [false, true]) {
+    const reading = once(events, 'reading', { signal: deadline })
+    const released = once(events, 'released', { signal: deadline })
+    const cancel = new AbortController()
+    const stream = client.stream('streaming', expectedCancellation, { signal: cancel.signal })
+    const cancelled = assert.rejects(stream.next(), { code: 'CANCELLED' })
+    await reading
+    cancel.abort()
+    await Promise.all([cancelled, released])
+    await nextTurn()
+    assert.equal(await client.call('ready'), 'ready')
+    events.emit('finish read')
+    await nextTurn()
+    assert.deepEqual(reported.mock.calls.map(call => call.arguments[0]), [returnFailure, nextFailure])
+  }
+})
+
+test('reports independent upload iterator failures after cancellation without reporting its reason', {
+  timeout: 5_000,
+}, async t => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(websocket).await()
+  app.websocket.route('/ws/echo', defineWebSocketEndpoint({
+    methods: {
+      uploading: {
+        mode: WebSocketMethodMode.ClientStream,
+        async handle(_data, { input }) {
+          for await (const value of input) assert.fail(`Unexpected upload: ${value}`)
+        },
+      },
+      ready: { handle: () => 'ready' },
+    },
+  }))
+  await app.plugin(websocketListener, { host, port: 0 }).await()
+  const reported = t.mock.fn()
+  const client = await connect(app, t, { onError: reported })
+  const events = new EventEmitter()
+  t.after(() => { events.emit('finish read') })
+  const nextFailure = new Error('Upload iterator read failed')
+  const returnFailure = new Error('Upload iterator release failed')
+  const deadline = AbortSignal.timeout(3_000)
+  for (const expectedCancellation of [false, true]) {
+    const reading = once(events, 'reading', { signal: deadline })
+    const released = once(events, 'released', { signal: deadline })
+    const cancel = new AbortController()
+    const cancelled = assert.rejects(client.call('uploading', undefined, {
+      signal: cancel.signal,
+      input(source) {
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              async next() {
+                const finished = once(events, 'finish read')
+                events.emit('reading')
+                await finished
+                throw expectedCancellation ? source.reason : nextFailure
+              },
+              async return() {
+                events.emit('released')
+                throw expectedCancellation ? source.reason : returnFailure
+              },
+            }
+          },
+        }
+      },
+    }), { code: 'CANCELLED' })
+    await reading
+    cancel.abort()
+    await Promise.all([cancelled, released])
+    assert.equal(await client.call('ready'), 'ready')
+    events.emit('finish read')
+    await nextTurn()
+    assert.deepEqual(reported.mock.calls.map(call => call.arguments[0]), [returnFailure, nextFailure])
+  }
+})
+
+test('observes independent named method and event failures after cancellation', { timeout: 7_000 }, async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(websocket).await()
+  const events = new EventEmitter()
+  const errors = new EventEmitter()
+  const methodFailure = new Error('Method work failed')
+  const eventFailure = new Error('Event work failed')
+  app.websocket.route('/ws/echo', defineWebSocketEndpoint({
+    methods: {
+      work: {
+        async handle(_data, { signal }) {
+          const aborted = once(signal, 'abort')
+          events.emit('working')
+          await aborted
+          throw methodFailure
+        },
+      },
+    },
+    events: {
+      finished: {
+        handle(_data, { connection }) {
+          connection.close()
+          throw eventFailure
+        },
+      },
+    },
+    onError(error) { errors.emit('observed', error) },
+  }))
+  await app.plugin(websocketListener, { host, port: 0 }).await()
+  const client = await connect(app, t)
+  const working = once(events, 'working', { signal: AbortSignal.timeout(2_000) })
+  const methodError = once(errors, 'observed', { signal: AbortSignal.timeout(2_000) })
+  const cancel = new AbortController()
+  const cancelled = assert.rejects(client.call('work', undefined, { signal: cancel.signal }), { code: 'CANCELLED' })
+  await working
+  cancel.abort()
+  await cancelled
+  assert.equal((await methodError)[0], methodFailure)
+
+  const eventError = once(errors, 'observed', { signal: AbortSignal.timeout(2_000) })
+  await client.emit('finished')
+  assert.equal((await eventError)[0], eventFailure)
+})
+
 test('synchronous middleware forwards event errors without waiting for the observer', { timeout: 6_000 }, async (t) => {
   const app = new Context()
   t.after(() => app.fiber.dispose())
@@ -662,6 +988,7 @@ test('a failed event middleware waits for work it has already started', { timeou
   /** @type {string[]} */
   const order = []
   const observed = t.mock.fn()
+  const failure = new Error('Detached event work failed')
   app.websocket.route('/ws/echo', defineWebSocketEndpoint({
     middlewares: [({ name }, next) => {
       if (name === 'first' || name === 'interrupted') {
@@ -687,6 +1014,7 @@ test('a failed event middleware waits for work it has already started', { timeou
           events.emit('started')
           await release
           order.push('first finished')
+          throw failure
         },
       },
       second: {
@@ -711,7 +1039,8 @@ test('a failed event middleware waits for work it has already started', { timeou
   events.emit('release')
   await confirmed
   assert.deepEqual(order, ['first started', 'first finished', 'second started'])
-  assert.equal(observed.mock.callCount(), 1)
+  assert.equal(observed.mock.callCount(), 2)
+  assert.equal(observed.mock.calls[0].arguments[0], failure)
   await assert.rejects(client.call('interrupted'), { code: 'MIDDLEWARE_FAILED' })
 })
 
@@ -814,11 +1143,12 @@ test('aborting the client cancels uploads before a peer answers the close handsh
   const controller = new AbortController()
   const events = new EventEmitter()
   const opened = once(events, 'open', { signal: deadline })
-  const client = connectWebSocketEndpoint(`ws://${host}:${address.port}`, {
-    signal: controller.signal,
-    onOpen() { events.emit('open') },
-    onClose() { events.emit('close') },
-  })
+  class Options {
+    get signal() { return controller.signal }
+    onOpen() { events.emit('open') }
+    onClose() { events.emit('close') }
+  }
+  const client = connectWebSocketEndpoint(`ws://${host}:${address.port}`, new Options())
   t.after(() => client.close())
   await opened
   const [peer] = await accepted

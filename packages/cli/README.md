@@ -44,7 +44,7 @@ pnpm exec ainess registry --port 9900
 
 监听就绪后，CLI 在标准输出打印实际地址，例如 `Registry listening on tcp://127.0.0.1:9900`。此时可用 `RegistryClient.connect({ host: '127.0.0.1', port: 9900 })` 连接并登记、发现服务。 [客户端示例](../registry-client/README.md#快速开始)
 
-端口冲突等绑定错误写入标准错误，并以非零状态退出。收到 `SIGINT` 或 `SIGTERM` 时，CLI 取消尚未完成的绑定，或等待已就绪的监听器和客户端连接关闭。内存登记随进程结束而释放。 [注册中心接口](../registry-server/README.md#公开接口)
+端口冲突等绑定错误写入标准错误，并以非零状态退出。收到 `SIGINT` 或 `SIGTERM` 时，CLI 取消尚未完成的绑定，或等待已就绪的监听器和客户端连接关闭。与退出信号同时发生的独立错误仍会报告。内存登记随进程结束而释放。 [注册中心接口](../registry-server/README.md#公开接口)
 
 ## 启动配置中心
 

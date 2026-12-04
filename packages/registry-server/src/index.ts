@@ -102,7 +102,11 @@ export async function registryServer(ctx: Context, address: RpcAddress): Promise
       else ctx.provide('registryServer', server)
     } catch (error) {
       await close()
-      if (!startup.signal.aborted) throw error
+      const cancelled = startup.signal.aborted && error instanceof RpcError
+        && error.code === 'CANCELLED' && error.cause === startup.signal.reason
+      if (!cancelled) {
+        throw error
+      }
     } finally {
       stopWatching()
     }

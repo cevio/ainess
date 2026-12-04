@@ -3,6 +3,19 @@ import { Cluster, type Redis } from 'ioredis'
 
 export type RedisClient = Redis | Cluster
 
+export function prepareRedisCodec<Value>(codec?: { encode(value: Value): string; decode(text: string): Value }) {
+  if (codec === undefined) return
+  const encode = codec?.encode
+  const decode = codec?.decode
+  if (typeof encode !== 'function' || typeof decode !== 'function') {
+    throw new TypeError('codec must provide encode and decode functions')
+  }
+  return {
+    encode: (value: Value): string => Reflect.apply(encode, codec, [value]),
+    decode: (text: string): Value => Reflect.apply(decode, codec, [text]),
+  }
+}
+
 export function getRedisPrimary(redis: RedisClient, key: string): Promise<string | null> {
   // EVAL stays on the primary even when ioredis redispatches a queued Cluster command.
   return redis instanceof Cluster

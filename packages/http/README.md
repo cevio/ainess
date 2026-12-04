@@ -56,7 +56,9 @@ try {
 
 显式路由支持 `:param` 和末尾 `*`，分别从 `request.params.param` 和 `request.params['*']` 读取。注册路径使用路径部分，`?` 和 `#` 会被拒绝。`HEAD` 优先匹配显式路由，然后查找同路径的 `GET`。路由冲突在注册时报告。为全站共享的能力使用 `use()`，为只处理某些请求的校验、鉴权或请求体解析使用对应路由的中间件。 [Koa 中间件](https://koajs.com/#cascading)
 
-`defineController()` 返回 `HttpRouteMiddleware`，创建时校验处理函数和可选 Schema 的调用形态。处理函数可以同步或异步。支持以下形态。
+中间件在注册时校验。每个请求使用进入中间件链时选定的函数，撤销共享中间件只影响后续请求。中间件可等待 `next()` 完成后执行后续逻辑，重复调用 `next()` 会被拒绝。
+
+`defineController()` 返回 `HttpRouteMiddleware`，创建时读取并校验处理函数和可选的 Standard Schema 验证函数，后续请求调用同一组函数并保留各自的 `this`。处理函数可以同步或异步。支持以下形态。
 
 | 形态 | `handle(request, input)` 的 `input` |
 | --- | --- |
@@ -139,7 +141,9 @@ await app.plugin(http, {
 
 关闭时监听器停止接收新连接，通知协议处理方并排空在途响应，关闭剩余连接后执行 `dispose`。进入排空后到达监听回调的请求返回 `503`。监听器负责关闭连接，应用负责先等监听器清理，再释放路由和底层服务。程序使用 `listener.dispose()`，由 framework 装配的应用使用 `running.stop()`。
 
-适配器可用启动信号取消初始化。启动取消时，监听器立即结束准备等待。若适配器随后返回，监听器会调用该结果的 `dispose()`。适配器的初始化失败路径负责清理自身尚未交出的资源。取消后出现的适配器错误通过 Cordis 日志报告，使用信号原因结束的正常取消除外。
+适配器可用启动信号取消初始化。启动取消时，监听器立即结束准备等待。若适配器随后返回，监听器会调用该结果的 `dispose()`。适配器的初始化失败路径负责清理自身尚未交出的资源。由启动信号自身中止的工作会正常结束。取消后出现的独立适配器错误通过 Cordis 日志报告。
+
+与取消同时发生的独立端口绑定、适配器或清理错误仍会报告。当前启动仍有效时由 `Fiber.await()` 传播，已退役的启动通过 Cordis 日志报告。
 
 ### 协议升级
 
@@ -153,6 +157,10 @@ await app.plugin(http, {
 
 从 `@ainess/http/request-signal` 导入 `getHttpRequestSignal(): AbortSignal | undefined`。它在同一 Node 运行环境的请求上下文中返回当前请求的信号，客户端提前断开时中止，正常响应结束时清理事件监听。上下文之外返回 `undefined`。在 Controller、Koa 中间件和 Node 运行时的 Next.js 服务端代码中，把信号传给支持取消的操作，例如 `fetch(url, { signal: getHttpRequestSignal() })`。
 
+原生适配器和 Koa 响应处理都会略过当前请求信号本身造成的错误。Koa 还会略过客户端先断开时 Node 为响应 `Readable` 生成的提前关闭错误。上游流先关闭、清理失败或处理器发生独立异常时，沿用该请求入口的错误处理。
+
+应用若用独立信号控制 Node 响应流，可以从同一子路径导入 `bindHttpResponseSignal(body: Readable, signal: AbortSignal): void`。例如用 `Readable.from(chunks, { signal })` 创建响应流，再调用 `bindHttpResponseSignal(body, signal)` 并设置 `request.body = body`。发送绑定的流时，HTTP 根据实际流错误及其原因识别取消，并将独立异常交给 Koa。响应状态、头部和 HEAD 行为沿用 Koa。客户端仍能观察到未发送完的响应中断。
+
 ## 验证
 
-在仓库根目录运行 `pnpm test`，或 `pnpm build` 后运行 `node --test packages/http/test/*.test.js`。测试发出真实 HTTP 请求和协议升级，验证路由、一次性校验、目录冲突回滚、并发请求取消隔离和关闭期限。 [HTTP 测试](test/http.test.js) · [Controller 测试](test/controllers.test.js) · [取消测试](test/request-signal.test.js) · [Upgrade 测试](test/upgrade.test.js)
+在仓库根目录运行 `pnpm test`，或 `pnpm build` 后运行 `node --test packages/http/test/*.test.js`。测试发出真实 HTTP 请求和协议升级，验证路由、一次性校验、目录冲突回滚、并发请求取消隔离、响应流报错和关闭期限。 [HTTP 测试](test/http.test.js) · [Controller 测试](test/controllers.test.js) · [取消测试](test/request-signal.test.js) · [Upgrade 测试](test/upgrade.test.js)

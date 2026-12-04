@@ -1,6 +1,7 @@
 import { copyFile, mkdir, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { resolveModuleDirectory } from '@ainess/loader'
 import { buildRscModule } from '@ainess/rsc-build'
 import { nodeExternalRequires } from '@ainess/rsc-build/node-esm'
 import { publishDirectory } from '@ainess/rsc-build/publish'
@@ -128,7 +129,7 @@ async function generateEntries(staging: string, entries: Awaited<ReturnType<type
   await mkdir(adapters)
   const reactIs = importSource(require.resolve('react-is'))
   const result: Record<string, { source: string }> = {}
-  for (const [id, { source, exportName = 'default' }] of [...entries].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const [id, { source, exportName }] of [...entries].sort(([a], [b]) => a.localeCompare(b))) {
     const file = join(adapters, id + '.mjs')
     const invalidPage = JSON.stringify(`Page export ${exportName} in ${source} must be a server component`)
     await writeFile(file, `import { ${JSON.stringify(exportName)} as Page } from ${importSource(source)}
@@ -169,7 +170,7 @@ export async function buildWeb(options: BuildWebOptions): Promise<WebManifest> {
   const outputDir = resolve(root, options.outputDir)
   const [parent, controllerDirectory, publicDirectory] = await Promise.all([
     realpath(dirname(outputDir)),
-    realpath(resolve(root, controllers)),
+    resolveModuleDirectory(resolve(root, controllers)),
     resolvePublicDirectory(resolve(root, publicDir)),
   ])
   const destination = join(parent, basename(outputDir))
@@ -193,7 +194,10 @@ export async function buildWeb(options: BuildWebOptions): Promise<WebManifest> {
     ])
     if (browser.status === 'rejected') throw browser.reason
     if (serverLayout.status === 'rejected') throw serverLayout.reason
-    if (rsc.status === 'rejected') throw rsc.reason
+    if (rsc.status === 'rejected') {
+      const cancelled = signal?.aborted && Object.is(rsc.reason, signal.reason)
+      if (!cancelled || assets.status !== 'rejected') throw rsc.reason
+    }
     if (assets.status === 'rejected') throw assets.reason
     signal?.throwIfAborted()
     await rm(adapters, { recursive: true })
@@ -203,10 +207,8 @@ export async function buildWeb(options: BuildWebOptions): Promise<WebManifest> {
       clientEntry: `${assetBase}/${encodeWebAssetPath(clientEntry)}`, assetBase, ...browser.value,
       publicAssets: assets.value, pages: output.pages,
     })
-    await Promise.all([
-      writeFile(join(staging, 'package.json'), '{"type":"module"}\n', { signal }),
-      writeFile(join(staging, WEB_MANIFEST), JSON.stringify(manifest, null, 2) + '\n', { signal }),
-    ])
+    await writeFile(join(staging, WEB_MANIFEST), JSON.stringify(manifest, null, 2) + '\n', { signal })
+    await writeFile(join(staging, 'package.json'), '{"type":"module"}\n', { signal })
     return manifest
   }, {
     signal,

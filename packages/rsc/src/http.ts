@@ -3,8 +3,8 @@ import { createReadStream } from 'node:fs'
 import { extname, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import type { HttpRouteMiddleware } from '@ainess/http'
-import { getHttpRequestSignal } from '@ainess/http/request-signal'
-import { waitForSignal } from '@ainess/runtime/abort'
+import { bindHttpResponseSignal, getHttpRequestSignal } from '@ainess/http/request-signal'
+import { isAbortFromSignal, waitForSignal } from '@ainess/runtime/abort'
 import { mediaType, rscFlightMediaType, rscFunctionReferenceHeader } from './flight/function-request.js'
 import { isRscFunctionError, parseRscFunctionReference } from './functions.js'
 import type { RscFunctionInvoker, RscFunctionTarget } from './functions.js'
@@ -29,7 +29,7 @@ export function createRscFlightHandler<Input, RequestContext>(
       const { response } = await openHttpFlight(request, renderer.render({ ...input, signal }), signal)
       response.send()
     } catch (error) {
-      if (!signal?.aborted && !request.res.destroyed) throw error
+      if (!isAbortFromSignal(error, signal)) throw error
     }
   }
 }
@@ -68,7 +68,7 @@ export function createRscFunctionHandler<RequestContext>(
       signal?.throwIfAborted()
       context = await waitForSignal(Promise.resolve(authorize(request, target)), signal)
     } catch (error) {
-      if (signal?.aborted || request.res.destroyed) return
+      if (isAbortFromSignal(error, signal)) return
       throw error
     }
     if (signal?.aborted || request.res.destroyed) return
@@ -122,7 +122,7 @@ export function createRscFunctionHandler<RequestContext>(
       response.send(forwardFlight(first, iterator))
     } catch (error) {
       response?.releaseAfterFailure()
-      if (signal?.aborted || request.res.destroyed) return
+      if (isAbortFromSignal(error, signal)) return
       if (overLimit) return request.throw(413, limitMessage)
       if (isRscFunctionError(error)) {
         return error.code === 'INVALID_ARGUMENTS'
@@ -171,6 +171,7 @@ function attachFlight(request: HttpRscRequest, rendered: RscRenderStream, signal
     send(flight = rendered.flight) {
       if (released) return
       body = Readable.from(flight, { objectMode: false, signal })
+      if (signal) bindHttpResponseSignal(body, signal)
       body.once('close', release)
       request.type = rscFlightMediaType
       request.body = body

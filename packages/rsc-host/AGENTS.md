@@ -5,15 +5,16 @@
 - 使用 `getRscBuildAssets()` 生成浏览器入口、SSR 加载配置和有序样式。挂载复用同一 `@ainess/rsc` 模块实例生成且与目录匹配的句柄。其他情况下由 Host 按配置的目录完成验件。
 
 - 宿主接收应用显式注册的独立构建。应用持有渲染器和函数调用器，选择页面内容、浏览器入口与授权规则。宿主拥有自己注册的 HTTP 路由和请求期间的流。
-- `mountRscHostRenderer()` 挂载公开资源和可选 Server Functions，Controller 调用 `renderPage(request, content, page)` 写入 HTML 或 Flight。应用负责页面路由和查询。与自动装配的 `mountRscHost()` 共用启动回滚、渲染、取消和清理。宿主关闭会取消页面和函数响应的流。`mountRscHost()` 同时结束对页面 `resolve()` 的等待，函数开流前的等待由 RSC HTTP 适配一并取消。
-- 复用 `@ainess/rsc` 的构建校验、客户端模块解析、HTTP 资源和 Server Functions 适配。宿主按精确的模块和构建身份分派，并以 slot 位置区分各次渲染的 React ID。
+- `mountRscHostRenderer()` 挂载公开资源和可选 Server Functions，Controller 调用 `renderPage(request, content, page)` 写入 HTML 或 Flight。应用负责页面路由和查询。与自动装配的 `mountRscHost()` 共用启动回滚、渲染、取消和清理。宿主关闭会取消页面和函数响应的流。HTML 和导航响应把其实际使用的流取消信号登记到 `@ainess/http/request-signal`。`mountRscHost()` 同时结束对页面 `resolve()` 的等待，解析回调抛出的独立错误交给 HTTP。函数开流前的等待由 RSC HTTP 适配一并取消。
+- 复用 `@ainess/rsc` 的构建校验、客户端模块解析、HTTP 资源和 Server Functions 适配。宿主在设置响应前按精确的模块、构建和入口选定每个 slot 的渲染目标，开流时复用该目标。React ID 前缀由 slot 位置决定。
 - 函数提供方使用同一进程内的另一份 RSC 安装时，HTTP 适配器仍按已定义的函数错误码处理发送 Flight 前的失败。包内测试通过独立模块实例和实际 HTTP 验证。
-- 首访先发文档头和已就绪的 SSR 布局，slot 独立挂起，后续区块的 HTML 随就绪继续输出。再依次发送 import map、组件及 React reveal 脚本、内联 Flight 数据和水合入口。通过 `@ainess/rsc/html` 流式收集组件脚本，并在挂载前复用它的脚本预算校验。在水合前恢复原节点，避免重复执行。内联 Flight 有页面级字节预算。Worker 和 Micro 连接由创建它们的 Fiber 关闭。
-- 浏览器入口提供 `navigate` 和 `refreshSlot`。应用拥有链接和历史。服务器沿用页面 resolver，在一个 GET 响应内用有界数据帧标明各独立 Flight 的归属，以读取进度驱动上游。模块映射在相应客户端模块首次加载前追加。
+- 首访先发文档头和已就绪的 SSR 布局，slot 独立挂起，后续区块的 HTML 随就绪继续输出。再依次发送 import map、组件及 React reveal 脚本、内联 Flight 数据和水合入口。挂载时确定内联 Flight 预算并通过 `prepareRscHtmlScripts()` 装配脚本收集器。两种预算各自在每份文档内累计实际字节。在水合前恢复原节点，避免重复执行。Worker 和 Micro 连接由创建它们的 Fiber 关闭。
+- 浏览器入口提供 `navigate` 和 `refreshSlot`。应用拥有链接和历史。服务器沿用页面 resolver，在一个 GET 响应内用有界数据帧标明各独立 Flight 的归属，以读取进度驱动上游。浏览器的 Flight 加载器检查构建标识，映射器检查并在相应客户端模块首次加载前追加 import map。
 - 局部刷新归属于当前展示的页面。目标页展示首个视图后即可刷新任一 slot。局部刷新成功的视图优先于同次导航的整页结果，刷新失败时恢复该 slot 先前成功的局部结果或最新整页视图。目标页尚未展示时，刷新原页面会取消待展示的导航。
 - 导航和局部刷新分别在自己的数据接收并交给 React 后完成。尚在进行的导航失败、取消或被取代时，撤回该页视图并取消其在途刷新。卸载时取消全部在途工作。
 - 使用 `node:test` 验证挂载、版本选择、流帧、背压、失败回滚和清理。真实浏览器验证 Worker 与 Micro、独立构建、SSR、水合、脚本顺序、整页切换、局部刷新和表单。
 - SSR 与浏览器按区块顺序及构建的 `styles` 顺序去重并排列宿主样式表。省略 `styles` 或传入空数组时不挂载样式。独立版本之间交换顺序时，用浏览器的实际计算样式验证层叠结果。
-- 文档输出和首屏水合用 `@ainess/runtime` 的对应入口等待异步结果。宿主仍负责关闭渲染流与清理挂载。
+- 文档输出和首屏水合用 `@ainess/runtime` 的对应入口等待异步结果。文档转换只解包由同一信号触发的错误，独立转换故障保留原始原因。宿主仍负责关闭渲染流与清理挂载。
+- 水合、导航和局部刷新通过 `@ainess/runtime` 组合取消信号，支持缺少原生 `AbortSignal.any()` 的浏览器。水合失败时取消该次装配启动的操作，装配失败、操作结束及根卸载时释放相应取消作用域。在同一文档扩充模块映射仍需要浏览器支持追加 import map。
 - 水合入口支持独立的 CDN。浏览器用文档基址解析宿主提供的构建索引 URL；真实浏览器测试分别提供入口和宿主资源。
 - 在解码初始 Flight 前校验 import map。浏览器回归验证校验失败时的构建请求数为零，以及修正映射后客户端组件能水合、挂载并卸载。

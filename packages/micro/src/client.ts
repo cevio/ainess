@@ -1,4 +1,5 @@
-import { isRpcDialAddress, rpcAddressKey, RpcError, RpcPeer } from '@ainess/rpc'
+import type { RegistryClient } from '@ainess/registry-client'
+import { prepareRpcDialAddress, rpcAddressKey, RpcError, RpcPeer } from '@ainess/rpc'
 import type { Bytes, RpcAddress, RpcCallFailure, RpcCallOptions } from '@ainess/rpc'
 import { isTimerDelay } from '@ainess/runtime'
 import { waitForSignal } from '@ainess/runtime/abort'
@@ -97,10 +98,12 @@ interface Attempt {
 }
 
 function readEndpoint(value: RpcAddress): { key: string; address: RpcAddress } {
-  const { host, port } = value ?? {}
-  const address = { host, port }
-  if (!isRpcDialAddress(address)) {
-    throw new RpcError('INVALID_ARGUMENT', 'Micro discovery returned an invalid RPC address')
+  let address: Readonly<RpcAddress>
+  try {
+    address = prepareRpcDialAddress(value)
+  } catch (cause) {
+    if (!(cause instanceof TypeError)) throw cause
+    throw new RpcError('INVALID_ARGUMENT', 'Micro discovery returned an invalid RPC address', { cause })
   }
   return { key: rpcAddressKey(address), address }
 }
@@ -194,45 +197,50 @@ class Client implements MicroClient {
   #sweep: NodeJS.Timeout
   #closing?: Promise<void>
 
-  constructor(options: MicroOptions) {
-    if (typeof options.discovery?.pick !== 'function') throw new TypeError('Micro discovery requires pick()')
-    this.#discovery = options.discovery
-    this.#timeoutMs = positiveInteger(options.timeoutMs ?? 5_000, 'timeoutMs')
-    this.#resolveTimeoutMs = positiveInteger(options.resolveTimeoutMs ?? this.#timeoutMs, 'resolveTimeoutMs')
-    this.#connectTimeoutMs = positiveInteger(options.connectTimeoutMs ?? 5_000, 'connectTimeoutMs')
-    this.#idleTimeoutMs = positiveInteger(options.idleTimeoutMs ?? 60_000, 'idleTimeoutMs')
-    this.#routeTtlMs = positiveInteger(options.routeTtlMs ?? DEFAULT_ROUTE_TTL_MS, 'routeTtlMs')
-    const staleRouteMs = options.staleRouteMs ?? DEFAULT_STALE_ROUTE_MS
+  constructor(options: MicroOptions, private readonly resolveEndpoint = readEndpoint) {
+    const {
+      discovery, onTiming, circuitBreaker: breaker,
+      timeoutMs = 5_000, resolveTimeoutMs, connectTimeoutMs = 5_000, idleTimeoutMs = 60_000,
+      routeTtlMs = DEFAULT_ROUTE_TTL_MS, staleRouteMs = DEFAULT_STALE_ROUTE_MS,
+    } = options
+    if (typeof discovery?.pick !== 'function') throw new TypeError('Micro discovery requires pick()')
+    this.#discovery = discovery
+    this.#timeoutMs = positiveInteger(timeoutMs, 'timeoutMs')
+    this.#resolveTimeoutMs = resolveTimeoutMs === undefined ? this.#timeoutMs
+      : positiveInteger(resolveTimeoutMs, 'resolveTimeoutMs')
+    this.#connectTimeoutMs = positiveInteger(connectTimeoutMs, 'connectTimeoutMs')
+    this.#idleTimeoutMs = positiveInteger(idleTimeoutMs, 'idleTimeoutMs')
+    this.#routeTtlMs = positiveInteger(routeTtlMs, 'routeTtlMs')
     if (!isTimerDelay(staleRouteMs, 0)) {
       throw new RangeError('Micro staleRouteMs must be an integer from 0 to 2147483647')
     }
     this.#staleRouteMs = staleRouteMs
-    if (options.onTiming !== undefined && typeof options.onTiming !== 'function') {
+    if (onTiming !== undefined && typeof onTiming !== 'function') {
       throw new TypeError('Micro onTiming must be a function')
     }
-    this.#onTiming = options.onTiming
-    const breaker = options.circuitBreaker
+    this.#onTiming = onTiming
     if (breaker !== false) {
       if (breaker !== undefined && (breaker === null || typeof breaker !== 'object' || Array.isArray(breaker))) {
         throw new TypeError('Micro circuitBreaker must be an options object or false')
       }
-      const failureRateThreshold = positiveInteger(
-        breaker?.failureRateThreshold ?? 50, 'circuitBreaker.failureRateThreshold',
-      )
+      const { windowMs = 10_000, minimumCalls = 10, failureRateThreshold: threshold = 50,
+        openMs = 5_000, minTimeoutSampleMs = 1_000 } = breaker ?? {}
+      const failureRateThreshold = positiveInteger(threshold, 'circuitBreaker.failureRateThreshold')
       if (failureRateThreshold > 100) throw new RangeError('Micro circuitBreaker.failureRateThreshold must be at most 100')
       this.#circuitSettings = {
-        windowMs: positiveInteger(breaker?.windowMs ?? 10_000, 'circuitBreaker.windowMs'),
-        minimumCalls: positiveInteger(breaker?.minimumCalls ?? 10, 'circuitBreaker.minimumCalls'),
+        windowMs: positiveInteger(windowMs, 'circuitBreaker.windowMs'),
+        minimumCalls: positiveInteger(minimumCalls, 'circuitBreaker.minimumCalls'),
         failureRateThreshold,
-        openMs: positiveInteger(breaker?.openMs ?? 5_000, 'circuitBreaker.openMs'),
+        openMs: positiveInteger(openMs, 'circuitBreaker.openMs'),
       }
-      this.#minTimeoutSampleMs = positiveInteger(breaker?.minTimeoutSampleMs ?? 1_000, 'circuitBreaker.minTimeoutSampleMs')
+      this.#minTimeoutSampleMs = positiveInteger(minTimeoutSampleMs, 'circuitBreaker.minTimeoutSampleMs')
     }
     this.#sweep = setInterval(() => this.#prune(), Math.min(5_000, this.#idleTimeoutMs)).unref()
   }
 
   async request(service: string, method: string, data?: Bytes, options?: MicroCallOptions): Promise<Bytes> {
-    const timeoutMs = positiveInteger(options?.timeoutMs ?? this.#timeoutMs, 'timeoutMs')
+    const override = options?.timeoutMs
+    const timeoutMs = override === undefined ? this.#timeoutMs : positiveInteger(override, 'timeoutMs')
     const call = this.#callSignal(timeoutMs, options?.signal)
     let attempt: Attempt | undefined
     try {
@@ -289,12 +297,13 @@ class Client implements MicroClient {
     stop: AbortSignal,
   ): AsyncGenerator<Bytes, void> {
     const { timeoutMs, firstResponseTimeoutMs, readIdleTimeoutMs, signal } = options ?? {}
-    const totalMs = timeoutMs === false ? false : positiveInteger(timeoutMs ?? this.#timeoutMs, 'timeoutMs')
+    const totalMs = timeoutMs === undefined ? this.#timeoutMs
+      : timeoutMs === false ? false : positiveInteger(timeoutMs, 'timeoutMs')
     if (firstResponseTimeoutMs !== undefined) positiveInteger(firstResponseTimeoutMs, 'firstResponseTimeoutMs')
     if (readIdleTimeoutMs !== undefined) positiveInteger(readIdleTimeoutMs, 'readIdleTimeoutMs')
     const call = this.#callSignal(totalMs, signal, stop)
     let attempt: Attempt | undefined
-    let reader: AsyncIterableIterator<Bytes> | undefined
+    let reader: ReturnType<RpcPeer['stream']> | undefined
     let shutdown: Promise<unknown> | undefined
     let phaseTimer: NodeJS.Timeout | undefined
     let readDeadline: StreamReadDeadline | undefined
@@ -315,7 +324,7 @@ class Client implements MicroClient {
       call.finish()
       call.signal.removeEventListener('abort', abort)
       try {
-        shutdown = reader?.return?.() ?? Promise.resolve()
+        shutdown = reader?.return() ?? Promise.resolve()
       } catch (error) {
         shutdown = Promise.reject(error)
       } finally {
@@ -636,7 +645,7 @@ class Client implements MicroClient {
       }
       remaining()
       if (availableConnection(route)) return
-      const target = selected === null ? null : readEndpoint(selected)
+      const target = selected === null ? null : this.resolveEndpoint(selected)
       if (!target || exclude.has(target.key)) {
         if (!target) this.#discardExpiredFallbacks(route, performance.now())
         if (!target && attempt === 1 && exclude.size) {
@@ -816,4 +825,8 @@ class Client implements MicroClient {
 
 export function createMicroClient(options: MicroOptions): MicroClient {
   return new Client(options)
+}
+
+export function createRegistryMicroClient(registry: RegistryClient, options: Omit<MicroOptions, 'discovery'>): MicroClient {
+  return new Client({ ...options, discovery: registry.discovery }, address => ({ address, key: rpcAddressKey(address) }))
 }

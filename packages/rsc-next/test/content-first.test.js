@@ -5,9 +5,12 @@ import { createServer, get } from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { text } from 'node:stream/consumers'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { constants, createGzip, gzipSync } from 'node:zlib'
+import { brotliCompressSync, constants, createGzip, deflateSync, gzipSync } from 'node:zlib'
+import { http, httpListener } from '@ainess/http'
+import { Context } from '@deepseek-ai/cordis'
 import { withRscNextContentFirst } from '../dist/index.js'
 import { prepareRscNextRouteFragment } from '../dist/fragment.js'
 
@@ -110,22 +113,28 @@ function withoutPositionMarkers(html, count) {
 }
 
 test('preserves compressed HTML and clears metadata tied to the original representation', async t => {
-  const origin = await listen(t, (_request, response) => {
-    const body = gzipSync(source)
-    response.writeHead(200, 'All ready', {
-      'Content-Type': 'text/html; charset=UTF-8', 'Content-Encoding': 'gzip',
-      'Content-Length': body.byteLength, ETag: '"original"', 'Content-Digest': 'sha-256=:old:', 'X-Trace': 'retained',
+  for (const [encoding, compress] of /** @type {const} */ ([
+    ['gzip', gzipSync], ['br', brotliCompressSync], ['deflate', deflateSync],
+  ])) {
+    await t.test(encoding, async t => {
+      const origin = await listen(t, (_request, response) => {
+        const body = compress(source)
+        response.writeHead(200, 'All ready', {
+          'Content-Type': 'text/html; charset=UTF-8', 'Content-Encoding': encoding,
+          'Content-Length': body.byteLength, ETag: '"original"', 'Content-Digest': 'sha-256=:old:', 'X-Trace': 'retained',
+        })
+        response.end(body)
+      })
+      const result = await fetch(origin)
+      assert.equal(result.statusText, 'All ready')
+      assert.equal(result.headers.get('content-encoding'), encoding)
+      assert.equal(result.headers.get('content-length'), null)
+      assert.equal(result.headers.get('etag'), null)
+      assert.equal(result.headers.get('content-digest'), null)
+      assert.equal(result.headers.get('x-trace'), 'retained')
+      assert.equal(withoutPositionMarkers(await result.text(), 2), ordered)
     })
-    response.end(body)
-  })
-  const result = await fetch(origin)
-  assert.equal(result.statusText, 'All ready')
-  assert.equal(result.headers.get('content-encoding'), 'gzip')
-  assert.equal(result.headers.get('content-length'), null)
-  assert.equal(result.headers.get('etag'), null)
-  assert.equal(result.headers.get('content-digest'), null)
-  assert.equal(result.headers.get('x-trace'), 'retained')
-  assert.equal(withoutPositionMarkers(await result.text(), 2), ordered)
+  }
 })
 
 test('HEAD for a transformed document omits the same representation metadata as GET', async t => {
@@ -184,6 +193,33 @@ test('HTML writers can observe end immediately while the response pipeline drain
   })
   assert.equal(withoutPositionMarkers(await (await fetch(origin)).text(), 2), ordered)
   assert.equal(ended, true)
+})
+
+test('implicit HTML commits check the media type once before the first write', async t => {
+  let contentTypeReads = 0
+  const origin = await listen(t, (_request, response) => {
+    const getHeader = response.getHeader.bind(response)
+    response.getHeader = name => {
+      if (name === 'content-type') contentTypeReads++
+      return getHeader(name)
+    }
+    response.setHeader('Content-Type', 'text/html')
+    response.end(source)
+  })
+  assert.equal(withoutPositionMarkers(await (await fetch(origin)).text(), 2), ordered)
+  assert.equal(contentTypeReads, 1)
+})
+
+test('an implicit HTML commit still lets a writeHead wrapper change the outgoing media type', async t => {
+  const origin = await listen(t, (_request, response) => {
+    const writeHead = response.writeHead.bind(response)
+    response.writeHead = () => writeHead(200, { 'Content-Type': 'text/plain' })
+    response.setHeader('Content-Type', 'text/html')
+    response.end(source)
+  })
+  const result = await fetch(origin)
+  assert.equal(result.headers.get('content-type'), 'text/plain')
+  assert.equal(await result.text(), source)
 })
 
 test('HTML preserves the first response and native callbacks when writers end or write again', async t => {
@@ -332,19 +368,34 @@ test('passes the HTTP startup signal and binding through the prepare decorator',
   await prepare(createServer(), () => {}, signal, bind)
 })
 
-test('composing a prepare hook preserves the upgrade and shutdown lifecycle of its owner', async () => {
+test('composing a prepare hook forwards a real upgrade and disposes its owner', { timeout: 5_000 }, async t => {
   class Listener {
     #closed = false
     handle() {}
-    onUpgrade() { return !this.#closed }
+    /** @param {import('@ainess/http').HttpUpgrade} upgrade */
+    onUpgrade({ request, socket, signal }) {
+      if (this.#closed || request.headers.upgrade !== 'ainess-test') return false
+      assert.equal(signal.aborted, false)
+      socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ainess-test\r\n\r\n')
+      return true
+    }
     dispose() { this.#closed = true }
     get closed() { return this.#closed }
   }
   const listener = new Listener()
-  const prepared = await withRscNextContentFirst(() => listener)(createServer(), () => {})
-  const upgrade = /** @type {import('@ainess/http').HttpUpgrade} */ ({})
-  assert.equal(prepared.onUpgrade?.(upgrade), true)
-  await prepared.dispose?.()
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http).await()
+  const fiber = app.plugin(httpListener, { host: '127.0.0.1', port: 0, prepare: withRscNextContentFirst(() => listener) })
+  await fiber.await()
+  const address = app.http.address()
+  assert.ok(address)
+  const socket = connect(address.port, '127.0.0.1')
+  t.after(() => { socket.destroy() })
+  const response = text(socket)
+  socket.write('GET /upgrade HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: ainess-test\r\n\r\n')
+  assert.match(await response, /^HTTP\/1\.1 101 Switching Protocols\r\n/)
+  await fiber.dispose()
   assert.equal(listener.closed, true)
 })
 

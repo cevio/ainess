@@ -32,9 +32,9 @@ Server Function 在发送首个 Flight 字节前报告参数错误时返回 400�
 
 `mountRscHostRenderer(http, options)` 使用 `RscHostRendererOptions`，即挂载选项中除 `pages` 外的配置。Controller 在本次请求中完成鉴权、参数校验和业务查询，然后调用 `host.renderPage(request, content, page)`。它使用与 `mountRscHost()` 相同的 HTML 和 Flight 协商、构建解析及流式输出。返回的 `Promise<void>` 在 HTTP 响应设置后完成，读取响应的过程继续由 HTTP 和宿主的流管理。
 
-`content` 是 `RscHostPageContent`，包含 `slots` 和可选的 `title`、`lang`、`nonce`。 `page` 是 `RscHostPageOptions`，包含 `path`、`clientEntry` 以及可选的 `importMap`、`layout`。例如参数化 Controller 可使用 `path: '/articles/:id'` 作为该页面的标识，实际参数从 `request.params` 读取。构建目标只接受宿主实际挂载的模块、构建和入口。请求断开会取消渲染。
+`content` 是 `RscHostPageContent`，包含 `slots` 和可选的 `title`、`lang`、`nonce`。 `page` 是 `RscHostPageOptions`，包含 `path`、`clientEntry` 以及可选的 `importMap`、`layout`。例如参数化 Controller 可使用 `path: '/articles/:id'` 作为该页面的标识，实际参数从 `request.params` 读取。宿主在设置响应前选定已挂载的模块、构建和入口，延迟开流时使用那次选定的目标。请求断开会取消渲染。
 
-在 Cordis 的清理函数中等待 `host.close()`。它释放宿主注册的资源和 Server Functions 路由，并取消在途渲染和函数响应。仍在等待页面解析、函数授权、开流或首个 Flight 字节的请求随之结束，迟到的流由 HTTP 适配关闭。HTTP Controller 的 URL 及应用注入的渲染器由对应装配管理。 [真实 Controller 示例](test/host.test.js)
+在 Cordis 的清理函数中等待 `host.close()`。它释放宿主注册的资源和 Server Functions 路由，并取消在途渲染和函数响应。仍在等待页面解析、函数授权、开流或首个 Flight 字节的请求随之结束，迟到的流由 HTTP 适配关闭。已开始发送的 HTML、导航和函数响应会中断。与取消同时发生的独立 HTML 转换错误保留原始原因，独立的解析和流错误继续交给 HTTP。HTTP Controller 的 URL 及应用注入的渲染器由对应装配管理。 [真实 Controller 示例](test/host.test.js)
 
 ## 输出与生命周期
 
@@ -43,6 +43,8 @@ Server Function 在发送首个 Flight 字节前报告参数错误时返回 400�
 宿主先输出文档头和 SSR 正文，再在 `</body>` 前依次发送 import map、按原顺序排列的组件脚本、内联 Flight 数据和水合入口。组件脚本在正文留下 HTML 注释占位。水合前，浏览器将同一个已解析的脚本节点放回其组件位置，保留浏览器的执行状态。组件脚本执行时可以读取完整正文。依赖原父元素或解析位置的行为（例如 `document.write()`）应在客户端组件内通过 ref 初始化。嵌入模板或 SVG 等无法安全移动的脚本会令该页面渲染失败。宿主先发送文档头，各 slot 独立打开、解码，并使用独立的 Suspense 边界。React 的 `onShellReady` 发送已就绪的布局，后续区块的 HTML 在就绪时继续到达。浏览器先显示初始布局；React 发送的隐藏分段在页尾的 reveal 脚本执行后替换各自的占位。Flight 捕获受页面级字节预算约束，同一份 Flight 用于 SSR 和水合。Server Functions 的响应沿原有 Flight 流发送。 [React SSR 文档](https://react.dev/reference/react-dom/server/renderToPipeableStream)
 
 SSR 页面默认采用 `Cache-Control: no-store`，可由现有 HTTP 中间件预设。宿主为它生成的脚本添加 `nonce`。浏览器入口使用与服务端相同的 `layout(views)`，默认按 slot 顺序插入有 key 的 Suspense 边界。宿主和远程渲染器使用相同的开发或生产 Flight 模式。浏览器入口的 `signal` 可取消等待水合、页面更新和 Server Functions 调用。布局准备中收到取消时，水合以取消原因拒绝，React 根尚未创建。应用按自己的生命周期调用 `root.unmount()`。
+
+水合、页面导航和局部刷新可在缺少原生 `AbortSignal.any()` 的浏览器中组合取消信号，保留触发取消的原始原因。水合失败会取消该次装配启动的操作。操作结束或根卸载时清理相应的取消监听。Chrome 115 的验证覆盖水合、沿用初始映射的页面导航和局部刷新，以及在途导航取消。
 
 按目录挂载时，宿主扫描和校验该构建一次。传入已验证句柄时，宿主复用原清单并检查运行时兼容性。宿主按实际请求加载构建的 SSR 客户端模块。宿主关闭时撤销路由并通知正在执行的页面和函数停止，连接和 Worker 由创建它们的 Fiber 管理。重新部署可以为新产物分配新构建 ID，同时显式注册仍有客户端引用的旧构建。
 
@@ -71,7 +73,7 @@ SSR 页面默认采用 `Cache-Control: no-store`，可由现有 HTTP 中间件�
 
 服务端每个区块最多同时读取一块上游数据，就绪的区块轮流发送。浏览器持续读取各路 Flight。如果客户端暂停读取，有限的缓冲区填满后，同一 HTTP 响应会跟随接收端的速度减速。连接断开或操作取消会释放本次渲染。
 
-目标页面可补充新的 import map 条目或作用域。共享依赖在当前文档里的同一映射须保持兼容。浏览器会保留已注册的映射，新映射须在首次加载相应模块前生效。宿主按区块顺序排列自己的样式表，多个区块共享的 URL 只保留一次。站内切换后的 CSS 层叠顺序与直接打开目标页一致。需要每次区块挂载都执行的初始化逻辑放在客户端组件的 effect 中。 [浏览器入口与路由调用示例](https://github.com/cevio/ainess/blob/main/skills/ainess/references/rsc-host.md#接入浏览器路由)
+目标页面可补充新的 import map 条目或作用域，需要浏览器支持在同一文档追加 import map。共享依赖在当前文档里的同一映射须保持兼容。浏览器会保留已注册的映射，新映射须在首次加载相应模块前生效。宿主按区块顺序排列自己的样式表，多个区块共享的 URL 只保留一次。站内切换后的 CSS 层叠顺序与直接打开目标页一致。需要每次区块挂载都执行的初始化逻辑放在客户端组件的 effect 中。 [浏览器入口与路由调用示例](https://github.com/cevio/ainess/blob/main/skills/ainess/references/rsc-host.md#接入浏览器路由)
 
 ## 使用示例
 

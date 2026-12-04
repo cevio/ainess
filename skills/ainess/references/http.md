@@ -1,6 +1,6 @@
 # @ainess/http
 
-宿主提供 `@deepseek-ai/cordis`。安装 `http` 后，业务插件声明 `inject: ['http']`，用 `ctx.http.use()` 注册共享的 Koa 中间件，用 `ctx.http.route()` 注册显式路由。中间件和路由随注册它们的 Fiber 清理。`defineController({ schema, handle })` 在调用 `handle` 前校验一次输入，失败返回 `400`。`body` 由前置 Koa 中间件解析。 [HTTP 手册](https://github.com/cevio/ainess/blob/main/packages/http/README.md) · [显式路由示例](framework.md#声明应用)
+宿主提供 `@deepseek-ai/cordis`。安装 `http` 后，业务插件声明 `inject: ['http']`，用 `ctx.http.use()` 注册共享的 Koa 中间件，用 `ctx.http.route()` 注册显式路由。中间件和路由随注册它们的 Fiber 清理。`defineController({ schema, handle })` 在声明时捕获验证函数和处理函数，每个请求调用 `handle` 前校验一次输入，失败返回 `400`。`body` 由前置 Koa 中间件解析。 [HTTP 手册](https://github.com/cevio/ainess/blob/main/packages/http/README.md) · [显式路由示例](framework.md#声明应用)
 
 文件式路由在 `http` 插件的 `controllers` 选项中配置 `directory`、可选的 `prefix` 和 `inject`，等工厂依赖和路由注册就绪后公开 HTTP 服务。默认加载 `*.controller.js` 和 `*.controller.mjs`，文件默认导出接收 Context 的同步工厂。需要单独挂载目录时，从 `@ainess/http/controllers` 导入 `httpControllers(options)`。在已有插件内加载时，由调用方声明所需依赖并等待 `loadHttpControllers(ctx, options)`。文件路径解析由 Loader 提供，本批注册冲突由目录插件回滚。 [文件路由](loader.md)
 
@@ -8,9 +8,13 @@
 
 等路由装配后再启动 `httpListener`，用 `ctx.http.address()` 取得实际监听地址。来自 `@ainess/http/request-signal` 的 `getHttpRequestSignal()` 会在客户端提前断开时中止。在请求内将信号传给支持取消的下游。使用 Next.js 回退时，在命中的 API 路由内解析请求体。 [Next.js 分流与关闭](http-next.md)
 
+原生适配器和 Koa 响应处理都会略过当前请求信号本身造成的错误，独立失败沿该入口报告。
+
+如果使用应用信号来控制 Node `Readable` 响应，创建流时传入该信号，然后用 `@ainess/http/request-signal` 的 `bindHttpResponseSignal(body, signal)` 记录同一个信号，再设置 Koa 的 `request.body`。HTTP 根据流错误及其原因识别取消，独立错误交给 Koa。部分响应中断时，客户端仍会收到传输失败。
+
 自定义 `prepare` 需要在启动期间取得实际 TCP 地址时，可以等待第四个参数 `bind()`。初始化完成前访问提前绑定的端口会收到 `503`。包装现有适配器时转发全部准备参数。
 
-`PreparedHttp` 必须提供函数 `handle`，其余成员可省略或设为 `undefined`。启动时验证并绑定这些方法一次，`this` 指向适配器对象。校验失败由 `Fiber.await()` 报告，监听器先排空，再调用有效的 `dispose`。
+`PreparedHttp` 必须提供函数 `handle`，其余成员可省略或设为 `undefined`。启动时验证并绑定这些方法一次，`this` 指向适配器对象。校验失败由 `Fiber.await()` 报告，监听器先排空，再调用有效的 `dispose`。已退役的启动与取消同时发生独立错误时，由 Cordis 日志报告。
 
 协议适配器通过 `ctx.http.registerUpgrade(handle)` 或 `PreparedHttp.onUpgrade` 参加共享 Upgrade 分发。Upgrade 处理器同步返回 `true` 接管连接，返回 `false` 转交下一处理方。新增处理器从下一次 Upgrade 生效，分发会跳过已撤销的处理器。受管分发独占 Node Server 的 `'upgrade'` 事件。监听器排空时中止 `HttpUpgrade.signal`，接管方可在总关闭期限内发送协议关闭帧。业务 WebSocket 应用使用 `websocketHttp`。 [同端口 WebSocket](websocket.md#运行两种入口)
 

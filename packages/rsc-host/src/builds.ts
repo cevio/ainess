@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 import type { HttpRouteMiddleware } from '@ainess/http'
-import { RscFunctionError, RscRenderError, type RscFunctionInvoker, type RscRenderer } from '@ainess/rsc'
+import { RscFunctionError, type RscFunctionInvoker, type RscRenderer } from '@ainess/rsc'
 import { isVerifiedRscArtifact, openRscArtifact, type VerifiedRscArtifact } from '@ainess/rsc/artifact'
 import { createRscClientModuleLoader, type RscClientBuild } from '@ainess/rsc/flight/modules'
 import { createRscAssetHandler } from '@ainess/rsc/http'
@@ -19,13 +19,10 @@ interface BuildIdentity {
   readonly buildId: string
 }
 
-interface RegisteredBuild {
+interface BuildRecord {
   readonly manifest: RscManifest
   readonly browser?: RscBrowserBuild
   readonly styles: readonly string[]
-}
-
-interface BuildRecord extends RegisteredBuild {
   readonly entries: ReadonlySet<string>
   readonly functionIds: ReadonlySet<string>
   readonly renderer: RscRenderer
@@ -34,8 +31,8 @@ interface BuildRecord extends RegisteredBuild {
   readonly ssr?: RscClientBuild
 }
 
-interface RscHostBuilds extends RscRenderer, RscFunctionInvoker {
-  lookup(target: BuildIdentity): RegisteredBuild | undefined
+interface RscHostBuilds extends RscFunctionInvoker {
+  lookup(target: BuildIdentity): BuildRecord | undefined
   readonly loadClientModule: ReturnType<typeof createRscClientModuleLoader>
   readonly assets: HttpRouteMiddleware
 }
@@ -70,15 +67,6 @@ export async function prepareRscHostBuilds(
   return {
     lookup,
     loadClientModule: createRscClientModuleLoader(ssrBuilds),
-    async render(request) {
-      request.signal?.throwIfAborted()
-      const build = lookup(request.target)
-      if (!build) throw new RscRenderError('BUILD_MISMATCH', 'Unknown RSC host build')
-      if (!build.entries.has(request.target.entryId)) {
-        throw new RscRenderError('ENTRY_NOT_FOUND', 'Unknown RSC host entry')
-      }
-      return build.renderer.render(request)
-    },
     async invoke(request) {
       request.signal?.throwIfAborted()
       const build = lookup(request.target)

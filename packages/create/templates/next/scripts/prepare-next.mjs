@@ -41,19 +41,41 @@ export default async (...args) => {
 const appSources = ['src/app/**/*.ts', 'src/app/**/*.tsx']
 const ancestor = '../../../../'
 
+async function readWorkspaceFile(file) {
+  try {
+    return await readFile(file, 'utf8')
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+}
+
 async function findWorkspace(root) {
   const parent = dirname(root)
   const app = resolve(root)
   for (let directory = app; directory !== dirname(directory); directory = dirname(directory)) {
-    const pnpmWorkspace = await readFile(join(directory, 'pnpm-workspace.yaml'), 'utf8').catch(() => undefined)
+    const workspacePath = join(directory, 'pnpm-workspace.yaml')
+    const pnpmWorkspace = await readWorkspaceFile(workspacePath)
     if (pnpmWorkspace !== undefined) {
       if (directory !== app) return directory
       // pnpm also writes this file for install policies in standalone applications.
-      const packages = parseYaml(pnpmWorkspace, { merge: true })?.packages
+      let packages
+      try {
+        packages = parseYaml(pnpmWorkspace, { merge: true })?.packages
+      } catch (cause) {
+        throw new SyntaxError('Invalid workspace manifest ' + workspacePath, { cause })
+      }
       if (Array.isArray(packages) && packages.every(pattern => typeof pattern === 'string')) return directory
     }
 
-    const manifest = await readFile(join(directory, 'package.json'), 'utf8').then(JSON.parse).catch(() => undefined)
+    const manifestPath = join(directory, 'package.json')
+    const contents = await readWorkspaceFile(manifestPath)
+    if (contents === undefined) continue
+    let manifest
+    try {
+      manifest = JSON.parse(contents)
+    } catch (cause) {
+      throw new SyntaxError('Invalid workspace manifest ' + manifestPath, { cause })
+    }
     if (Array.isArray(manifest?.workspaces) || Array.isArray(manifest?.workspaces?.packages)) return directory
   }
   return parent

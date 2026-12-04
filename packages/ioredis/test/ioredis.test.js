@@ -18,10 +18,10 @@ import { testRedisPrimitives, testRedisStringNumbers } from './primitives.js'
 const hasRedisServer = process.platform !== 'win32'
   && spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
 
-/** @param {string} directory @param {string} socket */
-async function startRedis(directory, socket) {
+/** @param {string} directory @param {string} socket @param {string[]} [options] */
+async function startRedis(directory, socket, options = []) {
   const server = spawn('redis-server', [
-    '--port', '0', '--unixsocket', socket, '--save', '', '--appendonly', 'no',
+    '--port', '0', '--unixsocket', socket, '--save', '', '--appendonly', 'no', ...options,
   ], { cwd: directory, stdio: ['ignore', 'pipe', 'inherit'] })
   const exited = new Promise((resolve) => server.once('close', resolve))
   await once(server, 'spawn')
@@ -191,6 +191,63 @@ test('cache definitions and factories validate lease durations before using Redi
   }))
 })
 
+test('withLock reports a command failure without using the contention retry budget', async (t) => {
+  const { createRedisLock, LockAcquisitionError } = await import('@ainess/ioredis/lock')
+  const client = new Redis({ lazyConnect: true, enableOfflineQueue: false })
+  t.after(() => client.disconnect())
+  const cause = new Error('Redis command rejected')
+  const acquire = t.mock.method(client, 'eval', async () => { throw cause })
+  t.mock.method(client, 'script', async () => 'fixture')
+  t.mock.method(client, 'evalsha', async () => 0)
+  const lock = createRedisLock(client, 'failed-lock', { ttlMs: 1_000, retryAttempts: 2, retryDelayMs: 1 })
+  await assert.rejects(lock.withLock(() => assert.fail('Unexpected lock acquisition')), (error) => {
+    assert.ok(error instanceof LockAcquisitionError)
+    assert.equal(error.cause, cause)
+    return true
+  })
+  assert.equal(acquire.mock.callCount(), 1)
+})
+
+test('withLock reports the attempted acquisitions when a command fails after contention', async t => {
+  const { createRedisLock, LockAcquisitionError } = await import('@ainess/ioredis/lock')
+  const client = new Redis({ lazyConnect: true, enableOfflineQueue: false })
+  t.after(() => client.disconnect())
+  const cause = new Error('Redis command rejected after contention')
+  let attempts = 0
+  t.mock.method(client, 'eval', async () => {
+    if (++attempts === 1) return null
+    throw cause
+  })
+  t.mock.method(client, 'call', async () => 0)
+  const lock = createRedisLock(client, 'contended-lock', { ttlMs: 1000, retryAttempts: 3, retryDelayMs: 1 })
+  await assert.rejects(lock.withLock(() => assert.fail('Unexpected lock acquisition')), error => {
+    assert.ok(error instanceof LockAcquisitionError)
+    assert.equal(error.cause, cause)
+    assert.equal(error.attempts, 2)
+    return true
+  })
+  assert.equal(attempts, 2)
+})
+
+test('a rate limiter dispatches and namespaces keys using a single read of the algorithm', async t => {
+  const { createRedisRateLimiter } = await import('@ainess/ioredis/rate-limit')
+  const client = new Redis({ lazyConnect: true, enableOfflineQueue: false })
+  t.after(() => client.disconnect())
+  const evaluate = t.mock.method(client, 'eval', async () => [1, 0, 101, 100])
+  let reads = 0
+  const limiter = createRedisRateLimiter(client, {
+    name: 'prepared-policy', limit: 1, windowMs: 1000,
+    get algorithm() {
+      reads++
+      return /** @type {const} */ ('sliding-window')
+    },
+  })
+  assert.equal((await limiter.consume('fixture')).allowed, true)
+  assert.equal(reads, 1)
+  assert.equal(evaluate.mock.callCount(), 1)
+  assert.match(String(evaluate.mock.calls[0].arguments[2]), /^rate-limit:sliding-window:/)
+})
+
 test('a short lease uses a positive minimum TTL for automatic renewal', async (t) => {
   const { createRedisLock } = await import('@ainess/ioredis/lock')
   const client = new Redis({ lazyConnect: true })
@@ -343,6 +400,84 @@ test('a failed initial connection never schedules a retry or publishes the servi
   await assert.rejects(provider.await(), { message: 'Connection is closed.' })
   assert.equal(retries, 0)
   assert.equal(app.get('ioredis', false), undefined)
+})
+
+test('initial Sentinel discovery rejects when all endpoints are unreachable without retrying', async t => {
+  const { server, port } = await listen(t)
+  await new Promise(resolve => server.close(resolve))
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+
+  let retries = 0
+  const provider = app.plugin(ioredis, {
+    sentinels: [{ host: '127.0.0.1', port }],
+    name: 'unavailable',
+    connectTimeout: 250,
+    sentinelRetryStrategy() { return ++retries === 1 ? 25 : null },
+  })
+
+  await assert.rejects(provider.await(), /All sentinels are unreachable/)
+  assert.equal(retries, 0)
+  assert.equal(app.get('ioredis', false), undefined)
+})
+
+test('failed Redis authentication reaches startup and the corrected provider can connect', {
+  skip: !hasRedisServer && 'redis-server with Unix socket support is unavailable',
+  timeout: 5_000,
+}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ainess-redis-auth-'))
+  const socket = join(directory, 'redis.sock')
+  const app = new Context()
+  /** @type {(() => Promise<void>) | undefined} */
+  let stop
+  t.after(async () => {
+    await app.fiber.dispose()
+    await stop?.()
+    await rm(directory, { recursive: true, force: true })
+  })
+  stop = await startRedis(directory, socket, ['--requirepass', 'fixture-password'])
+
+  const failed = app.plugin(ioredis, { path: socket, password: 'incorrect' })
+  await assert.rejects(failed.await(), /WRONGPASS/)
+  assert.equal(app.get('ioredis', false), undefined)
+
+  await app.plugin(ioredis, { path: socket, password: 'fixture-password' }).await()
+  assert.equal(await app.ioredis.ping(), 'PONG')
+})
+
+test('disposing after a failed Redis handshake still reports the observed authentication error', {
+  skip: !hasRedisServer && 'redis-server with Unix socket support is unavailable',
+  timeout: 5_000,
+}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ainess-redis-auth-retire-'))
+  const socket = join(directory, 'redis.sock')
+  const app = new Context()
+  const stop = await startRedis(directory, socket, ['--requirepass', 'fixture-password'])
+  t.after(async () => {
+    await app.fiber.dispose()
+    await stop()
+    await rm(directory, { recursive: true, force: true })
+  })
+  const reported = t.mock.method(app.logger, 'error', () => {})
+  const connect = Redis.prototype.connect
+  /** @type {Error | undefined} */
+  let observed
+  /** @type {Promise<void> | undefined} */
+  let retirement
+  t.mock.method(Redis.prototype, 'connect', /** @this {Redis} */ async function () {
+    this.once('error', error => { observed = error })
+    try {
+      await Reflect.apply(connect, this, [])
+    } catch (error) {
+      retirement = provider.dispose()
+      throw error
+    }
+  })
+  const provider = app.plugin(ioredis, { path: socket, password: 'incorrect', retryStrategy: null })
+  await provider.await()
+  await retirement
+  assert.match(observed?.message ?? '', /WRONGPASS/)
+  assert.deepEqual(reported.mock.calls.map(call => call.arguments), [[observed]])
 })
 
 test('disposing during the Redis handshake closes the socket without waiting for a reply', {

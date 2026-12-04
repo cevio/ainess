@@ -1,13 +1,14 @@
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { AppDefinition } from '@ainess/framework'
+import type { AppDefinition, RunningApp } from '@ainess/framework'
 import { watchShutdown } from './shutdown.js'
 
-async function loadApp(location: string): Promise<AppDefinition> {
+async function loadApp(location: string): Promise<AppDefinition['start']> {
   try {
     const { default: app }: { default?: AppDefinition } = await import(pathToFileURL(location).href)
-    if (typeof app?.start !== 'function') throw new TypeError('Expected a default export from defineApp()')
-    return app
+    const start = app?.start
+    if (typeof start !== 'function') throw new TypeError('Expected a default export from defineApp()')
+    return (options) => Reflect.apply(start, app, [options])
   } catch (cause) {
     throw new Error(`Failed to load app config ${location}`, { cause })
   }
@@ -34,17 +35,21 @@ export async function startApplication({ configFile, envFile }: { configFile: st
     : interrupted)
   process.once('beforeExit', onIdle)
   try {
-    const app = await Promise.race([
-      loadApp(location),
-      startup.shutdown.then(() => { throw startup.signal.reason }),
-    ])
-    loading = false
-    startup.signal.throwIfAborted()
-    const running = await holdProcessWhile(() => app.start({ signal: startup.signal }))
+    let running: RunningApp
+    try {
+      const start = await Promise.race([
+        loadApp(location),
+        startup.shutdown.then(() => { throw startup.signal.reason }),
+      ])
+      loading = false
+      startup.signal.throwIfAborted()
+      running = await holdProcessWhile(() => start({ signal: startup.signal }))
+    } catch (error) {
+      if (error === interrupted) return
+      throw error
+    }
     await startup.shutdown
     await holdProcessWhile(() => running.stop())
-  } catch (error) {
-    if (error !== interrupted) throw error
   } finally {
     startup.dispose()
     process.off('beforeExit', onIdle)

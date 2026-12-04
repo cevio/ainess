@@ -1,6 +1,8 @@
 import { isPromise } from 'node:util/types'
-import { importModules, parseFileRoute, scanModules, type LoadModulesOptions } from '@ainess/loader'
-import { RpcError, RpcMode, rpcPayloadLimit, type RpcMethod } from '@ainess/rpc'
+import {
+  createFileRouteParser, importModules, scanModules, type FileRouteSegment, type LoadModulesOptions,
+} from '@ainess/loader'
+import { prepareRpcMethod, RpcError, type RpcMode, type RpcMethod } from '@ainess/rpc'
 import { captureFiberScope, watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context, Inject } from '@deepseek-ai/cordis'
 
@@ -20,7 +22,7 @@ export interface MicroControllerDirectoryOptions extends MicroControllersOptions
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    readonly microControllers: readonly RpcMethod[]
+    readonly microControllers: readonly Readonly<RpcMethod>[]
   }
 }
 
@@ -40,47 +42,39 @@ function controllerError(file: string, cause: unknown): Error {
   return new Error(`Failed to load Micro controller ${file}${detail}`, { cause })
 }
 
-function methodName(stem: string, prefix: string, source: string): string {
-  const segments = parseFileRoute(stem, { prefix, source })
-  const name = segments.map((segment) => {
+function methodName(segments: readonly FileRouteSegment[]): string {
+  return segments.map((segment) => {
     if (segment.kind !== 'static') throw new TypeError('Micro controller paths must use static segments')
     return segment.value
   }).join('.') || 'index'
-  rpcPayloadLimit(name)
-  return name
 }
 
-function createMethod(name: string, value: unknown): RpcMethod {
+function synchronousDefinition(value: unknown): unknown {
   if (isPromise(value)) {
     void value.catch(() => {})
     throw new TypeError('A controller factory must return its definition synchronously')
   }
-  if (typeof value !== 'object' || value === null || !('mode' in value)) {
-    throw new TypeError('A controller must specify an RPC mode')
-  }
-  const { mode } = value
-  if (typeof mode !== 'number' || !Number.isInteger(mode) || mode < RpcMode.Unary || mode > RpcMode.Bidi) {
-    throw new TypeError('A controller must specify a valid RPC mode')
-  }
-  const handle = 'handle' in value ? value.handle : undefined
-  if (typeof handle !== 'function') throw new TypeError('A controller must provide a handle function')
-  return { name, mode, handle } as RpcMethod
+  return value
 }
 
 export async function loadMicroControllers(
   ctx: Context,
   { directory, extensions, prefix = '' }: MicroControllersOptions,
-): Promise<readonly RpcMethod[]> {
+): Promise<readonly Readonly<RpcMethod>[]> {
   if (typeof prefix !== 'string' || /^\.|\.\.|\.$|\//.test(prefix)) {
     throw new TypeError('Micro controller prefix must use non-empty dot-separated segments')
   }
   const routePrefix = prefix ? `/${prefix.replaceAll('.', '/')}` : ''
-  if (prefix) {
-    try {
-      methodName('index', routePrefix, 'Micro controller prefix')
-    } catch (cause) {
-      throw controllerError('prefix', cause)
+  let parse: ReturnType<typeof createFileRouteParser>
+  let rootMethod: { name: string, prepare: ReturnType<typeof prepareRpcMethod> } | undefined
+  try {
+    parse = createFileRouteParser(routePrefix, 'Micro controller prefix')
+    if (prefix) {
+      const name = methodName(parse('index', 'Micro controller prefix'))
+      rootMethod = { name, prepare: prepareRpcMethod(name) }
     }
+  } catch (cause) {
+    throw controllerError('prefix', cause)
   }
 
   const loading = new AbortController()
@@ -119,15 +113,18 @@ export async function loadMicroControllers(
     })
   }, 'loadMicroControllers.prepare()')
 
+  const methods: Readonly<RpcMethod>[] = []
   try {
     checkLoading()
     const files = await scanModules({ directory, suffix: 'rpc', extensions })
     checkLoading()
     const sources = new Map<string, string>()
-    const names = files.map(({ stem, relativePath }) => {
+    const definitions = files.map(({ stem, relativePath }) => {
       let name: string
+      let prepare: ReturnType<typeof prepareRpcMethod>
       try {
-        name = methodName(stem, routePrefix, relativePath)
+        name = methodName(parse(stem, relativePath))
+        prepare = name === rootMethod?.name ? rootMethod.prepare : prepareRpcMethod(name)
       } catch (cause) {
         throw controllerError(relativePath, cause)
       }
@@ -136,7 +133,7 @@ export async function loadMicroControllers(
         throw new TypeError(`Duplicate RPC method "${name}" in ${previous} and ${relativePath}`)
       }
       sources.set(name, relativePath)
-      return name
+      return prepare
     })
 
     const modules = []
@@ -148,22 +145,22 @@ export async function loadMicroControllers(
       }, signal, { stopWaitingOnAbort: true })
       modules.push(module)
     }
-    const methods: RpcMethod[] = []
     for (const [index, { file, value: create }] of modules.entries()) {
       checkLoading()
       try {
-        methods.push(createMethod(names[index], create(ctx)))
+        methods.push(definitions[index](synchronousDefinition(create(ctx))))
       } catch (cause) {
-        checkLoading()
         throw controllerError(file.relativePath, cause)
       }
     }
-    checkLoading()
-    return methods
+  } catch (error) {
+    checkLoading(true)
+    throw error
   } finally {
     releasing = true
     await stopPreparing()
-    // Disposal or a dependency transition can occur while the temporary hooks are being released.
-    checkLoading(true)
   }
+  // A successful load must still belong to the current scope after releasing the hooks.
+  checkLoading(true)
+  return methods
 }

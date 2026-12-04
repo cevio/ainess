@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
+import { prepareRscHtmlScripts } from '@ainess/rsc/html'
 import { createElement, Suspense, use } from 'react'
-import { openRscHostDocument } from '../dist/document.js'
+import { defaultMaxInlineFlightBytes, openRscHostDocument } from '../dist/document.js'
 
 /** @typedef {import('@ainess/rsc').RscRenderStream} RscRenderStream */
 
@@ -36,6 +37,8 @@ const documentOptions = {
   browserBuilds: [],
   clientEntry: '/hydrate.js',
   decode,
+  maxInlineFlightBytes: defaultMaxInlineFlightBytes,
+  scripts: prepareRscHtmlScripts(),
   signal: new AbortController().signal,
   styles: [],
 }
@@ -140,10 +143,29 @@ test('limits deferred component scripts independently of the Flight budget', asy
   await assert.rejects(read(openRscHostDocument({
     ...documentOptions,
     layout: () => createElement('script', null, 'void 0'),
-    maxDeferredScriptBytes: 5,
+    scripts: prepareRscHtmlScripts({ maxDeferredScriptBytes: 5 }),
     open: [render('ok', () => { closed = true })],
   })), /script.*5 bytes/i)
   assert.ok(closed)
+})
+
+test('the original HTML conversion failure survives simultaneous request cancellation', async () => {
+  const caller = new AbortController()
+  const cancel = new Error('request cancelled')
+  const scripts = prepareRscHtmlScripts({ maxDeferredScriptBytes: 5 })
+  const html = read(openRscHostDocument({
+    ...documentOptions,
+    signal: caller.signal,
+    layout: () => createElement('script', null, 'void 0'),
+    open: [render('ok')],
+    scripts: { ...scripts, createCollector(placeholder) {
+      const collector = scripts.createCollector(placeholder)
+      collector.markup.once('error', () => caller.abort(cancel))
+      return collector
+    } },
+  }))
+  await assert.rejects(html, /script.*5 bytes/i)
+  assert.equal(caller.signal.reason, cancel)
 })
 
 test('writes view markup while the final Flight bytes are still pending', async () => {

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import dgram from 'node:dgram'
 import { EventEmitter, once } from 'node:events'
 import { syncBuiltinESMExports } from 'node:module'
 import { isIPv4 } from 'node:net'
@@ -71,6 +72,18 @@ test('binds and releases a listener with a registration-only adapter', async (t)
   assert.deepEqual(lifecycle, [listener.address.port, listener.address.port])
   const rebound = await RpcServer.listen(listener.address)
   await rebound.close()
+})
+
+test('an explicit null host does not fall back to the listener environment', async t => {
+  process.env.MICRO_HOST = '127.0.0.1'
+  const register = t.mock.fn(async () => ({ registered: [] }))
+  const listening = listenMicro({
+    host: JSON.parse('null'),
+    services: ['demo'],
+    registry: { localAddress: undefined, discovery: { register, async unregister() {} } },
+  })
+  await assert.rejects(listening.then(listener => listener.close()), { code: 'INVALID_ARGUMENT' })
+  assert.equal(register.mock.callCount(), 0)
 })
 
 test('shares the close task when a registrar synchronously reenters it', { timeout: 2000 }, async (t) => {
@@ -292,9 +305,11 @@ test('falls back to a LAN address when the Registry route uses a VPN benchmarkin
     vpn: [info('198.18.0.1')],
     ethernet: [info(local)],
   }))
+  const udp = t.mock.method(dgram, 'createSocket')
   syncBuiltinESMExports()
   t.after(async () => {
     mocked.mock.restore()
+    udp.mock.restore()
     syncBuiltinESMExports()
     await app.fiber.dispose()
   })
@@ -305,6 +320,7 @@ test('falls back to a LAN address when the Registry route uses a VPN benchmarkin
   await provideRegistry(t, app, {}, '::ffff:198.18.0.1')
   app.provide('microControllers', methods)
   await app.plugin(microListener, { services: ['demo'] }).await()
+  assert.equal(udp.mock.callCount(), 0)
 })
 
 test('a registration error rolls back the bound listener', async (t) => {

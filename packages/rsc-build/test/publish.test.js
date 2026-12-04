@@ -99,6 +99,33 @@ test('publication removes only staging when compilation fails or is cancelled', 
   assert.deepEqual(await readdir(directory), ['unrelated'])
 })
 
+test('publication preserves a compilation failure reported during cancellation', async t => {
+  const { directory, options } = await setup(t)
+  const cancellation = new AbortController()
+  const failed = new Error('compilation failed')
+  await assert.rejects(publishRscArtifact({ ...options, signal: cancellation.signal }, async staging => {
+    await compile(staging)
+    cancellation.abort(new Error('build cancelled'))
+    throw failed
+  }), error => error === failed)
+  assert.deepEqual(await readdir(directory), [])
+})
+
+test('publication reports the caller reason when native file writing observes cancellation', async t => {
+  const { directory, options } = await setup(t)
+  const cancellation = new AbortController()
+  const reason = new Error('stop writing artifacts')
+  await assert.rejects(publishDirectory(options.outputDir, async staging => {
+    cancellation.abort(reason)
+    await writeFile(join(staging, 'output.mjs'), 'export {}', { signal: cancellation.signal })
+  }, {
+    stagingPrefix: '.fixture-', signal: cancellation.signal,
+    outputExists: () => assert.fail('Output must not exist'),
+    cleanupFailed: () => assert.fail('Staging cleanup must succeed'),
+  }), error => error === reason)
+  assert.deepEqual(await readdir(directory), [])
+})
+
 test('publication rejects missing public files and symlink outputs', async (t) => {
   const { directory, options } = await setup(t)
   await assert.rejects(publishRscArtifact(options, async (staging) => ({

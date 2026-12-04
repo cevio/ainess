@@ -64,7 +64,7 @@ function copyProperties(value: object, copy: object, state: CopyState): void {
     } else if (state.comparison && descriptor.get) {
       const get = descriptor.get
       descriptor.get = () => {
-        const result: unknown = get.call(value)
+        const result: unknown = Reflect.apply(get, value, [])
         // Evaluate against the owned snapshot, then reuse the projection of any returned data node.
         return result !== null && typeof result === 'object' ? state.seen.get(result) ?? result : result
       }
@@ -193,7 +193,6 @@ export function equalParsedSnapshots(left: ParsedSnapshot<unknown>, right: Parse
 export function ownParsedSnapshot<T>(parsed: T): ParsedSnapshot<T> {
   const state: CopyState = { seen: new Map(), mutable: false }
   const value = copyValue(parsed, state) as Readonly<T>
-  if (Object.is(parsed, value) && !ArrayBuffer.isView(value)) Object.freeze(value)
   return {
     comparison: state.needsComparisonCopy
       ? copyValue(value, { seen: new Map(), mutable: false, comparison: true })

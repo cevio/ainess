@@ -1,5 +1,5 @@
 import { isUint8Array } from 'node:util/types'
-import { byteBody, errorFrame, frame, invalidProtocol, readOpenBody } from './messages.js'
+import { byteBody, checkedByteBody, errorFrame, frame, invalidProtocol, readOpenBody } from './messages.js'
 import type { MethodRegistry, RegisteredMethod } from './methods.js'
 import type { MessageModem } from './modem.js'
 import type { RpcPeer } from './peer.js'
@@ -66,9 +66,10 @@ export class IncomingCalls {
   #open({ id, flags, body }: Frame): void {
     const { name, data } = readOpenBody(body)
     const method = this.methods.get(name) ?? this.sharedMethods?.get(name)
-    this.modem.open(id, method?.mode === flags && flags !== RpcMode.Unary)
+    const matches = method?.mode === flags
+    this.modem.open(id, matches && flags !== RpcMode.Unary)
 
-    if (!method || method.mode !== flags) {
+    if (!matches) {
       const error = !method
         ? new RpcError('NOT_FOUND', `Unknown RPC method ${name}`)
         : new RpcError('INVALID_ARGUMENT', 'RPC call mode does not match its method')
@@ -94,9 +95,10 @@ export class IncomingCalls {
     try {
       const context = { data, signal, peer: this.peer }
       const response = method.mode === RpcMode.ClientStream || method.mode === RpcMode.Bidi
-        ? method.handle({ ...context, input: call.input! })
-        : method.handle(context)
-      const result = isUint8Array(response) ? response : await response
+        ? Reflect.apply(method.handle, method.receiver, [{ ...context, input: call.input! }])
+        : Reflect.apply(method.handle, method.receiver, [context])
+      const bytes = isUint8Array(response)
+      const result = bytes ? response : await response
       if (method.mode === RpcMode.ServerStream || method.mode === RpcMode.Bidi) {
         if (!result || !(Symbol.asyncIterator in result)) {
           throw new RpcError('INTERNAL', 'RPC method must return an async iterable of bytes')
@@ -106,8 +108,8 @@ export class IncomingCalls {
         })
         if (!signal.aborted) await this.modem.send(frame(FrameType.End, id))
       } else if (!signal.aborted) {
-        if (!isUint8Array(result)) throw new RpcError('INTERNAL', 'RPC method must return bytes')
-        const reply = frame(FrameType.End, id, byteBody(result))
+        if (!bytes && !isUint8Array(result)) throw new RpcError('INTERNAL', 'RPC method must return bytes')
+        const reply = frame(FrameType.End, id, checkedByteBody(result as Bytes))
         if (!this.modem.trySend(reply)) await this.modem.send(reply)
       }
     } catch (error) {

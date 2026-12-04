@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import fs, { type BigIntStats, type NoParamCallback, type TimeLike } from 'node:fs'
-import { lstat, mkdir, realpath, stat } from 'node:fs/promises'
+import { lstat, mkdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
+import { resolveModuleDirectory } from '@ainess/loader'
 import lockfile from 'proper-lockfile'
 import { readModelConfig, resolveModelSourcePaths, type ModelDirectoryConfig } from './config.js'
 import { writeModelDeclaration } from './declaration.js'
@@ -84,10 +86,9 @@ async function withDeclarationLock<T>(file: string, work: (assertLocked: () => P
   const path = generatedFileLockPath(selected.path, selected.stats)
   const lease = declarationLease(path)
   let compromised: Error | undefined
-  const release = await lockfile.lock(`${path}.${randomUUID()}`, {
+  const release = await acquireDeclarationLock(`${path}.${randomUUID()}`, {
     realpath: false,
     lockfilePath: path,
-    retries: { retries: 25, minTimeout: 25, maxTimeout: 500 },
     fs: lease.fs,
     onCompromised(error) { compromised = error },
   })
@@ -107,9 +108,23 @@ async function withDeclarationLock<T>(file: string, work: (assertLocked: () => P
   }
 }
 
-async function readModelSelection(config: ModelDirectoryConfig, directory: string | undefined) {
+async function acquireDeclarationLock(path: string, options: lockfile.LockOptions): Promise<() => Promise<void>> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await lockfile.lock(path, options)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ELOCKED' || attempt === 25) throw error
+      await delay(Math.min(25 * 2 ** attempt, 500))
+    }
+  }
+}
+
+async function scanModelSourcePaths(config: ModelDirectoryConfig, directory: string | undefined) {
   const files = directory === undefined ? [] : await scanModelFiles({ ...config.typegen, directory })
-  const relativePaths = files.map(file => file.relativePath)
+  return files.map(file => file.relativePath)
+}
+
+function modelSelection(config: ModelDirectoryConfig, relativePaths: readonly string[]) {
   return {
     sources: relativePaths.map(path => join(config.typegen.directory, path)),
     paths: runtimeModelPaths(relativePaths, config.loader),
@@ -122,7 +137,7 @@ interface DirectorySelection {
 }
 
 async function selectDirectory(location: string): Promise<DirectorySelection> {
-  const path = await realpath(location)
+  const path = await resolveModuleDirectory(location)
   return { path, stats: await stat(path, { bigint: true }) }
 }
 
@@ -158,9 +173,10 @@ export async function prepareModelBuild(location: string | URL): Promise<() => P
   }
   await assertCurrentSource()
   const file = await resolveGeneratedFile(output)
-  const { sources, paths, declaration } = await withDeclarationLock(file, async assertLocked => {
+  const { sourcePaths, paths, declaration } = await withDeclarationLock(file, async assertLocked => {
     await assertCurrentSource()
-    const { sources, paths } = await readModelSelection(config, modelDirectory?.path)
+    const sourcePaths = await scanModelSourcePaths(config, modelDirectory?.path)
+    const { sources, paths } = modelSelection(config, sourcePaths)
     const declaration = await writeModelDeclaration(file, dirname(lexicalOutput), sources, paths, {
       stageInParent: true,
       async beforeCommit() {
@@ -168,7 +184,7 @@ export async function prepareModelBuild(location: string | URL): Promise<() => P
         await assertLocked()
       },
     })
-    return { sources, paths, declaration }
+    return { sourcePaths, paths, declaration }
   })
   return async () => {
     await assertCurrentSource()
@@ -192,8 +208,8 @@ export async function prepareModelBuild(location: string | URL): Promise<() => P
       await assertRuntime()
       await writeModelManifest(selected.path, 'production', paths, async () => {
         await assertCurrentSource()
-        const currentSelection = await readModelSelection(config, modelDirectory?.path)
-        if (!isDeepStrictEqual(currentSelection.sources, sources)) {
+        const currentSourcePaths = await scanModelSourcePaths(config, modelDirectory?.path)
+        if (!isDeepStrictEqual(currentSourcePaths, sourcePaths)) {
           throw new Error('Model source files changed after preparing the build. Prepare and build again.')
         }
         await assertCurrentSource()
@@ -209,12 +225,16 @@ export async function watchModelTypes(
   reportError: (error: unknown) => void = console.error,
 ): Promise<() => Promise<void>> {
   const config = await readModelConfig(location)
-  return watchModelDirectory(config, async (file, directory, isCurrent) => {
+  return watchModelDirectory(config, async (file, directory, assertCurrent) => {
     await withDeclarationLock(file, async assertLocked => {
-      const { sources, paths } = await readModelSelection(config, directory)
-      if (!await isCurrent()) return
-      await writeModelDeclaration(file, dirname(config.typegen.output), sources, paths, { beforeCommit: assertLocked })
-      if (await isCurrent()) await writeModelManifest(config.loader.directory, 'development', paths, assertLocked)
+      const { sources, paths } = modelSelection(config, await scanModelSourcePaths(config, directory))
+      const beforeCommit = async () => {
+        await assertLocked()
+        await assertCurrent()
+      }
+      await assertCurrent()
+      await writeModelDeclaration(file, dirname(config.typegen.output), sources, paths, { beforeCommit })
+      await writeModelManifest(config.loader.directory, 'development', paths, beforeCommit)
     })
   }, reportError)
 }

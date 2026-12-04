@@ -1,7 +1,10 @@
 import { isPromise } from 'node:util/types'
-import { importModules, parseFileRoute, scanModules, type LoadModulesOptions, type ModuleFile } from '@ainess/loader'
+import {
+  createFileRouteParser, importModules, scanModules, type FileRouteSegment, type LoadModulesOptions, type ModuleFile,
+} from '@ainess/loader'
 import { captureFiberScope, normalizeInject, watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
+import { registerRoute } from './route.js'
 import type { WebSocketRoute } from './types.js'
 
 export type WebSocketRouteModule<State = undefined> = (ctx: Context) => WebSocketRoute<State>
@@ -28,8 +31,8 @@ function sourceError(file: string, cause: unknown): Error {
   return new Error(`Failed to load WebSocket route ${file}${detail}`, { cause })
 }
 
-function filePath(stem: string, prefix: string, source: string): string {
-  const parts = parseFileRoute(stem, { prefix, source })
+function encodePath(parts: readonly FileRouteSegment[]): string {
+  if (parts.length === 0) return ''
   const url = new URL('ws://localhost')
   url.pathname = '/' + parts.map((segment) => {
     if (segment.kind !== 'static') throw new TypeError('WebSocket file routes must use static path segments')
@@ -48,14 +51,13 @@ export async function loadWebSocketRoutes(
   ctx: Context,
   { directory, extensions, prefix = '' }: WebSocketRoutesOptions,
 ): Promise<void> {
-  if (typeof prefix !== 'string') throw new TypeError('WebSocket route prefix must be a string')
-  if (prefix) {
-    try {
-      filePath('index', prefix, 'prefix')
-    } catch (cause) {
-      throw sourceError('prefix', cause)
-    }
+  let encodedPrefix: string
+  try {
+    encodedPrefix = encodePath(createFileRouteParser(prefix, 'prefix')('index', 'prefix'))
+  } catch (cause) {
+    throw sourceError('prefix', cause)
   }
+  const parseRoute = createFileRouteParser()
 
   const { fiber } = ctx
   const loading = new AbortController()
@@ -92,7 +94,7 @@ export async function loadWebSocketRoutes(
       const { stem, relativePath } = file
       let path: string
       try {
-        path = filePath(stem, prefix, relativePath)
+        path = encodedPrefix + encodePath(parseRoute(stem, relativePath)) || '/'
       } catch (cause) {
         throw sourceError(relativePath, cause)
       }
@@ -132,7 +134,7 @@ export async function loadWebSocketRoutes(
       for (const { file, path, endpoint } of routes) {
         check()
         try {
-          yield ctx.websocket.route(path, endpoint)
+          yield ctx.websocket[registerRoute](path, endpoint)
         } catch (cause) {
           throw sourceError(file, cause)
         }

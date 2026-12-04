@@ -2,7 +2,7 @@ import { registry, type RegistrationRequest, type RegistryOptions, type RpcAddre
 import { registryServer } from '@ainess/registry-server'
 import { waitForFiberActivation, watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context, Fiber } from '@deepseek-ai/cordis'
-import { createMicroClient } from './client.js'
+import { createMicroClient, createRegistryMicroClient } from './client.js'
 import type { MicroClient, MicroOptions } from './client.js'
 import { microControllers, type MicroControllerDirectoryOptions } from './controllers.js'
 
@@ -39,7 +39,7 @@ const microClient = {
   inject: ['registryClient'],
   async apply(ctx: Context, { services, ...options }: Omit<MicroWithRegistryOptions, 'controllers'>) {
     await ctx.effect(async () => {
-      const client = createMicroClient({ ...options, discovery: ctx.registryClient.discovery })
+      const client = createRegistryMicroClient(ctx.registryClient, options)
       try {
         if (services !== undefined) ctx.provide('microServices', services)
         ctx.provide('micro', client)

@@ -6,10 +6,10 @@ import {
   constants, createBrotliCompress, createBrotliDecompress, createDeflate, createGunzip, createGzip, createInflate,
 } from 'node:zlib'
 import type { HttpHandler, HttpPrepare } from '@ainess/http'
-import { createRscHtmlOrderTransform, isRscDeferredScriptLimit, type RscHtmlOrderOptions } from '@ainess/rsc/html'
+import { prepareRscHtmlScripts, type RscHtmlScriptOptions, type RscHtmlScripts } from '@ainess/rsc/html'
 import { nextNavigationRequest } from './request.js'
 
-export type RscNextContentFirstOptions = Pick<RscHtmlOrderOptions, 'maxDeferredScriptBytes'>
+export type RscNextContentFirstOptions = RscHtmlScriptOptions
 
 const representationHeaders = new Set([
   'content-length', 'etag', 'last-modified', 'content-md5', 'digest', 'content-digest', 'repr-digest',
@@ -64,7 +64,7 @@ function compression(encoding: string) {
 }
 
 function attachResponse(
-  response: ServerResponse, method: string | undefined, options: RscNextContentFirstOptions,
+  response: ServerResponse, method: string | undefined, scripts: RscHtmlScripts,
 ) {
   const writeHead = response.writeHead.bind(response)
   const write = response.write.bind(response)
@@ -98,7 +98,7 @@ function attachResponse(
     }
     const encoding = headValues(headers, 'content-encoding').at(-1) ?? response.getHeader('content-encoding') ?? ''
     const { decode, encode } = compression(String(encoding).trim().toLowerCase())
-    const html = createRscHtmlOrderTransform({ ...options, preserveScriptPositions: true })
+    const html = scripts.createOrderTransform({ preserveScriptPositions: true })
     const source = new PassThrough()
     input = source
     Object.defineProperties(response, {
@@ -139,33 +139,47 @@ function attachResponse(
     })
   }
 
-  response.writeHead = ((status, reason?: string | HeadHeaders, explicit?: HeadHeaders) => {
+  function orderHead(headers: HeadHeaders | undefined, contentType: OutgoingHttpHeader | undefined) {
+    if (method !== 'HEAD') start(headers, contentType)
+    orderingHtml = true
+    const trailers = headValues(headers, 'trailer')
+    if (!trailers.length) trailers.push(response.getHeader('trailer') ?? '')
+    const retained = trailers.join(',').split(',').map(name => name.trim())
+      .filter(name => name && !representationHeaders.has(name.toLowerCase()))
+    for (const name of representationHeaders) response.removeHeader(name)
+    response.removeHeader('trailer')
+    if (retained.length && method !== 'HEAD') response.setHeader('trailer', retained.join(', '))
+    if (pendingTrailers) addTrailers(filterTrailers(pendingTrailers))
+  }
+
+  const handleWriteHead = ((status, reason?: string | HeadHeaders, explicit?: HeadHeaders) => {
     const headers = typeof reason === 'string' ? explicit : reason ?? explicit
     let outgoing = headers
     if (!response.headersSent) {
       const contentType = headValues(headers, 'content-type').at(-1) ?? response.getHeader('content-type')
       if (canOrderHtml(status, contentType)) {
-        if (method !== 'HEAD') start(headers, contentType)
-        orderingHtml = true
-        const trailers = headValues(headers, 'trailer')
-        if (!trailers.length) trailers.push(response.getHeader('trailer') ?? '')
-        const retained = trailers.join(',').split(',').map(name => name.trim())
-          .filter(name => name && !representationHeaders.has(name.toLowerCase()))
-        for (const name of representationHeaders) response.removeHeader(name)
-        response.removeHeader('trailer')
-        if (retained.length && method !== 'HEAD') response.setHeader('trailer', retained.join(', '))
-        if (pendingTrailers) addTrailers(filterTrailers(pendingTrailers))
+        orderHead(headers, contentType)
         outgoing = filterHead(headers)
       }
       pendingTrailers = undefined
     }
     return typeof reason === 'string' ? writeHead(status, reason, outgoing) : writeHead(status, outgoing)
   }) as ServerResponse['writeHead']
+  response.writeHead = handleWriteHead
 
   function commitHtmlHeaders() {
-    if (!response.headersSent && canOrderHtml(response.statusCode, response.getHeader('content-type'))) {
-      response.writeHead(response.statusCode, response.statusMessage)
+    if (response.headersSent) return
+    const { statusCode, statusMessage } = response
+    const contentType = response.getHeader('content-type')
+    if (!canOrderHtml(statusCode, contentType)) return
+    if (response.writeHead !== handleWriteHead) {
+      // A wrapper may change the status or outgoing headers before delegating.
+      response.writeHead(statusCode, statusMessage)
+      return
     }
+    orderHead(undefined, contentType)
+    pendingTrailers = undefined
+    writeHead(statusCode, statusMessage)
   }
 
   response.write = ((...args: unknown[]) => {
@@ -199,17 +213,14 @@ function attachResponse(
 
 /** Orders HTML on the existing HTTP listener, including the native Next script tags. */
 export function withRscNextContentFirst(prepare: HttpPrepare, options: RscNextContentFirstOptions = {}): HttpPrepare {
-  const { maxDeferredScriptBytes } = options
-  if (!isRscDeferredScriptLimit(maxDeferredScriptBytes)) {
-    throw new TypeError('The Next HTML deferred script limit must be a positive safe integer')
-  }
+  const scripts = prepareRscHtmlScripts(options)
   return async (...args) => {
     const prepared = await prepare(...args)
     const installed = new WeakSet<ServerResponse>()
     const wrap = (handle: HttpHandler): HttpHandler => (request, response) => {
       if (!installed.has(response)) {
         installed.add(response)
-        attachResponse(response, request.method, { maxDeferredScriptBytes })
+        attachResponse(response, request.method, scripts)
       }
       const navigation = request.method === 'GET' && request.headers.rsc === '1'
       return nextNavigationRequest.run(navigation, () => handle.call(prepared, request, response))

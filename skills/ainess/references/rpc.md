@@ -8,7 +8,7 @@
 
 调用选项 `onResponse` 可观察首个成功响应，`onFailure` 可观察已开始调用的失败来源、本端 `OPEN` 提交时间和流式响应是否已开始。由调用信号取消时，RPC 错误的 `cause` 保留信号原因。调用方通过 Promise 或迭代器接收调用结果。 [RPC 调用选项](https://github.com/cevio/ainess/blob/main/packages/rpc/README.md#发起调用)
 
-已有调用时限的上层可以通过 `openDeadline: { at, cause? }` 传入基于本进程 `performance.now()` 的绝对发送时限。RPC 在提交 `OPEN` 前检查此时限和 `timeoutMs`，过期帧直接丢弃。等待队列期间用 `timeoutMs` 或 `signal` 管理主动取消。 [RPC 调用选项](https://github.com/cevio/ainess/blob/main/packages/rpc/README.md#发起调用)
+已有调用时限的上层可以通过 `openDeadline: { at, cause? }` 传入基于本进程 `performance.now()` 的绝对发送时限。RPC 在提交 `OPEN` 前检查此时限和 `timeoutMs`，过期帧直接丢弃。等待队列期间用 `timeoutMs` 或 `signal` 管理主动取消。拨号时配置 `defaultTimeoutMs` 可为该端点后续发起的请求和响应流提供默认时限，每次调用也可显式覆盖。 [RPC 调用选项](https://github.com/cevio/ainess/blob/main/packages/rpc/README.md#发起调用)
 
 成功响应须在 `timeoutMs` 的单调时限内被接纳，包括同步 `beforeResponse` 检查耗时。检查抛错时按检查失败处理。`openDeadline` 只约束初始请求的发送。
 
@@ -18,7 +18,9 @@
 
 按大小分批编码时使用 `rpcPayloadLimit(method?)` 取得当前协议的载荷上限。传方法名计算初始请求的可用字节数，省略时计算单个流元素或单响应的上限。 [RPC 接口](https://github.com/cevio/ainess/blob/main/packages/rpc/README.md#接口)
 
-用 `isRpcDialAddress(value)` 检查拨号地址的非空白主机与 1 至 65,535 的整数端口。用 `rpcAddressKey(address)` 按原始主机及端口比较两个地址。监听端可使用端口 0 让系统分配端口。
+用 `prepareRpcDialAddress(value)` 校验非空白主机与 1 至 65,535 的整数端口，生成可重复拨号的只读地址。无效字段抛出 `TypeError`，`RpcPeer.connect()` 收到非法地址时以 `INVALID_ARGUMENT` 拒绝。完整但不兼容的 HELLO 同样以 `INVALID_ARGUMENT` 拒绝。用 `rpcAddressKey(address)` 按原始主机及端口比较两个地址。监听端须显式提供主机字符串和 0 至 65,535 的整数端口，端口 0 由系统分配，空字符串表示通配监听。
+
+动态加载方法时，先用 `prepareRpcMethod(name)` 校验名称，导入后把 `{ mode, handle }` 交给返回的函数生成可注册的冻结方法，RPC 直接调用已捕获的处理函数，接收者是传给准备函数的定义对象。
 
 响应流在首次读取时启动，提前结束迭代时取消对应调用。长时间复用连接时可通过 `remainingOutgoingCallIds` 识别调用 ID 耗尽并安排换连，等在途工作结束再关闭旧端点。本地 ID 分配失败以 `RpcCallIdsExhaustedError` 报告，其 `code` 为 `RESOURCE_EXHAUSTED`。Registry 和业务 RPC 的通信双方须使用相同的 `HELLO` 布局。 [发现地址后直连](registry-client.md) · [按服务名调用](micro.md)
 

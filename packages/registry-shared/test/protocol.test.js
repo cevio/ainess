@@ -13,6 +13,7 @@ import {
   parseRegistryPickResponse,
   parseServiceQuery,
   parseUnregisterResponse,
+  prepareRegistryRegistration,
   registryAddressKey,
   registryMethods,
 } from '@ainess/registry-shared'
@@ -94,4 +95,17 @@ test('a registration at the frame boundary can still be withdrawn', () => {
   const oversized = { ...address, services: [service + 's'] }
   assert.throws(() => parseRegistration(oversized), /bytes/)
   assert.throws(() => encodeRegistryRegistration(oversized), /bytes/)
+})
+
+test('prepared registration owns its service list and reuses private encoding', t => {
+  const request = { host: 'localhost', port: 8_080, services: ['orders', 'orders'] }
+  const stringify = t.mock.method(JSON, 'stringify')
+  const prepared = prepareRegistryRegistration(request)
+  request.services[0] = 'replacement'
+  const bytes = encodeRegistryRegistration(prepared)
+  bytes.fill(0)
+  assert.deepEqual(decodeRegistryMessage(encodeRegistryRegistration(prepared)), {
+    host: 'localhost', port: 8_080, services: ['orders'],
+  })
+  assert.equal(stringify.mock.calls.filter(({ arguments: [value] }) => value === prepared).length, 1)
 })

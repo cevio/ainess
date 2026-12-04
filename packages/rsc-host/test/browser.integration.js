@@ -233,7 +233,9 @@ test('the public host renders independent builds on one page and invokes their f
   const dirs = published.map(release => release.directory)
   const assets = await buildBrowserAssets()
 
-  for (const [transport, openBuilds] of /** @type {const} */ ([['Worker', openWorkers], ['Micro', openMicro]])) {
+  for (const [transport, openBuilds, omitAbortSignalAny] of /** @type {const} */ ([
+    ['Worker', openWorkers, false], ['Micro', openMicro, false], ['Worker without AbortSignal.any', openWorkers, true],
+  ])) {
     await t.test(transport, async subtest => {
       /** @type {(() => Promise<void>) | undefined} */
       let stopApplication
@@ -263,6 +265,7 @@ test('the public host renders independent builds on one page and invokes their f
       stopApplication = app.stop
       const page = await browser.newPage()
       closePage = () => page.close()
+      if (omitAbortSignalAny) await page.addInitScript(() => { Reflect.deleteProperty(AbortSignal, 'any') })
       await page.route(runtimeOrigin + '/**', route => {
         const path = new URL(route.request().url()).pathname
         const body = path === '/host/hydrate.mjs' ? assets.get(path) : undefined
@@ -299,6 +302,21 @@ test('the public host renders independent builds on one page and invokes their f
       await page.waitForLoadState('load')
       assert.ok(navigation)
       assert.ok(navigation.ok())
+      if (omitAbortSignalAny) {
+        await page.waitForFunction(() => Boolean(window.rscHost), undefined, { timeout: 5_000 }).catch(error => {
+          if (errors.length) assert.fail(errors.join('\n'))
+          throw error
+        })
+        const result = await page.evaluate(async () => {
+          const caller = new AbortController()
+          const reason = new Error('cancel the page request')
+          const update = window.rscHost.navigate('/?label=Cancelled', { signal: caller.signal })
+          const original = update.then(() => false, failure => failure === reason)
+          caller.abort(reason)
+          return { missingAny: Reflect.get(AbortSignal, 'any') === undefined, originalReason: await original }
+        })
+        assert.deepEqual(result, { missingAny: true, originalReason: true })
+      }
       const html = await navigation.text()
       const lastSection = html.lastIndexOf('</section>')
       const sectionIds = [...html.matchAll(/<section id="([^"]+)"/g)].map(match => match[1])
@@ -403,6 +421,10 @@ test('the public host renders independent builds on one page and invokes their f
       })
       assert.equal(stale.status, 404)
       await stale.body?.cancel()
+      if (omitAbortSignalAny) {
+        await page.evaluate(() => window.rscHost.unmount())
+        assert.equal(await page.locator('#ainess-rsc-root').textContent(), '')
+      }
     })
   }
 })

@@ -24,28 +24,46 @@ class RegistryStatusError extends Error {
 function registryUrl(registry: string): URL {
   const url = new URL(registry)
   if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new TypeError('Use an HTTP npm registry URL')
+  if (url.username || url.password) throw new TypeError('An npm registry URL with credentials is not supported')
   if (!url.pathname.endsWith('/')) url.pathname += '/'
   return url
 }
 
+const transientRegistryErrors = new Set([
+  'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'EAI_AGAIN',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_SOCKET',
+])
+
+function transientRegistryFailure(error: unknown): boolean {
+  if (error instanceof RegistryStatusError) {
+    return error.status === 408 || error.status === 429 || error.status >= 500
+  }
+  if (error instanceof DOMException && error.name === 'TimeoutError') return true
+  if (!(error instanceof TypeError)) return false
+  const cause: unknown = error.cause
+  return cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
+    && transientRegistryErrors.has(cause.code)
+}
+
 async function request<T>(registry: URL, name: string, spec?: string): Promise<T> {
   const address = encodeURIComponent(name) + (spec ? '/' + encodeURIComponent(spec) : '')
-  try {
-    const fetchMetadata = () => fetch(new URL(address, registry), {
+  const fetchMetadata = async (): Promise<T> => {
+    const response = await fetch(new URL(address, registry), {
       headers: { Accept: spec ? 'application/json' : 'application/vnd.npm.install-v1+json' },
       signal: AbortSignal.timeout(15_000),
     })
-    let response = await fetchMetadata().catch(() => undefined)
-    if (!response || response.status === 408 || response.status === 429 || response.status >= 500) {
-      await response?.body?.cancel().catch(() => {})
-      await delay(250)
-      response = await fetchMetadata()
-    }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {})
       throw new RegistryStatusError(response.status)
     }
-    return await response.json() as T
+    return response.json() as Promise<T>
+  }
+  try {
+    return await fetchMetadata().catch(async (error: unknown) => {
+      if (!transientRegistryFailure(error)) throw error
+      await delay(250)
+      return fetchMetadata()
+    })
   } catch (cause) {
     throw new Error(`Could not read ${name}${spec ? '@' + spec : ''} from the npm registry`, { cause })
   }
@@ -74,9 +92,9 @@ interface Conflict {
 function requirements(
   name: string,
   resolved: ReadonlyMap<string, PublishedVersion>,
-  latest: ReadonlyMap<string, PublishedVersion>,
+  reactRuntime: readonly string[],
 ): Requirement[] {
-  const runtime = name === 'react' ? reactFamily.filter(member => latest.has(member)) : [name]
+  const runtime = name === 'react' ? reactRuntime : [name]
   const result: Requirement[] = []
   for (const member of runtime) {
     for (const [owner, entry] of resolved) {
@@ -86,9 +104,6 @@ function requirements(
         if (range !== undefined) result.push({ owner, range })
       }
     }
-  }
-  if (name === 'react') {
-    for (const member of runtime) result.push({ owner: member, range: '<=' + latest.get(member)!.version })
   }
   const react = resolved.get('react')
   if (react && name !== 'react' && reactFamily.includes(name)) result.push({ owner: 'react', range: react.version })
@@ -128,7 +143,7 @@ async function* compatibleVersions(
   if (exact) {
     if (!semver.eq(exact, latest.version) && matches(exact)) {
       const entry = await metadata.version(name, exact)
-      if (entry && supportsNode(entry)) yield entry
+      if (entry && (entry.version === exact || matches(entry.version)) && supportsNode(entry)) yield entry
     }
     return
   }
@@ -138,7 +153,7 @@ async function* compatibleVersions(
     && matches(version) && supportsNode(releases[version]))
   for (const version of semver.rsort(candidates)) {
     const entry = await metadata.version(name, version)
-    if (entry && supportsNode(entry)) yield entry
+    if (entry && (entry.version === version || matches(entry.version)) && supportsNode(entry)) yield entry
   }
 }
 
@@ -152,17 +167,20 @@ export async function resolveVersions(
   registry = process.env.npm_config_registry ?? process.env.NPM_CONFIG_REGISTRY ?? 'https://registry.npmjs.org/',
 ): Promise<ReadonlyMap<string, string>> {
   const url = registryUrl(registry)
-  const latest = new Map(await Promise.all([...new Set(names)].map(async name =>
+  const latest = new Map(await Promise.all(names.map(async name =>
     [name, await readVersion(url, name, 'latest')] as const)))
   const resolved = new Map<string, PublishedVersion>()
   const metadata = registryMetadata(url)
   const adapters = [...latest.keys()].filter(name => name.startsWith('@ainess/') && !sharedAiness.includes(name))
   const order = [...new Set([...adapters, ...sharedAiness, 'next', ...reactFamily, ...reactTypes, ...latest.keys()])]
     .filter(name => latest.has(name))
+  const reactRuntime = reactFamily.filter(member => latest.has(member))
+  const reactCaps = reactRuntime.map(owner => ({ owner, range: '<=' + latest.get(owner)!.version }))
 
-  function assignedConflict(): Conflict | undefined {
+  function assignedConflict(owner: string, candidate: PublishedVersion): Conflict | undefined {
+    const introduced = new Map([[owner, candidate]])
     for (const [name, { version }] of resolved) {
-      const failed = requirements(name, resolved, latest).filter(({ range }) => !semver.satisfies(version, range))
+      const failed = requirements(name, introduced, reactRuntime).filter(({ range }) => !semver.satisfies(version, range))
       if (failed.length) return {
         packages: new Set([name, ...failed.map(({ owner }) => owner)]),
         error: noCompatibleVersion(name, failed),
@@ -173,7 +191,8 @@ export async function resolveVersions(
   async function select(index: number): Promise<Conflict | undefined> {
     const name = order[index]
     if (name === undefined) return
-    const ranges = requirements(name, resolved, latest)
+    const ranges = requirements(name, resolved, reactRuntime)
+    if (name === 'react') ranges.push(...reactCaps)
     const exact = ranges.find(({ range }) => semver.valid(range))
     const incompatible = exact && ranges.find(({ range }) => !semver.satisfies(exact.range, range))
     if (exact && incompatible) return {
@@ -184,7 +203,7 @@ export async function resolveVersions(
     let failure: Error | undefined
     for await (const candidate of compatibleVersions(metadata, name, latest.get(name)!, ranges)) {
       resolved.set(name, candidate)
-      const conflict = assignedConflict() ?? await select(index + 1)
+      const conflict = assignedConflict(name, candidate) ?? await select(index + 1)
       if (!conflict) return
       resolved.delete(name)
       // Releases unrelated to the conflict cannot fix this branch.

@@ -1,5 +1,6 @@
 import { addAbortListener } from 'node:events'
-import { hasStandardSchemaValidator } from '@ainess/runtime'
+import { captureStandardSchemaValidator } from '@ainess/runtime'
+import { isAbortFromSignal } from '@ainess/runtime/abort'
 import {
   decodeWebSocketFrame,
   encodeWebSocketFrame,
@@ -99,16 +100,17 @@ export interface WebSocketEndpointOptions<
 
 type CallFrame = Extract<WebSocketFrame, { type: 'call' }>
 type EventFrame = Extract<WebSocketFrame, { type: 'event' }>
+type Validator = StandardSchemaV1['~standard']['validate']
 
 interface PreparedMethod {
   readonly mode: WebSocketMethodMode
-  readonly schema?: StandardSchemaV1
-  readonly inputSchema?: StandardSchemaV1
+  readonly validate?: Validator
+  readonly validateInput?: Validator
   readonly handle: (data: unknown, ctx: WebSocketMethodContext<unknown> & { input?: AsyncIterable<unknown> }) => unknown
 }
 
 interface PreparedEvent {
-  readonly schema?: StandardSchemaV1
+  readonly validate?: Validator
   readonly handle: (data: unknown, ctx: WebSocketEndpointContext<unknown>) => MaybePromise<void>
 }
 
@@ -131,11 +133,11 @@ function definition(value: unknown, name: string): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-function schemaOption(schema: unknown, name: string): StandardSchemaV1 | undefined {
-  if (schema !== undefined && !hasStandardSchemaValidator(schema)) {
-    throw new TypeError(`${name} must implement Standard Schema`)
-  }
-  return schema as StandardSchemaV1 | undefined
+function schemaOption(schema: unknown, name: string): Validator | undefined {
+  if (schema === undefined) return undefined
+  const validator = captureStandardSchemaValidator(schema as StandardSchemaV1)
+  if (!validator) throw new TypeError(`${name} must implement Standard Schema`)
+  return validator
 }
 
 function prepareMethod(name: string, entry: unknown): PreparedMethod {
@@ -148,37 +150,32 @@ function prepareMethod(name: string, entry: unknown): PreparedMethod {
   }
   return {
     mode,
-    schema: schemaOption(schema, `${name} schema`),
-    inputSchema: schemaOption(inputSchema, `${name} inputSchema`),
+    validate: schemaOption(schema, `${name} schema`),
+    validateInput: schemaOption(inputSchema, `${name} inputSchema`),
     handle: handle as PreparedMethod['handle'],
   }
 }
 
-function prepareMethods(value: unknown): ReadonlyMap<string, PreparedMethod> {
-  return new Map(Object.entries(definition(value ?? {}, 'WebSocket methods')).map(([name, entry]) => {
+function prepareMethods(value: unknown = {}): ReadonlyMap<string, PreparedMethod> {
+  return new Map(Object.entries(definition(value, 'WebSocket methods')).map(([name, entry]) => {
     if (!name) throw new TypeError('A WebSocket method name is required')
     return [name, prepareMethod(name, entry)]
   }))
 }
 
-function prepareEvents(value: unknown): ReadonlyMap<string, PreparedEvent> {
+function prepareEvents(value: unknown = {}): ReadonlyMap<string, PreparedEvent> {
   const events = new Map<string, PreparedEvent>()
-  for (const [name, entry] of Object.entries(definition(value ?? {}, 'WebSocket events'))) {
+  for (const [name, entry] of Object.entries(definition(value, 'WebSocket events'))) {
     const { schema, handle } = definition(entry, `Event ${name}`)
     if (!name || typeof handle !== 'function') throw new TypeError(`Invalid WebSocket event ${JSON.stringify(name)}`)
-    events.set(name, { schema: schemaOption(schema, `${name} schema`), handle: handle as PreparedEvent['handle'] })
+    events.set(name, { validate: schemaOption(schema, `${name} schema`), handle: handle as PreparedEvent['handle'] })
   }
   return events
 }
 
-async function validate(schema: StandardSchemaV1 | undefined, data: unknown, signal: AbortSignal) {
-  signal.throwIfAborted()
-  if (!schema) return data
-  const validation = schema['~standard'].validate(data)
-  const result = 'then' in validation ? await waitWithAbort(validation, signal) : validation
-  signal.throwIfAborted()
-  if (result.issues) throw new WebSocketEndpointError('INVALID_PARAMS', result.issues[0]?.message)
-  return result.value
+function isEndpointCancellation(error: unknown, signal: AbortSignal, connectionSignal: AbortSignal): boolean {
+  return isAbortFromSignal(error, signal)
+    || (connectionSignal !== signal && isAbortFromSignal(error, connectionSignal))
 }
 
 // Awaiting a chained continuation observes the same rejection as awaiting next() directly.
@@ -213,6 +210,7 @@ async function runMiddlewares(
   middlewares: readonly WebSocketEndpointMiddleware<unknown>[],
   ctx: WebSocketMiddlewareContext<unknown>,
   handle: () => MaybePromise<void>,
+  report: (error: unknown) => Promise<void>,
   trackDetached?: (pending: Promise<void>) => void,
 ): Promise<boolean> {
   let invoked = false
@@ -246,8 +244,16 @@ async function runMiddlewares(
       returned = true
       // Events share an ordered queue. Method failures cancel their own downstream work.
       if (downstream) {
-        if (ctx.kind === 'event') await downstream.catch(() => {})
-        else if (!settled) trackDetached?.(downstream)
+        const failure = (cause: unknown) => {
+          if (!observed.rejection && cause !== error && !isEndpointCancellation(cause, ctx.signal, ctx.connection.signal)) {
+            void report(cause)
+          }
+        }
+        if (ctx.kind === 'event') await downstream.catch(failure)
+        else {
+          if (!settled) trackDetached?.(downstream)
+          void downstream.catch(failure)
+        }
       }
       throw error
     }
@@ -364,9 +370,9 @@ class EndpointSession {
   private async execute({ id, name, data }: CallFrame, method: PreparedMethod, call: Invocation) {
     const { signal } = call.controller
     try {
-      const parsed = await validate(method.schema, data, signal)
+      const parsed = await this.validate(method.validate, data, signal)
       const ctx = { ...this.context, signal }
-      const input = call.input && this.readInput(call.input, method.inputSchema, signal)
+      const input = call.input && this.readInput(call.input, method.validateInput, signal)
       const streaming = hasStreamingOutput(method.mode)
       let result: unknown
       const invocation: WebSocketMiddlewareContext<unknown> = { ...ctx, kind: 'method', name, data: parsed }
@@ -374,15 +380,18 @@ class EndpointSession {
         result = await method.handle(parsed, input ? { ...ctx, input } : ctx)
         if (!streaming) return
         const source = result as AsyncIterable<unknown>
+        const connectionSignal = this.context.connection.signal
         if (signal.aborted) {
           // As with an interrupted pump, start cleanup without reading or holding the call slot.
-          void Promise.resolve().then(() => source[Symbol.asyncIterator]().return?.()).catch(this.report)
+          void Promise.resolve().then(() => source[Symbol.asyncIterator]().return?.()).catch(error => {
+            if (!isEndpointCancellation(error, signal, connectionSignal)) return this.report(error)
+          })
           return
         }
-        await pumpWebSocketStream(source, signal, (data) => {
-          return this.send({ type: 'chunk', id, data })
+        await pumpWebSocketStream(source, signal, data => this.send({ type: 'chunk', id, data }), error => {
+          if (!isAbortFromSignal(error, connectionSignal)) return this.report(error)
         })
-      }, (downstream) => {
+      }, this.report, (downstream) => {
         call.pendingWork++
         const settle = () => this.finishWork(call)
         void downstream.then(settle, settle)
@@ -393,17 +402,42 @@ class EndpointSession {
       call.input?.discard()
       await this.send(streaming ? { type: 'end', id } : { type: 'result', id, data: result })
     } catch (cause) {
-      if (signal.aborted) return
+      const connectionSignal = this.context.connection.signal
+      if (signal.aborted || connectionSignal.aborted) {
+        if (!isEndpointCancellation(cause, signal, connectionSignal)) void this.report(cause)
+        return
+      }
       const error = cause instanceof WebSocketEndpointError ? cause : new WebSocketEndpointError('INTERNAL_ERROR')
       this.cancel(id, call, error)
-      if (!this.context.connection.signal.aborted) await this.sendError(id, cause)
+      await this.sendError(id, cause)
     }
   }
 
-  private async *readInput(
-    input: BufferedMessages<unknown>, schema: StandardSchemaV1 | undefined, signal: AbortSignal,
-  ) {
-    for await (const data of input) yield await validate(schema, data, signal)
+  private async validate(validator: Validator | undefined, data: unknown, signal: AbortSignal) {
+    signal.throwIfAborted()
+    if (!validator) return data
+    let result = validator(data)
+    if ('then' in result) {
+      const pending = Promise.resolve(result)
+      try {
+        result = await waitWithAbort(pending, signal)
+      } catch (error) {
+        if (isAbortFromSignal(error, signal)) {
+          // Cancellation ended the wait. Observe the original task even if it settled in the same turn.
+          void pending.catch(cause => {
+            if (!isEndpointCancellation(cause, signal, this.context.connection.signal)) void this.report(cause)
+          })
+        }
+        throw error
+      }
+    }
+    signal.throwIfAborted()
+    if (result.issues) throw new WebSocketEndpointError('INVALID_PARAMS', result.issues[0]?.message)
+    return result.value
+  }
+
+  private async *readInput(input: BufferedMessages<unknown>, validator: Validator | undefined, signal: AbortSignal) {
+    for await (const data of input) yield await this.validate(validator, data, signal)
   }
 
   private event(frame: EventFrame, bytes: number) {
@@ -421,13 +455,13 @@ class EndpointSession {
     for await (const { frame, event } of pending) {
       if (signal.aborted) return
       try {
-        const data = await validate(event.schema, frame.data, signal)
+        const data = await this.validate(event.validate, frame.data, signal)
         const ctx: WebSocketMiddlewareContext<unknown> = {
           ...this.context, signal, kind: 'event', name: frame.name, data,
         }
-        await runMiddlewares(this.middlewares, ctx, () => event.handle(data, this.context))
+        await runMiddlewares(this.middlewares, ctx, () => event.handle(data, this.context), this.report)
       } catch (error) {
-        if (!signal.aborted) void this.report(error)
+        if (!isAbortFromSignal(error, signal)) void this.report(error)
       }
     }
   }
@@ -476,13 +510,12 @@ export function defineWebSocketEndpoint<Events extends SchemaMap>(
 ): WebSocketRoute
 export function defineWebSocketEndpoint(options: unknown): TransportRoute<unknown> {
   const config = definition(options, 'WebSocket endpoint') as WebSocketEndpointOptions<unknown>
-  const { authorize, onOpen, onClose, onError } = config
+  const { authorize, onOpen, onClose, onError, middlewares = [] } = config
   for (const [name, callback] of Object.entries({ authorize, onOpen, onClose, onError })) {
     if (callback !== undefined && typeof callback !== 'function') throw new TypeError(`${name} must be a function`)
   }
   const methods = prepareMethods(config.methods)
   const events = prepareEvents(config.events)
-  const middlewares = config.middlewares ?? []
   const chain = Array.isArray(middlewares) ? [...middlewares] : undefined
   if (!chain || chain.some(middleware => typeof middleware !== 'function')) {
     throw new TypeError('WebSocket endpoint middlewares must be an array of functions')

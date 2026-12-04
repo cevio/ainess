@@ -58,24 +58,25 @@ try {
 
 | 入口 | 行为 |
 | --- | --- |
-| `RpcServer.listen({ host, port, methods?, onPeer?, keepAliveInitialDelayMs?, signal? })` | 开始监听，返回 `Promise<RpcServer>`。可用端口 `0` 分配空闲端口，再从 `server.address` 读取地址。可通过 `methods` 在监听前预注册共享方法。`keepAliveInitialDelayMs` 应用于每条接入连接。`signal` 可取消启动并以 `CANCELLED` 拒绝。成功返回后的监听由 `server.close()` 关闭。 |
+| `RpcServer.listen({ host, port, methods?, onPeer?, keepAliveInitialDelayMs?, signal? })` | 开始监听，返回 `Promise<RpcServer>`。须提供主机字符串和 0 至 65,535 的整数端口，无效值以 `INVALID_ARGUMENT` 拒绝。空字符串表示通配监听，端口 `0` 由系统分配，再从 `server.address` 读取地址。可通过 `methods` 在监听前预注册共享方法。`keepAliveInitialDelayMs` 应用于每条接入连接。`signal` 可取消启动并以 `CANCELLED` 拒绝，错误的 `cause` 保留信号原因。成功返回后的监听由 `server.close()` 关闭。 |
 | `onPeer(peer)` | 监听端在协议握手完成后同步调用，早于该连接首个入站调用的分派。首个调用所需的方法应在回调的同步部分注册。回调异常会关闭该连接。 |
 | `server.register({ name, mode, handle })` | 注册监听器共享方法，已有接入连接的后续调用也能使用。返回注销函数 `() => Promise<void>`。 |
-| `RpcPeer.connect({ host, port }, { signal?, methods?, keepAliveInitialDelayMs? }?)` | 先拨通 TCP，再在同一个 socket 上初始化 RPC 并完成 `HELLO` 握手，返回 `Promise<RpcPeer>`。两阶段共用从拨号开始计的 10 秒时限，到期关闭 socket 并以 `UNAVAILABLE` 拒绝。可用 `signal` 取消任一阶段。`methods` 在发送 `HELLO` 前注册，接入端可在 `onPeer` 中立即调用。`keepAliveInitialDelayMs` 配置拨号端的首次探测。 |
-| `isRpcDialAddress(value)` | 类型守卫。检查主机是非空白字符串且端口是 1 至 65,535 的整数。监听可用端口 0，由系统分配。 |
+| `RpcPeer.connect({ host, port }, { signal?, methods?, keepAliveInitialDelayMs?, defaultTimeoutMs? }?)` | 先拨通 TCP，再在同一个 socket 上初始化 RPC 并完成 `HELLO` 握手，返回 `Promise<RpcPeer>`。两阶段共用从拨号开始计的 10 秒时限，到期关闭 socket 并以 `UNAVAILABLE` 拒绝。缺少有效的拨号主机或端口时在建立 TCP 前以 `INVALID_ARGUMENT` 拒绝。收到完整且不兼容的 `HELLO` 时也以 `INVALID_ARGUMENT` 拒绝。可用 `signal` 取消任一阶段，拒绝的 `CANCELLED` 错误保留信号原因作为 `cause`。`methods` 在发送 `HELLO` 前注册，接入端可在 `onPeer` 中立即调用。`keepAliveInitialDelayMs` 配置拨号端的首次探测。`defaultTimeoutMs` 设置此拨号端点发起调用的默认时限，无效时在拨号前以 `RangeError` 拒绝。 |
+| `prepareRpcDialAddress(value)` | 检查非空白主机和 1 至 65,535 的整数端口，返回可以用于多次拨号的只读地址。已准备的地址可直接复用，无效字段以 `TypeError` 报告。监听可用端口 0，由系统分配。 |
+| `prepareRpcMethod(name)` | 立即校验方法名，返回接收 `{ mode, handle }` 的函数。函数校验方法定义，返回可供注册的冻结方法。 |
 | `rpcAddressKey(address)` | 用原始主机字符串和端口生成同一进程内可比较的标识。保留主机名大小写，避免隐式 DNS 查询。 |
 | `peer.remainingOutgoingCallIds` | 只读 `number`，表示此端点尚可分配的调用 ID 数量。ID 耗尽或连接开始关闭后为 `0`。 |
 | `peer.localAddress` | 只读 `string \| undefined`，是创建该 RPC 端点时 TCP socket 选中的本端 IP。 |
 | `rpcPayloadLimit(method?)` | 返回单帧可用的载荷字节数。传方法名时返回扣除 UTF-8 方法名及长度字段后的初始请求上限。省略方法名时返回单个流元素或单响应的上限。方法名无效时抛出 `INVALID_ARGUMENT`。 |
 | `peer.register({ name, mode, handle })` | 注册该端点的连接专属方法，返回注销函数 `() => Promise<void>`。 |
 | `peer.request(name, options?)` 或 `peer.request(name, data, options?)` | 按方法名立即发起调用，返回 `Promise<Uint8Array>`。 |
-| `peer.stream(name, options?)` 或 `peer.stream(name, data, options?)` | 返回一次性 `AsyncIterableIterator<Uint8Array>`，在首次读取时按方法名发起调用。 |
+| `peer.stream(name, options?)` 或 `peer.stream(name, data, options?)` | 返回一次性 `RpcResponseIterator`，在首次读取时按方法名发起调用。调用 `return()` 可提前取消。 |
 | `peer.onClose(listener)` | 订阅该端点的关闭通知，监听器接收 `RpcCloseInfo`。返回取消订阅函数 `() => void`。 |
 | `peer.close()`、`server.close()` | 返回 `Promise<void>`。端点关闭当前连接，服务端关闭监听和接入连接，相关在途调用一并终止。可重复调用。 |
 
 ### 注册与注销方法
 
-每个方法包含 `{ name, mode, handle }`。方法名区分大小写，支持中文等 Unicode 字符，UTF-8 编码必须为 1 至 255 字节。空字符串、超过字节上限、包含非法 Unicode 或与同一注册表中的方法重名时，注册抛出 `INVALID_ARGUMENT`。预注册列表遵循相同规则。端点或监听器开始关闭后，其 `register()` 抛出 `UNAVAILABLE`。
+每个方法包含 `{ name, mode, handle }`。方法名区分大小写，支持中文等 Unicode 字符，UTF-8 编码必须为 1 至 255 字节。空字符串、超过字节上限、包含非法 Unicode 或与同一注册表中的方法重名时，注册抛出 `INVALID_ARGUMENT`。预注册列表遵循相同规则。目录加载器可以先调用 `const prepare = prepareRpcMethod(name)`，导入成功后用 `prepare({ mode, handle })` 生成可注册的方法。方法形状无效时抛出 `INVALID_ARGUMENT`，注册时仍检查关闭状态和重名。RPC 直接调用已捕获的处理函数。准备方法以传给准备函数的定义对象作为接收者，直接注册的方法以注册时传入的对象作为接收者。端点或监听器开始关闭后，其 `register()` 抛出 `UNAVAILABLE`。
 
 接入端收到调用时，优先查找当前连接的专属方法，再查找监听器共享方法。拨号端通过自己的连接注册表提供方法。调用注销函数会立即移除该注册，并等待它已接收的调用退出，包括处理函数和响应流的清理。可重复调用同一个注销函数，端点或监听器关闭后也可用它等待清理。旧方法等待清理时可以注册同名新方法，已接收的调用继续使用原来的处理函数。
 
@@ -100,7 +101,7 @@ try {
 
 接收输入流或响应流时，每个迭代器最多允许一个等待中的 `next()`。使用 `for await...of` 会逐项读取。
 
-`options.signal` 中止整个调用，以 `CANCELLED` 报告并在错误的 `cause` 保留信号原因。`options.timeoutMs` 接受 1 至 2,147,483,647 的整数，省略时不限时。流式调用的时限从首次读取时开始。调用方提前结束响应迭代时也会取消整个调用。网络断开或调用失败时，单响应 Promise 拒绝，流在读到失败时抛出错误。调用方可从 `RpcError.code` 获取错误代码。处理函数可抛出 `new RpcError(code, message?, options?)` 指定错误码。应用自行决定是否重试，超时或断线时对端可能已经执行了方法。
+`options.signal` 中止整个调用，以 `CANCELLED` 报告并在错误的 `cause` 保留信号原因。`options.timeoutMs` 和拨号时的 `defaultTimeoutMs` 都接受 1 至 2,147,483,647 的整数。调用省略 `timeoutMs` 时使用拨号默认时限，两处均省略时不限时。流式调用的时限从首次读取时开始。调用方提前结束响应迭代时也会取消整个调用。网络断开或调用失败时，单响应 Promise 拒绝，流在读到失败时抛出错误。调用方可从 `RpcError.code` 获取错误代码。处理函数可抛出 `new RpcError(code, message?, options?)` 指定错误码。应用自行决定是否重试，超时或断线时对端可能已经执行了方法。
 
 同一个 JavaScript 全局环境加载采用相同错误约定的多份 RPC 安装时，`instanceof RpcError` 可识别这些安装创建的错误。处理函数抛出的已知 RPC 错误码可随响应返回。普通 `Error` 或不支持的错误码会以 `INTERNAL` 报告。
 
@@ -116,7 +117,7 @@ RPC 在运行 `beforeResponse` 前以及检查正常返回后核对 `timeoutMs` 
 
 终态观察器在本调用的响应或错误就绪后同步执行，随后取消仍在运行的本地上传。观察器的异常或拒绝由 RPC 忽略。调用开始前的参数校验和已取消状态，以及业务结果和调用错误，都通过返回的 Promise 或迭代器报告。
 
-包还导出 `Bytes`、`ByteStream`、`RpcAddress`、`RpcPeerOptions`、`RpcServerOptions`、`RpcCallOptions`、`RpcCallFailure`、`RpcCall`、`RpcInput`、`RpcStreamingCall`、`RpcMethod`、`RpcErrorCode`、`RpcCloseInfo` 和 `RpcCloseReason` 类型。
+包还导出 `Bytes`、`ByteStream`、`RpcAddress`、`RpcPeerOptions`、`RpcServerOptions`、`RpcCallOptions`、`RpcCallFailure`、`RpcCall`、`RpcInput`、`RpcStreamingCall`、`RpcResponseIterator`、`RpcMethod`、`RpcErrorCode`、`RpcCloseInfo` 和 `RpcCloseReason` 类型。
 
 同一个连接可以并发承载两个方向的调用。应用在卸载时关闭自己创建的拨号端点和监听器。需要关闭服务端已接入的某一条连接时，可以调用该连接的 `peer.close()`。如果在 Cordis 中创建连接，由创建资源的插件注册清理，并等待监听或握手完成后再提供给消费者。
 
@@ -190,7 +191,7 @@ try {
 | `STOP_INPUT` | 8 | 提前停止上传 |
 | `CANCEL` | 9 | 取消整个调用 |
 
-`HELLO` 消息体固定为 16 字节，由下表所列的四个 `u32` 数值按顺序组成。握手要求两端采用这一消息布局，部署时请同步升级 Registry、RPC 服务和客户端。
+`HELLO` 消息体固定为 16 字节，由下表所列的四个 `u32` 数值按顺序组成。握手要求两端采用这一消息布局和协议限定的窗口大小。收到完整 HELLO 后若发现布局或参数不兼容，拨号以 `INVALID_ARGUMENT` 拒绝。等待超时或传输截断以 `UNAVAILABLE` 拒绝。部署时请同步升级 Registry、RPC 服务和客户端。
 
 | 字段 | 本端公布的值 |
 | --- | --- |

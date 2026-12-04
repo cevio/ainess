@@ -35,15 +35,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isAssetPath(value: unknown): value is string {
-  return typeof value === 'string' && !/[\\*?#\u0000-\u001f]/.test(value) &&
+  return typeof value === 'string' && !/[\\*?#\u0000-\u001f\uD800-\uDFFF]/u.test(value) &&
     value.split('/').every(part => part !== '' && part !== '.' && part !== '..')
 }
 
 function parseAssets(value: unknown): Set<string> {
-  if (!Array.isArray(value) || !value.every(isAssetPath) || new Set(value).size !== value.length) {
-    throw new TypeError('Invalid web manifest asset list')
+  if (!Array.isArray(value)) throw new TypeError('Invalid web manifest asset list')
+  const paths = new Set<string>()
+  for (const path of value) {
+    if (!isAssetPath(path) || paths.has(path)) throw new TypeError('Invalid web manifest asset list')
+    paths.add(path)
   }
-  return new Set(value)
+  return paths
 }
 
 export function parseWebManifest(value: unknown): WebManifest {
@@ -64,10 +67,13 @@ export function parseWebManifest(value: unknown): WebManifest {
     Object.values(value.importMap.imports).some(url => typeof url !== 'string' || !urls.has(url))) {
     throw new TypeError('Invalid web manifest browser assets')
   }
-  if (!Array.isArray(value.pages) || !value.pages.length ||
-    !value.pages.every(page => isRecord(page) && typeof page.path === 'string' && page.path.startsWith('/') &&
-      !/[?#\\]/.test(page.path) && isRscIdentifier(page.entryId))) {
-    throw new TypeError('Invalid web manifest pages')
+  const { pages } = value
+  if (!Array.isArray(pages) || !pages.length) throw new TypeError('Invalid web manifest pages')
+  for (const page of pages) {
+    if (!isRecord(page) || typeof page.path !== 'string' || !page.path.startsWith('/') ||
+      /[?#\\]/.test(page.path) || !isRscIdentifier(page.entryId)) {
+      throw new TypeError('Invalid web manifest pages')
+    }
   }
   return value as unknown as WebManifest
 }

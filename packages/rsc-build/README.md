@@ -19,7 +19,7 @@ const manifest = await buildRscModule({
 })
 ```
 
-`root` 默认当前工作目录。`outputDir` 和入口 `source` 可用绝对路径或相对 `root` 的路径。`moduleId`、`buildId` 和入口名使用 1 到 128 位字母、数字、点、下划线或连字符，以字母或数字开头。省略 `exportName` 时选择默认导出。`signal` 接收 `AbortSignal`，用于取消文件操作并阻止发布。正在运行的编译结束后清理暂存目录。
+`root` 默认当前工作目录。`outputDir` 和入口 `source` 可用绝对路径或相对 `root` 的路径。`moduleId`、`buildId` 和入口名使用 1 到 128 位字母、数字、点、下划线或连字符，以字母或数字开头。省略 `exportName` 时选择默认导出。`signal` 接收 `AbortSignal`，用于取消文件操作并阻止发布。正在运行的编译结束后清理暂存目录。各目标只因该信号停止时以 `signal.reason` 拒绝，独立的编译和文件错误仍会报告。
 
 生成的渲染器把宿主的 `identifierPrefix` 交给 Flight 编码器，服务端组件可直接使用 React `useId()`。组件入口接收 `{ input }`。需要请求数据时，从 `@ainess/rsc/flight/server` 调用 `getRscRenderContext()` 取得服务端作用域内的 `context` 和 `signal`，再把信号传给支持取消的数据读取。React 开发调试数据可能包含作为组件参数传入的值。客户端组件使用 `'use client'`，支持 CSS 和依赖模块。纯服务端模块生成服务端产物。含客户端引用的构建还生成 SSR 和浏览器解析索引。
 
@@ -62,7 +62,11 @@ CLI 以调用目录解析配置文件或校验目录。配置中的 `root` 以�
 
 `@ainess/rsc-build/publish` 提供 `publishDirectory(output, prepare, options)`，供拥有自己文件布局和清单的构建器复用。传入绝对目标路径及 `async prepare(staging)`，在本次独有的暂存目录内完成全部文件写入，留下非空的可发布目录。发布成功后返回 `prepare` 的结果。
 
-`options.stagingPrefix` 指定本次暂存目录的名称前缀。目标父目录由调用方准备，也可传入 `prepareParent(parent)` 创建。可选 `signal` 在建目录和原子切换前检查取消。失败时只删除本次暂存目录。已有目标的错误由 `outputExists(output)` 创建，清理也失败时由 `cleanupFailed(failure, cleanupError)` 创建包含两次失败的错误。独立 RSC 构建和网站构建通过该入口发布各自的清单。
+`options.stagingPrefix` 指定本次暂存目录的名称前缀。目标父目录由调用方准备，也可传入 `prepareParent(parent)` 创建。可选 `signal` 在建目录和原子切换前检查取消。由该信号触发的取消以 `signal.reason` 拒绝。构建或文件操作抛出的独立错误照常传播。预检发现目标已存在时，由 `outputExists(output)` 创建错误。多个发布都通过预检后，先完成的发布会留下完整目录，提交失败的调用收到原生 `rename` 错误，例如 `ENOTEMPTY`。失败时只删除本次暂存目录。清理也失败时，由 `cleanupFailed(failure, cleanupError)` 创建包含两次失败的错误。独立 RSC 构建和网站构建通过该入口发布各自的清单。
+
+## 在 esbuild 中传递取消
+
+`@ainess/rsc-build/esbuild` 提供 `buildWithSignal(options, signal?)`。它接受同一份 esbuild 构建选项并返回构建结果。信号在构建前后均可阻止继续执行。插件可用同一个信号取消文件读取等工作。正在运行的编译仍等待结束。全部失败诊断都源于该信号时，函数以 `signal.reason` 拒绝。只要有独立的编译诊断，就传播带全部诊断的原始 esbuild 错误。产物的暂存、发布和清理由调用方管理。
 
 ## 为构建器保留 Node 的 CommonJS 加载
 

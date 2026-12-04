@@ -167,14 +167,13 @@ export function createLeaseLock(
   key = lockKey,
 ) {
   const { ttlMs, retryAttempts, retryDelayMs, fencing } = options
-  const createLease = (attempts: number) => {
+  const createLease = () => {
     const adapter = new LeaseAdapter(redis, fencing)
     const lock = createLock({
       adapter,
       key: lockKey,
       ttl: ttlMs,
-      retryAttempts: attempts,
-      retryDelay: retryDelayMs,
+      retryAttempts: 0,
       circuitBreaker: false,
     })
     return { adapter, lock }
@@ -182,7 +181,7 @@ export function createLeaseLock(
 
   return {
     async tryAcquire() {
-      const { adapter, lock } = createLease(0)
+      const { adapter, lock } = createLease()
       try {
         const handle = await lock.acquire()
         return {
@@ -201,8 +200,8 @@ export function createLeaseLock(
     },
 
     async withLease<T>(task: (lease: RedisLeaseScope) => T | Promise<T>, lifetime?: AbortSignal): Promise<T> {
-      const { adapter, lock } = createLease(lifetime ? 0 : retryAttempts)
-      const handle = await acquireLeaseHandle(lock, retryAttempts, retryDelayMs, lifetime)
+      const { adapter, lock } = createLease()
+      const handle = await acquireLeaseHandle(lock, adapter, retryAttempts, retryDelayMs, lifetime)
       // The extension helper expects an epoch timestamp. Preserve the monotonic age of the winning attempt.
       const acquiredAt = Date.now() - Math.ceil(performance.now() - adapter.acquisitionStartedAt)
       let signal: ExtendedAbortSignal | undefined
@@ -228,20 +227,23 @@ export function createLeaseLock(
 
 async function acquireLeaseHandle(
   lock: ReturnType<typeof createLock>,
+  adapter: LeaseAdapter,
   retryAttempts: number,
   retryDelayMs: number,
   lifetime?: AbortSignal,
 ) {
-  if (!lifetime) return lock.acquire()
   // Finish an already submitted acquisition. Cancel the retry delay before starting another.
   for (let attempt = 0; ; attempt++) {
-    lifetime.throwIfAborted()
+    lifetime?.throwIfAborted()
     try {
       return await lock.acquire()
     } catch (error) {
-      lifetime.throwIfAborted()
       if (!(error instanceof LockAcquisitionError)) throw error
-      if (attempt === retryAttempts) throw new LockAcquisitionError(error.key, attempt + 1, error.cause)
+      const { busy } = adapter
+      if (busy) lifetime?.throwIfAborted()
+      if (!busy || attempt === retryAttempts) {
+        throw attempt === 0 ? error : new LockAcquisitionError(error.key, attempt + 1, error.cause)
+      }
       await delay(retryDelayMs, undefined, { signal: lifetime })
     }
   }

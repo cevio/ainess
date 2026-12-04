@@ -58,9 +58,11 @@ SSR 和浏览器继续使用同一 CSS Modules 局部名称。SSR 默认保留 J
 
 可选的 `browserSharedModules` 精确指定由宿主 import map 提供的浏览器模块标识，包括需要共享的子路径。其余依赖随客户端组件打包。在精确模式下，CommonJS `require()` 得到共享 ESM 的模块命名空间。宿主可导出 `'module.exports'` 以选择直接返回的值。独立构建省略该选项时，默认外置 `react`、`react-dom`、`react-server-dom-webpack` 及各自子路径。
 
-构建在目标旁的暂存目录写入产物，校验清单后原子发布。输出目录由应用或部署方管理，目标必须是新目录。失败或取消清理本次暂存产物。`signal` 取消文件操作并阻止发布，已启动的编译在结束后完成清理。并行发布同一路径只有一个构建成功。
+构建在目标旁的暂存目录写入产物，校验清单后原子发布。输出目录由应用或部署方管理，目标必须是新目录。失败或取消清理本次暂存产物。`signal` 取消文件操作并阻止发布，已启动的编译在结束后完成清理。SSR 与浏览器目标只因该信号停止时，构建交还同一个原始取消原因。独立的编译或文件操作错误仍会报告。并行发布同一路径只有一个构建成功。
 
-自定义构建器可从 `@ainess/rsc-build/publish` 导入 `publishDirectory(output, prepare, options)` 用同一原子发布机制。调用方在 `prepare(staging)` 中生成完整非空产物，提供暂存前缀、冲突与清理错误工厂，并可指定父目录准备函数和取消信号。 [发布入口契约](https://github.com/cevio/ainess/blob/main/packages/rsc-build/README.md#为构建器发布目录)
+自定义构建器可从 `@ainess/rsc-build/publish` 导入 `publishDirectory(output, prepare, options)` 用同一原子发布机制。调用方在 `prepare(staging)` 中生成完整非空产物，提供暂存前缀、冲突与清理错误工厂，并可指定父目录准备函数和取消信号。预检发现已有目标时调用 `outputExists(output)`。并发提交在预检后遇到冲突时，保留原生 `rename` 错误。 [发布入口契约](https://github.com/cevio/ainess/blob/main/packages/rsc-build/README.md#为构建器发布目录)
+
+组合 esbuild 构建时可从 `@ainess/rsc-build/esbuild` 导入 `buildWithSignal(options, signal?)`，把同一信号传给插件的文件操作。全部诊断均来自这次取消时拒绝并交还原始取消原因，独立诊断和取消同时发生时保留 esbuild 的完整错误。 [取消契约](https://github.com/cevio/ainess/blob/main/packages/rsc-build/README.md#在-esbuild-中传递取消)
 
 组合构建器可使用 `@ainess/rsc-build/node-esm` 导出的 `nodeExternalRequires()`。该 esbuild 插件把 Node ESM 目标中 CommonJS 静态 `require()` 的外置依赖交给 Node，按产物所在位置和原生 `require` 条件解析。独立 RSC 构建与网站构建已接入。 [组合构建示例](https://github.com/cevio/ainess/blob/main/packages/rsc-build/README.md#为构建器保留-node-的-commonjs-加载)
 

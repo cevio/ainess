@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer'
+import { RpcError } from './types.js'
 
 export enum FrameType {
   Hello = 1,
@@ -129,7 +130,7 @@ export function encodeHello(): Buffer {
 
 export function decodeHello(body: Buffer): Limits {
   if (body.length !== HELLO_SIZE || body.readUInt32BE(0) !== MAX_BODY) {
-    throw new Error('Incompatible RPC HELLO')
+    throw new RpcError('INVALID_ARGUMENT', 'Incompatible RPC HELLO')
   }
   const messageWindow = body.readUInt32BE(4)
   const streamWindow = body.readUInt32BE(8)
@@ -138,7 +139,7 @@ export function decodeHello(body: Buffer): Limits {
   if (messageWindow < minWindow || messageWindow > MAX_WINDOW
     || streamWindow < minWindow || streamWindow > MAX_WINDOW
     || callWindow < minWindow || callWindow > streamWindow) {
-    throw new Error('Invalid RPC HELLO limits')
+    throw new RpcError('INVALID_ARGUMENT', 'Invalid RPC HELLO limits')
   }
   return { messageWindow, streamWindow, callWindow }
 }

@@ -1,6 +1,7 @@
 import {
   assertPositiveInteger,
   getRedisPrimary,
+  prepareRedisCodec,
   redisIntegerReply,
   redisKeyPart,
   type RedisClient,
@@ -53,14 +54,12 @@ return 1
 export function prepareRedisCache<Params, Value>(
   options: Omit<RedisCacheOptions<Params, Value>, 'load'>,
 ): (redis: RedisClient, load: RedisCacheOptions<Params, Value>['load'], lifetime?: AbortSignal) => RedisCache<Params, Value> {
-  const { namespace, key, ttlMs, negativeTtlMs, codec, lock } = options
+  const { namespace, key, ttlMs, negativeTtlMs, lock } = options
   const namespacePart = redisKeyPart(namespace, 'namespace')
   if (typeof key !== 'function') throw new TypeError('key must be a function')
   assertPositiveInteger(ttlMs, 'ttlMs')
   if (negativeTtlMs !== undefined) assertPositiveInteger(negativeTtlMs, 'negativeTtlMs')
-  if (codec !== undefined && (typeof codec?.encode !== 'function' || typeof codec?.decode !== 'function')) {
-    throw new TypeError('codec must provide encode and decode functions')
-  }
+  const codec = prepareRedisCodec(options.codec)
   if (lock !== undefined && (typeof lock !== 'object' || lock === null || Array.isArray(lock))) {
     throw new TypeError('lock must be an options object')
   }
@@ -75,7 +74,7 @@ export function prepareRedisCache<Params, Value>(
 
   function encode(value: Value): string {
     const text = codec ? codec.encode(value) : JSON.stringify(value)
-    if (typeof text !== 'string' || /[\uD800-\uDFFF]/u.test(text)) {
+    if (typeof text !== 'string' || (codec && /[\uD800-\uDFFF]/u.test(text))) {
       throw new TypeError('Cache codec must return a lossless UTF-8 string')
     }
     return valuePrefix + text
@@ -85,7 +84,8 @@ export function prepareRedisCache<Params, Value>(
     if (text === null || text === missingPayload) return undefined
     if (!text.startsWith(valuePrefix)) throw new TypeError('Invalid Redis cache payload')
     const payload = text.slice(valuePrefix.length)
-    const value = codec ? codec.decode(payload) : JSON.parse(payload) as Value
+    if (!codec) return JSON.parse(payload) as Value
+    const value = codec.decode(payload)
     if (value === undefined) throw new TypeError('Cache codec cannot decode a stored value as undefined')
     return value
   }
@@ -141,6 +141,7 @@ export function createRedisCache<Params, Value>(
   redis: RedisClient,
   options: RedisCacheOptions<Params, Value>,
 ): RedisCache<Params, Value> {
-  if (typeof options?.load !== 'function') throw new TypeError('load must be a function')
-  return prepareRedisCache(options)(redis, options.load)
+  const load = options?.load
+  if (typeof load !== 'function') throw new TypeError('load must be a function')
+  return prepareRedisCache(options)(redis, load)
 }

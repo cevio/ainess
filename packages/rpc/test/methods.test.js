@@ -4,7 +4,7 @@ import { setImmediate } from 'node:timers/promises'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { RpcError, RpcMode, RpcPeer, RpcServer } from '@ainess/rpc'
+import { prepareRpcMethod, RpcError, RpcMode, RpcPeer, RpcServer } from '@ainess/rpc'
 import { deferred } from '../dist/deferred.js'
 
 test('registration snapshots an inherited handler and preserves its receiver', { timeout: 5_000 }, async t => {
@@ -29,7 +29,9 @@ test('registration snapshots an inherited handler and preserves its receiver', {
   }
 
   const method = new Counter()
-  const server = await RpcServer.listen({ host: '127.0.0.1', port: 0, methods: [method] })
+  const definition = new Counter()
+  const prepared = prepareRpcMethod('prepared.counter')(definition)
+  const server = await RpcServer.listen({ host: '127.0.0.1', port: 0, methods: [method, prepared] })
   t.after(() => server.close())
   const client = await RpcPeer.connect(server.address)
   t.after(() => client.close())
@@ -38,6 +40,45 @@ test('registration snapshots an inherited handler and preserves its receiver', {
   assert.equal(Buffer.from(await client.request('counter', Buffer.from('first'))).toString(), '1:first')
   assert.equal(Buffer.from(await client.request('counter', Buffer.from('second'))).toString(), '2:second')
   assert.equal(method.reads, 1)
+  assert.equal(Buffer.from(await client.request('prepared.counter', Buffer.from('first'))).toString(), '1:first')
+  assert.equal(Buffer.from(await client.request('prepared.counter', Buffer.from('second'))).toString(), '2:second')
+  assert.equal(definition.reads, 1)
+})
+
+test('method preparation validates a name once and registration still rejects a collision', async t => {
+  const name = 'prepared.方法'
+  const length = t.mock.method(Buffer, 'byteLength')
+  const prepare = prepareRpcMethod(name)
+  const method = prepare({ mode: RpcMode.Unary, handle: () => Buffer.of(9) })
+  const server = await RpcServer.listen({ host: '127.0.0.1', port: 0, methods: [method] })
+  t.after(() => server.close())
+  assert.throws(() => server.register(method), { code: 'INVALID_ARGUMENT' })
+  assert.equal(length.mock.calls.filter(({ arguments: [value] }) => value === name).length, 1)
+  assert.ok(Object.isFrozen(method))
+  const peer = await RpcPeer.connect(server.address)
+  t.after(() => peer.close())
+  assert.deepEqual(await peer.request(name), Buffer.of(9))
+})
+
+test('a prepared RPC handler can be called without reading the callable metadata', async t => {
+  const definition = {
+    value: 8,
+    mode: /** @type {const} */ (RpcMode.Unary),
+    handle: new Proxy(/** @this {{ value: number }} */ function (/** @type {import('@ainess/rpc').RpcCall} */ { data }) {
+      return Buffer.of(data[0] + this.value)
+    }, {
+      get(target, name, receiver) {
+        if (name === 'name' || name === 'length') throw new Error('unexpected handler metadata lookup')
+        return Reflect.get(target, name, receiver)
+      },
+    }),
+  }
+  const method = prepareRpcMethod('method')(definition)
+  const server = await RpcServer.listen({ host: '127.0.0.1', port: 0, methods: [method] })
+  t.after(() => server.close())
+  const peer = await RpcPeer.connect(server.address)
+  t.after(() => peer.close())
+  assert.deepEqual(await peer.request('method', Buffer.of(1)), Buffer.of(9))
 })
 
 test('an unreadable handler error is reported without interrupting other calls', { timeout: 5_000 }, async t => {
@@ -87,29 +128,27 @@ test('registration rejects when reading its method closes the owner', { timeout:
   }
 })
 
-test('handler metadata cannot replace a competing registration for the same name', { timeout: 5_000 }, async t => {
+test('a handler getter cannot replace a competing registration for the same name', { timeout: 5_000 }, async t => {
   const server = await RpcServer.listen({ host: '127.0.0.1', port: 0 })
   t.after(() => server.close())
   const client = await RpcPeer.connect(server.address)
   t.after(() => client.close())
 
-  let metadataReads = 0
-  const handle = () => Buffer.from('outer')
-  Object.defineProperty(handle, 'name', {
-    get() {
-      metadataReads++
+  let handleReads = 0
+  assert.throws(() => server.register({
+    name: 'race',
+    mode: RpcMode.Unary,
+    get handle() {
+      handleReads++
       server.register({
         name: 'race',
         mode: RpcMode.Unary,
         handle: () => Buffer.from('inner'),
       })
-      return 'handle'
+      return () => Buffer.from('outer')
     },
-  })
-  assert.throws(() => server.register({ name: 'race', mode: RpcMode.Unary, handle }), { code: 'INVALID_ARGUMENT' })
-  assert.equal(metadataReads, 1)
-  assert.throws(() => server.register({ name: 'race', mode: RpcMode.Unary, handle }), { code: 'INVALID_ARGUMENT' })
-  assert.equal(metadataReads, 1)
+  }), { code: 'INVALID_ARGUMENT' })
+  assert.equal(handleReads, 1)
   assert.equal(Buffer.from(await client.request('race')).toString(), 'inner')
 })
 

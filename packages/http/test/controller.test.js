@@ -75,8 +75,11 @@ test('a controller without a schema can write a Koa response and return undefine
   const app = new Context()
   t.after(() => app.fiber.dispose())
   await app.plugin(http).await()
-  app.http.route('GET', '/items/:id', defineController({
+  /** @type {{ handle(request: Parameters<import('@ainess/http').HttpRouteMiddleware>[0],
+   *   input: import('@ainess/http').HttpControllerInput): void }} */
+  const options = {
     handle(request, input) {
+      assert.equal(this, options)
       assert.equal(input.params.id, '42')
       assert.equal(input.query.limit, '3')
       assert.equal(input.body, undefined)
@@ -84,7 +87,9 @@ test('a controller without a schema can write a Koa response and return undefine
       request.set('x-controller', 'manual')
       request.body = 'accepted'
     },
-  }))
+  }
+  Object.defineProperty(options.handle, 'call', { value: undefined })
+  app.http.route('GET', '/items/:id', defineController(options))
   await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
   const address = app.http.address()
   assert.ok(address)
@@ -138,4 +143,65 @@ test('callable controller options use their configured schema and handle', async
   const response = await fetch(`http://127.0.0.1:${address.port}/items/42`)
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { id: 42 })
+})
+
+test('a controller retains the schema and handler read at declaration', async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http).await()
+  let schemaReads = 0
+  let propertiesReads = 0
+  let validatorReads = 0
+  let handleReads = 0
+  /** @typedef {import('@ainess/http').HttpControllerOptions<{ id: number }>} Options */
+  /** @type {Options['schema']['~standard']} */
+  const properties = {
+    version: 1,
+    vendor: 'ainess-test',
+    get validate() {
+      validatorReads++
+      return validate
+    },
+  }
+  /** @this {Options['schema']['~standard']} */
+  function validate() {
+    assert.equal(this, properties)
+    return { value: { id: 42 } }
+  }
+  /** @type {Options['schema']} */
+  const schema = {
+    get '~standard'() {
+      propertiesReads++
+      return properties
+    },
+  }
+  /** @type {Options} */
+  const options = {
+    get schema() {
+      schemaReads++
+      return schema
+    },
+    get handle() {
+      handleReads++
+      return handle
+    },
+  }
+  /** @this {Options} @param {Parameters<Options['handle']>[0]} _request @param {{ id: number }} input */
+  function handle(_request, input) {
+    assert.equal(this, options)
+    return { id: input.id }
+  }
+  app.http.route('GET', '/items', defineController(options))
+  await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+  const address = app.http.address()
+  assert.ok(address)
+
+  for (let requestCount = 0; requestCount < 2; requestCount++) {
+    /** @type {Response} */
+    const response = await fetch(`http://127.0.0.1:${address.port}/items`)
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { id: 42 })
+  }
+  assert.deepEqual({ schemaReads, handleReads }, { schemaReads: 1, handleReads: 1 })
+  assert.deepEqual({ propertiesReads, validatorReads }, { propertiesReads: 1, validatorReads: 1 })
 })

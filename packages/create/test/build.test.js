@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import { readOptionalFile } from './read-optional-file.js'
 
 const exec = promisify(execFile)
 const require = createRequire(import.meta.url)
@@ -38,8 +39,8 @@ if (process.argv[1]?.endsWith(['typescript', 'bin', 'tsc'].join(sep))) {
 async function waitForCompiler(directory, file) {
   const deadline = Date.now() + 10_000
   while (Date.now() < deadline) {
-    const pid = await readFile(join(directory, file), 'utf8').catch(() => '')
-    if (pid.length) return Number(pid)
+    const pid = await readOptionalFile(join(directory, file))
+    if (pid) return Number(pid)
     await delay(25)
   }
   assert.fail('Timed out waiting for the TypeScript subprocess')
@@ -100,14 +101,17 @@ for (const { signal, code, args, output } of /** @type {const} */ ([
       assert.equal(await readFile(entry, 'utf8'), previousEntry)
       assert.deepEqual(await readdir(builds), previousBuilds)
     } finally {
-      if (compilerPid !== 0 && !await readFile(stopped, 'utf8').catch(() => '')) {
-        try { process.kill(compilerPid, 'SIGKILL') } catch (error) {
-          if ((/** @type {NodeJS.ErrnoException} */ (error)).code !== 'ESRCH') throw error
+      try {
+        if (compilerPid !== 0 && !await readOptionalFile(stopped)) {
+          try { process.kill(compilerPid, 'SIGKILL') } catch (error) {
+            if ((/** @type {NodeJS.ErrnoException} */ (error)).code !== 'ESRCH') throw error
+          }
         }
-      }
-      if (builder.pid && builder.exitCode === null && builder.signalCode === null) {
-        process.kill(-builder.pid, 'SIGKILL')
-        await exited
+      } finally {
+        if (builder.pid && builder.exitCode === null && builder.signalCode === null) {
+          process.kill(-builder.pid, 'SIGKILL')
+          await exited
+        }
       }
     }
   })
@@ -157,4 +161,51 @@ test('development shutdown removes the session release after app cleanup', {
     if (builder.exitCode === null && builder.signalCode === null) builder.kill('SIGTERM')
     await closed
   }
+})
+
+test('development reports the signal that killed the app process', {
+  skip: process.platform === 'win32', timeout: 30_000,
+}, async t => {
+  const cwd = await createBuildFixture(t, `export default {
+    start() {
+      const process = Reflect.get(globalThis, 'process')
+      process.kill(process.pid, 'SIGKILL')
+      return new Promise(() => {})
+    },
+  }
+`)
+  const appStart = fileURLToPath(new URL('../../app-start/', import.meta.url))
+  await mkdir(join(cwd, 'node_modules/@ainess'))
+  await symlink(appStart, join(cwd, 'node_modules/@ainess/app-start'), 'junction')
+  await assert.rejects(exec(process.execPath, ['scripts/build.mjs', '--dev'], { cwd }), { code: 137 })
+  assert.deepEqual(await readdir(join(cwd, 'dist/releases')), [])
+})
+
+test('Next staging reports workspace manifest read and parse errors', async t => {
+  const cwd = await createBuildFixture(t, 'export default {}\n')
+  const script = join(cwd, 'scripts/prepare-next.mjs')
+  await copyFile(new URL('../templates/next/scripts/prepare-next.mjs', import.meta.url), script)
+  const yaml = join(cwd, 'node_modules/yaml')
+  const trace = join(cwd, 'node_modules/next/dist/compiled/@vercel/nft')
+  await Promise.all([yaml, trace].map(path => mkdir(path, { recursive: true })))
+  await writeFile(join(yaml, 'index.js'), 'exports.parse = () => { throw new SyntaxError("malformed YAML") }\n')
+  await writeFile(join(trace, 'index.js'), 'exports.nodeFileTrace = async () => ({fileList: []})\n')
+  const { prepareNextProject } = await import(pathToFileURL(script).href)
+  const workspace = join(cwd, 'pnpm-workspace.yaml')
+  const first = join(cwd, 'dist/releases/build-first')
+  const second = join(cwd, 'dist/releases/build-second')
+  const third = join(cwd, 'dist/releases/build-third')
+  await Promise.all([workspace, first, second, third].map(path => mkdir(path, { recursive: true })))
+  await assert.rejects(prepareNextProject(cwd, first, false), { code: 'EISDIR' })
+  await rm(workspace, { recursive: true })
+  await writeFile(workspace, 'packages: [')
+  await assert.rejects(prepareNextProject(cwd, second, false), error => {
+    assert.ok(error instanceof SyntaxError)
+    assert.equal(error.message, 'Invalid workspace manifest ' + workspace)
+    assert.equal(/** @type {Error} */ (error.cause).message, 'malformed YAML')
+    return true
+  })
+  await rm(workspace)
+  await writeFile(join(cwd, 'package.json'), '{"workspaces": [')
+  await assert.rejects(prepareNextProject(cwd, third, false), SyntaxError)
 })

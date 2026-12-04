@@ -1,4 +1,3 @@
-import { isRscIdentifier } from '@ainess/rsc/manifest'
 import type { RscHostImportMap } from './document.js'
 import type { RscHostBrowserBuild } from './page-shape.js'
 
@@ -19,25 +18,26 @@ export interface RscNavigationMetadata {
   readonly lang?: string
 }
 
+interface ReceivedRscBrowserBuild {
+  readonly moduleId?: unknown
+  readonly buildId?: unknown
+  readonly url: string
+}
+
+export type ReceivedRscNavigationMetadata = Omit<RscNavigationMetadata, 'builds' | 'importMap'> & {
+  readonly builds: readonly ReceivedRscBrowserBuild[]
+  readonly importMap?: unknown
+}
+
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function isBuild(value: unknown): value is RscHostBrowserBuild {
-  return record(value) && isRscIdentifier(value.moduleId) && isRscIdentifier(value.buildId) &&
-    typeof value.url === 'string'
+function isBuild(value: unknown): value is ReceivedRscBrowserBuild {
+  return record(value) && typeof value.url === 'string'
 }
 
-function stringMap(value: unknown): value is Record<string, string> {
-  return record(value) && Object.values(value).every(entry => typeof entry === 'string')
-}
-
-function isImportMap(value: unknown): value is RscHostImportMap {
-  return record(value) && (value.imports === undefined || stringMap(value.imports)) &&
-    (value.scopes === undefined || (record(value.scopes) && Object.values(value.scopes).every(stringMap)))
-}
-
-export function parseRscNavigationMetadata(value: unknown): RscNavigationMetadata {
+export function parseRscNavigationMetadata(value: unknown): ReceivedRscNavigationMetadata {
   if (!record(value)) throw new TypeError('Expected RSC navigation metadata')
   const { page, clientEntry, mode, builds, totalSlots, slots, slotStyles, actionPath, title, lang, importMap } = value
   if (typeof page !== 'string' || typeof clientEntry !== 'string' || (mode !== 'development' && mode !== 'production') ||
@@ -46,7 +46,7 @@ export function parseRscNavigationMetadata(value: unknown): RscNavigationMetadat
     !slots.every(index => Number.isSafeInteger(index) && index >= 0 && index < totalSlots) ||
     new Set(slots).size !== slots.length || !Array.isArray(slotStyles) || slotStyles.length !== slots.length ||
     !slotStyles.every(styles => Array.isArray(styles) && styles.every(style => typeof style === 'string')) ||
-    (importMap !== undefined && !isImportMap(importMap)) || (actionPath !== undefined && typeof actionPath !== 'string') ||
+    (actionPath !== undefined && typeof actionPath !== 'string') ||
     (title !== undefined && typeof title !== 'string') ||
     (lang !== undefined && typeof lang !== 'string')) {
     throw new TypeError('Invalid RSC navigation metadata')

@@ -3,7 +3,9 @@ import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { RSC_FLIGHT_RUNTIME, assertRscCompatibility, isRscIdentifier } from '@ainess/rsc/manifest'
-import { build, type BuildOptions, type Metafile, type Plugin } from 'esbuild'
+import { isAbortFromSignal } from '@ainess/runtime/abort'
+import type { BuildOptions, Metafile, Plugin } from 'esbuild'
+import { buildWithSignal } from './esbuild.js'
 import { nodeExternalRequires } from './node-esm.js'
 import { publishRscArtifact } from './publish.js'
 import { createSources } from './sources.js'
@@ -155,7 +157,7 @@ async function compileClients(
   const platform = target === 'ssr' ? 'node' : 'browser'
   const browserExternal = browserSharedModules === undefined ? sharedReact : []
   const pruneSsrCss = target === 'ssr' && !retainSsrCssAssets
-  const result = await build({
+  const result = await buildWithSignal({
     absWorkingDir: root,
     entryPoints: entries.map(({ file, id }) => ({ in: file, out: id })),
     outdir: dir,
@@ -172,7 +174,7 @@ async function compileClients(
     metafile: true,
     external: platform === 'node' ? serverExternal : browserExternal,
     plugins: platform === 'node' ? [nodeExternalRequires(), ...plugins] : plugins,
-  })
+  }, signal)
   // esbuild must process CSS modules in both targets to produce identical class names.
   const excluded = pruneSsrCss ? omitSsrCssOutputs(result.metafile.outputs) : new Set<string>()
   if (result.outputFiles) {
@@ -251,7 +253,7 @@ export async function buildRscModule(options: BuildRscModuleOptions) {
       return serverFunctionProxy(implementation, options, functions)
     }
 
-    const initial = await build({
+    const initial = await buildWithSignal({
       ...base,
       write: false,
       metafile: true,
@@ -264,7 +266,7 @@ export async function buildRscModule(options: BuildRscModuleOptions) {
         },
         serverFunction: replaceServerFunction,
       })],
-    })
+    }, options.signal)
     const entryPoint = Object.values(initial.metafile.outputs).find(output => output.entryPoint)?.entryPoint
     const imports = entryPoint && initial.metafile.inputs[entryPoint]?.imports
     if (!imports) throw new Error('RSC server build is missing its entry metadata')
@@ -287,10 +289,10 @@ export async function buildRscModule(options: BuildRscModuleOptions) {
       stdin: { ...stdin, contents: `${source}\n${serverFunctionEntry(options, functions)}` },
     }
     if (clients.size === 0) {
-      await build({ ...final, plugins: [nodeRequires, sources({
+      await buildWithSignal({ ...final, plugins: [nodeRequires, sources({
         client(file) { throw new Error(`Unexpected RSC client boundary after discovery: ${file}`) },
         serverFunction: replaceServerFunction,
-      })] })
+      })] }, options.signal)
       return { targets: { server }, publicFiles: [], styles: [], functions: functionIds }
     }
 
@@ -301,6 +303,10 @@ export async function buildRscModule(options: BuildRscModuleOptions) {
       compileClients(root, staging, 'browser', refs, clientPlugins, nodeEnv, options),
     ])
     if (ssrBuild.status === 'rejected' && browserBuild.status === 'rejected') {
+      const signal = options.signal
+      if (signal && isAbortFromSignal(ssrBuild.reason, signal) && isAbortFromSignal(browserBuild.reason, signal)) {
+        throw signal.reason
+      }
       throw new AggregateError([ssrBuild.reason, browserBuild.reason], 'RSC SSR and browser builds failed')
     }
     if (ssrBuild.status === 'rejected') throw ssrBuild.reason
@@ -315,14 +321,14 @@ export async function buildRscModule(options: BuildRscModuleOptions) {
       }
       return [entry.file, clientProxy(entry.id, names)]
     }))
-    await build({ ...final, plugins: [nodeRequires, sources({
+    await buildWithSignal({ ...final, plugins: [nodeRequires, sources({
       client(path) {
         const proxy = proxies.get(path)
         if (proxy === undefined) throw new Error(`RSC client boundary was not found during discovery: ${path}`)
         return { contents: proxy, loader: 'js' }
       },
       serverFunction: replaceServerFunction,
-    })] })
+    })] }, options.signal)
     return {
       targets: { server, ssr: ssr.entry, browser: browser.entry },
       publicFiles: browser.files,

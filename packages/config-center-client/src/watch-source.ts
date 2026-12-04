@@ -14,7 +14,7 @@ interface TransportOptions {
 
 interface Observer {
   snapshot(value: ConfigSnapshot): void
-  error(error: unknown): void
+  error(error: unknown, terminal: boolean): void
 }
 
 const initialRetryMs = 100
@@ -43,7 +43,7 @@ async function* readFrames(
     throw error
   } finally {
     clearTimeout(timer)
-    await frames.return?.()
+    await frames.return()
   }
 }
 
@@ -73,7 +73,7 @@ async function receive(
   }
 }
 
-export function retryable(error: unknown): boolean {
+function retryable(error: unknown): boolean {
   return error instanceof RpcCallIdsExhaustedError || (error instanceof RpcError
     && (error.code === 'UNAVAILABLE' || error.code === 'DEADLINE_EXCEEDED' || error.code === 'CANCELLED'))
 }
@@ -102,19 +102,22 @@ class ConfigWatchSource {
   #lifetime = new AbortController()
   #observers = new Set<Observer>()
   #current?: ConfigSnapshot
+  #failure?: { error: unknown }
   #task: Promise<void>
 
   constructor(options: TransportOptions, private readonly onEmpty: () => void) {
     this.#task = Promise.resolve().then(() => this.run(options)).catch((error: unknown) => {
       if (!this.#lifetime.signal.aborted) {
-        for (const observer of this.#observers) observer.error(error)
+        this.#failure = { error }
+        for (const observer of this.#observers) observer.error(error, true)
       }
     })
   }
 
   subscribe(observer: Observer): () => Promise<void> {
     this.#observers.add(observer)
-    if (this.#current) observer.snapshot(this.#current)
+    if (this.#failure) observer.error(this.#failure.error, true)
+    else if (this.#current) observer.snapshot(this.#current)
     return () => {
       if (!this.#observers.delete(observer) || this.#observers.size !== 0) return Promise.resolve()
       this.onEmpty()
@@ -138,7 +141,8 @@ class ConfigWatchSource {
       } catch (error) {
         if (signal.aborted) break
         this.#current = undefined
-        for (const observer of this.#observers) observer.error(error)
+        if (!retryable(error)) throw error
+        for (const observer of this.#observers) observer.error(error, false)
       }
       if (connectedAt !== undefined && performance.now() - connectedAt >= maxRetryMs) attempts = 0
       await delay(backoffDelay(initialRetryMs, maxRetryMs, attempts++, Math.ceil), undefined, { signal })

@@ -25,8 +25,11 @@ async function serve(
       await shutdown
     }
   } catch (error) {
-    const code = error instanceof Error && 'code' in error ? error.code : undefined
-    if (!signal.aborted || (error !== signal.reason && code !== 'CANCELLED' && code !== 'ABORT_ERR')) throw error
+    if (!signal.aborted) throw error
+    if (Object.is(error, signal.reason)) return
+    const cancelled = error instanceof Error && Object.is(error.cause, signal.reason) && 'code' in error
+      && (error.code === 'CANCELLED' || error.code === 'ABORT_ERR')
+    if (!cancelled) throw error
   } finally {
     try {
       await server?.close()

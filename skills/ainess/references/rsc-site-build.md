@@ -31,4 +31,4 @@ Controller 和服务端布局可导入本地 CommonJS 辅助模块。辅助模�
 
 站点生成的浏览器导入映射包含 `react/compiler-runtime`，React Compiler 生成的客户端组件与布局共用同一份 React 实例。共享入口通过 `'module.exports'` 让 CommonJS 依赖取得对应的默认导出。同一份共享名单也用于 RSC 浏览器编译，其他浏览器依赖按浏览器条件解析并随客户端组件打包。
 
-输出目录必须是新路径，父目录应已存在。构建失败或调用者通过 `signal` 取消时会清理本次暂存目录。浏览器样式和资源随站点发布。需要从 Node 动态读取旧版私有 SSR CSS 产物时传 `retainSsrCssAssets: true`。 [独立 RSC 构建](rsc-build.md)
+输出目录必须是新路径，父目录应已存在。使用 Controller 发布链接时，根路径解析沿用 Loader 的规则。清单和包元数据写入成功后，构建原子发布完整目录。构建失败或调用者通过 `signal` 取消时会清理本次暂存目录。仅由取消导致的失败交还原始取消原因。独立编译诊断和公开资产复制错误按原失败报告。浏览器样式和资源随站点发布。需要从 Node 动态读取旧版私有 SSR CSS 产物时传 `retainSsrCssAssets: true`。 [Loader](loader.md) · [独立 RSC 构建](rsc-build.md)

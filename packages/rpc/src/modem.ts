@@ -71,12 +71,6 @@ function lane({ type, body }: Frame): Lane {
 }
 
 function validateFrame({ type, id, flags, body }: Frame): void {
-  if (type === FrameType.WindowUpdate) {
-    if (body.length !== 4 || flags > (id === 0 ? 1 : 0) || body.readUInt32BE() === 0) {
-      invalidProtocol('Invalid RPC window update')
-    }
-    return
-  }
   if (id === 0) invalidProtocol('RPC call frame has no call ID')
   if (type === FrameType.Open) {
     if (flags > 3) invalidProtocol('Invalid RPC OPEN flags')
@@ -190,7 +184,7 @@ export class MessageModem {
   }
 
   open(id: number, streaming: boolean): void {
-    if (id === 0 || id <= this.lastOpened(id)) invalidProtocol('RPC call IDs must increase within their parity')
+    if (id <= this.lastOpened(id)) invalidProtocol('RPC call IDs must increase within their parity')
     this.#lastOpened[id & 1] = id
     if (streaming) {
       this.#calls.set(id, {
@@ -309,9 +303,16 @@ export class MessageModem {
   #receive(value: Frame): void {
     if (value.type === FrameType.Hello) {
       if (this.#peer || value.id !== 0 || value.flags !== 0) invalidProtocol('Unexpected RPC HELLO')
-      const peer = decodeHello(value.body)
       if (this.helloDeadline !== undefined && performance.now() >= this.helloDeadline) {
         void this.close(handshakeTimedOut())
+        return
+      }
+      let peer: Limits
+      try {
+        peer = decodeHello(value.body)
+      } catch (error) {
+        if (!(error instanceof RpcError)) throw error
+        void this.close(error)
         return
       }
       this.#peer = peer
@@ -324,11 +325,11 @@ export class MessageModem {
       return
     }
     if (!this.#peer) invalidProtocol('RPC HELLO must precede calls')
-    validateFrame(value)
     if (value.type === FrameType.WindowUpdate) {
       this.#receiveCredit(value)
       return
     }
+    validateFrame(value)
     const channel = lane(value)
     if (channel === 'control') {
       this.receive(value, NO_RELEASE)
@@ -354,7 +355,9 @@ export class MessageModem {
   }
 
   #receiveCredit({ id, flags, body }: Frame): void {
+    if (body.length !== 4 || flags > (id === 0 ? 1 : 0)) invalidProtocol('Invalid RPC window update')
     const bytes = body.readUInt32BE()
+    if (bytes === 0) invalidProtocol('Invalid RPC window update')
     const peer = this.#peer!
     if (id !== 0) {
       const call = this.#calls.get(id)
@@ -514,7 +517,7 @@ export class MessageModem {
       return
     }
     const headWritten = this.socket.write(encodeHeader(value))
-    const bodyWritten = value.body.length === 0 || this.socket.write(value.body)
+    const bodyWritten = this.socket.write(value.body)
     this.#writable = headWritten && bodyWritten
   }
 }

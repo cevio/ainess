@@ -20,7 +20,7 @@ export function connectEcho(url, showMessage) {
 
 ## 公开接口
 
-`connectWebSocket(url: string | URL, options?: WebSocketClientOptions): WebSocketClient` 立即发起首次连接并返回客户端。重连沿用创建时读取的连接配置。无效地址、协议或选项会在创建时抛出。客户端在每次拨号前检查 `signal`，首次拨号前的中止会直接抛出中止原因。
+`connectWebSocket(url: string | URL, options?: WebSocketClientOptions): WebSocketClient` 立即发起首次连接并返回客户端。重连沿用创建时读取的连接配置。无效地址、协议或选项会在创建时抛出。两种入口都会先读取 `signal`，已中止时直接抛出中止原因。客户端在每次拨号前检查同一个信号。
 
 | 选项 | 默认值 | 行为 |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ export function connectEcho(url, showMessage) {
 | `maxAttempts` | `Infinity` | 从首次拨号失败或连接关闭后开始，允许发起的连续重试次数。打开连接后重置，传入 `0` 只拨号一次。 |
 | `shouldReconnect(close)` | 按关闭码判断 | 覆盖重连判定，仍受重试预算及取消约束。默认结束 `1000`、`1002`、`1003`、`1007`、`1008`、`1009` 和 `1010`，对 `1001`、`1006` 等重连。 |
 
-时长单位为毫秒，接受 `1` 到 `2_147_483_647` 的整数。`maxDelayMs` 至少等于 `initialDelayMs`。`maxAttempts` 接受 `0` 到 `2_147_483_647` 的整数或 `Infinity`。 [关闭码与异常断开恢复](https://www.rfc-editor.org/rfc/rfc6455#section-7.2.3)
+时长单位为毫秒，接受 `1` 到 `2_147_483_647` 的整数。`maxDelayMs` 至少等于 `initialDelayMs`。省略时使用表中的默认值，显式 `null` 会抛出 `RangeError`。`maxAttempts` 接受 `0` 到 `2_147_483_647` 的整数或 `Infinity`。 [关闭码与异常断开恢复](https://www.rfc-editor.org/rfc/rfc6455#section-7.2.3)
 
 - `onOpen(client)` 在每次成功打开时调用。应用可在此恢复订阅。`onMessage(message, client)` 的 `WebSocketClientMessage` 是 `string | Uint8Array`。
 - `onClose(close, client)` 每次连接结束时调用。`WebSocketClientCloseInfo` 包含 `code`、`reason` 和 `wasClean`。`onError(error, client)` 接收原生错误事件与业务回调异常。
@@ -57,9 +57,11 @@ export function connectEcho(url, showMessage) {
 
 `WebSocketCallOptions` 可传 `input(signal): AsyncIterable<Input>`、`signal` 和 `timeoutMs`。在发送调用前触发的中止直接结束本地调用。`input` 自然结束时关闭调用的上行。取消、迭代器退出、超时或远端终态会停止上行源。`timeoutMs` 以毫秒计，范围为 `1` 到 `2_147_483_647`，省略时持续等待响应。调用失败抛出 `WebSocketEndpointError`，可按 `code` 处理。收到远端流错误时，迭代器先交付已收到的分片，再报告错误。连接重建后，在 `onOpen` 恢复需要在服务端登记的订阅或发起新的方法调用。 [可运行的服务端和客户端示例](../../skills/ainess/references/websocket.md#按文件装配命名端点)
 
+调用先交付其原终态。已启动的上传在调用结束后出现的独立读写或清理故障异步交给 `onError`，上传信号的中止原因由原调用处理。
+
 客户端在接纳单响应、流分片或正常流结束时核对 `timeoutMs` 的单调时限。流分片在计算字节数后、入队前再次核对。逾期以 `DEADLINE_EXCEEDED` 结束调用，尝试通知服务端取消，并释放该调用尚未读取的分片。已经交付的分片保留在调用方。
 
-连接级 `signal` 中止会立即以 `DISCONNECTED` 结束在途调用，`onClose` 仍在底层连接结束时触发。收到非法响应帧时，客户端先关闭传输，再以 `PROTOCOL_ERROR` 结束所有在途调用。清理期间发起的新调用会收到 `NOT_OPEN`。
+连接级 `signal` 中止会立即以 `DISCONNECTED` 结束在途调用，`onClose` 仍在底层连接结束时触发。连接和调用的取消独立于传入信号上其他监听器的事件传播。缺少 `AbortSignal.any()` 的浏览器可通过原生 `Request.signal` 观察取消，无需发出 HTTP 请求。收到非法响应帧时，客户端先关闭传输，再以 `PROTOCOL_ERROR` 结束所有在途调用。清理期间发起的新调用会收到 `NOT_OPEN`。 [Runtime 取消契约](../runtime/README.md)
 
 ## 验证
 

@@ -45,7 +45,7 @@ async function renderPackage(name: string, selected: Selection, registry?: strin
   if (rsc) devDependencies.push('@ainess/rsc-site-build')
   const resolved = await resolveVersions([...dependencies, ...devDependencies], registry)
   const packageVersions = (names: readonly string[]) =>
-    Object.fromEntries([...new Set(names)].sort().map(dependency => [dependency, resolved.get(dependency)]))
+    Object.fromEntries([...names].sort().map(dependency => [dependency, resolved.get(dependency)]))
 
   const scripts: Record<string, string> = {
     build: buildApp,

@@ -1,5 +1,5 @@
 import { extname, join } from 'node:path'
-import { resolveModuleFiles } from '@ainess/loader'
+import { prepareModulePaths, resolveModuleFiles } from '@ainess/loader'
 import type { ModelDirectoryConfig } from './config.js'
 import { resolveExistingPath, scanModelFiles, toJavaScriptPath } from './files.js'
 import { readGeneratedFile, resolveGeneratedFile, writeGeneratedFile } from './generated-file.js'
@@ -17,9 +17,12 @@ export function runtimeModelPaths(paths: readonly string[], { extensions }: Runt
   const sources = new Map<string, string>()
   for (const path of paths) {
     const emitted = toJavaScriptPath(path)
-    const artifact = extensions.includes(extname(emitted)) ? emitted : path
-    if (!extensions.includes(extname(artifact))) {
-      throw new Error(`No configured runtime extension for Model source ${path}`)
+    let artifact = emitted
+    if (!extensions.includes(extname(emitted))) {
+      if (emitted === path || !extensions.includes(extname(path))) {
+        throw new Error(`No configured runtime extension for Model source ${path}`)
+      }
+      artifact = path
     }
     const previous = sources.get(artifact)
     if (previous !== undefined) throw new Error(`Model sources ${previous} and ${path} both emit ${artifact}`)
@@ -49,23 +52,18 @@ async function readModelManifest(directory: string, mode: ManifestMode): Promise
   if (content === undefined) return undefined
   try {
     const value = JSON.parse(content) as { generatedBy: unknown; files: unknown }
-    if (value?.generatedBy !== generator || !Array.isArray(value.files)
-      || !value.files.every(path => typeof path === 'string')) {
+    if (value?.generatedBy !== generator) {
       throw new TypeError('Expected a generated Model manifest')
     }
-    return [...new Set<string>(value.files)]
+    return prepareModulePaths(value.files, { unique: true })
   } catch (cause) {
     throw new Error(`Invalid Model manifest ${filename}`, { cause })
   }
 }
 
-export async function resolveRuntimeDirectory(options: RuntimeDirectory): Promise<RuntimeDirectory> {
-  const directory = await resolveExistingPath(options.directory) ?? options.directory
-  return { ...options, directory }
-}
-
 export async function scanConfiguredModels(options: RuntimeDirectory, mode: ManifestMode) {
-  const runtime = await resolveRuntimeDirectory(options)
+  const directory = await resolveExistingPath(options.directory) ?? options.directory
+  const runtime = { ...options, directory }
   const paths = await readModelManifest(runtime.directory, mode)
   return paths ? scanRuntimeModels(runtime, paths) : scanModelFiles(runtime)
 }

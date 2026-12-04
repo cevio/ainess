@@ -162,6 +162,8 @@ async function startHost(renderer, functions, artifacts, assets, streaming) {
     'react/jsx-runtime': '/host/jsx.mjs',
   } })
   let publicOrigin = ''
+  let markActionStarted = () => {}
+  const actionStarted = new Promise(resolve => { markActionStarted = () => resolve(undefined) })
   const app = defineApp({
     plugins: {
       http: use(http),
@@ -186,6 +188,17 @@ async function startHost(renderer, functions, artifacts, assets, streaming) {
               return { viewer: 'member' }
             },
           }))
+          ctx.http.route('POST', '/paused-action', async request => {
+            const signal = getHttpRequestSignal()
+            assert.ok(signal)
+            await text(request.req)
+            markActionStarted()
+            await once(signal, 'abort')
+          })
+          ctx.http.route('GET', '/paused-action-started', async request => {
+            await actionStarted
+            request.status = 204
+          })
           const { moduleId, buildId } = artifacts[0].manifest
           for (const [path, input] of Object.entries(streaming)) {
             ctx.http.route('GET', `/stream/${path}`, createRscFlightHandler(renderer, () => ({
@@ -393,6 +406,23 @@ test('independent RSC builds hydrate and invoke Server Functions with Worker and
             await ordersForm.getByRole('button', { name: 'Save' }).click()
             await catalogForm.getByText('Catalog saved new title for member').waitFor()
             await ordersForm.getByText('Orders saved new order for member').waitFor()
+
+            if (transport === 'Worker') {
+              const originalReason = await page.evaluate(async () => {
+                const entry = '/host/hydrate.mjs'
+                /** @type {typeof import('@ainess/rsc/flight/browser')} */
+                const { createRscHttpFunctionTransport } = await import(entry)
+                const caller = new AbortController()
+                const reason = new Error('browser cancelled this action')
+                const result = createRscHttpFunctionTransport('/paused-action')({
+                  reference: 'catalog/catalog-1/fixture', body: '[]', signal: caller.signal,
+                }).then(() => false, error => error === reason)
+                await fetch('/paused-action-started', { signal: AbortSignal.timeout(5_000) })
+                caller.abort(reason)
+                return await result
+              })
+              assert.equal(originalReason, true)
+            }
 
             assert.equal(await page.getByRole('button', { name: 'client button label 4' }).evaluate(button =>
               getComputedStyle(button).fontWeight), '700')

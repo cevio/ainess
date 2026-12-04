@@ -1,27 +1,32 @@
-import type { RscHostImportMap } from './document.js'
 import { hostImportMapId, pagePayloadId } from './page-shape.js'
 
-type ApplyImportMap = (target: RscHostImportMap | undefined, url: URL) => void
+type ApplyImportMap = (target: unknown, url: URL) => void
 const documents = new WeakMap<Document, ApplyImportMap>()
 
-function entries(value: unknown): [string, unknown][] {
+function mapObject(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new TypeError('Expected an RSC host import map object')
   }
-  return Object.entries(value)
+  return value as Record<string, unknown>
 }
 
 function urlLike(specifier: string, base: URL): string | undefined {
   if (/^(?:\/|\.\.?\/)/.test(specifier)) return new URL(specifier, base).href
-  return URL.canParse(specifier) ? new URL(specifier).href : undefined
+  try {
+    return new URL(specifier).href
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error
+    // A bare specifier has no absolute URL.
+  }
 }
 
-function additions(target: RscHostImportMap, base: URL, installed: ReadonlyMap<string, string>) {
+function additions(target: unknown, base: URL, installed: ReadonlyMap<string, string>) {
+  const { imports: bindings, scopes: scoped } = mapObject(target)
   const changes = new Map<string, string>()
   const imports: Record<string, string> = Object.create(null)
   const scopes: Record<string, Record<string, string>> = Object.create(null)
   function read(specifiers: unknown, scope?: string) {
-    for (const [name, value] of entries(specifiers)) {
+    for (const [name, value] of Object.entries(mapObject(specifiers))) {
       const key = urlLike(name, base) ?? name
       const href = typeof value === 'string' && urlLike(value, base)
       if (!key || !href || (key.endsWith('/') && !href.endsWith('/'))) {
@@ -36,9 +41,9 @@ function additions(target: RscHostImportMap, base: URL, installed: ReadonlyMap<s
       output[key] = href
     }
   }
-  if (target.imports !== undefined) read(target.imports)
-  if (target.scopes !== undefined) {
-    for (const [scope, specifiers] of entries(target.scopes)) read(specifiers, new URL(scope, base).href)
+  if (bindings !== undefined) read(bindings)
+  if (scoped !== undefined) {
+    for (const [scope, specifiers] of Object.entries(mapObject(scoped))) read(specifiers, new URL(scope, base).href)
   }
   return { changes, map: {
     ...(Object.keys(imports).length > 0 && { imports }),

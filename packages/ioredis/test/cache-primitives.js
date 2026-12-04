@@ -79,18 +79,41 @@ export async function testRedisCaches(t, client) {
   await t.test('a custom codec round-trips values and refreshing a missing value can delete the entry', async () => {
     /** @type {bigint | undefined} */
     let source = 0n
+    const reads = { load: 0, encode: 0, decode: 0 }
+    /** @type {import('@ainess/ioredis/cache').RedisCacheCodec<bigint>} */
+    const codec = {
+      get encode() {
+        reads.encode++
+        const encode = /** @this {object} @param {bigint} value */ function (value) {
+          assert.equal(this, codec)
+          return value.toString()
+        }
+        return Object.defineProperties(encode, {
+          bind: { get() { assert.fail('Only invoke the encoder') } },
+          length: { get() { assert.fail('Only invoke the encoder') } },
+        })
+      },
+      get decode() {
+        reads.decode++
+        return Object.setPrototypeOf((/** @type {string} */ text) => BigInt(text), null)
+      },
+    }
     const cache = createRedisCache(client, {
       namespace: 'codec',
       key: (/** @type {string} */ key) => key,
       ttlMs: 60_000,
-      load: () => source,
-      codec: { encode: (value) => value.toString(), decode: (text) => BigInt(text) },
+      get load() {
+        reads.load++
+        return () => source
+      },
+      codec,
     })
     assert.equal(await cache.read('item:{example}'), 0n)
     assert.equal(await cache.get('item:{example}'), 0n)
     source = undefined
     assert.equal(await cache.refresh('item:{example}'), undefined)
     assert.equal(await cache.get('item:{example}'), undefined)
+    assert.deepEqual(reads, { load: 1, encode: 1, decode: 1 })
   })
 
   for (const [action, expected] of /** @type {const} */ (

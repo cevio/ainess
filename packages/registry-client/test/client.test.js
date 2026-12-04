@@ -9,7 +9,7 @@ import { RpcError, RpcMode, RpcPeer, RpcServer } from '@ainess/rpc'
 import { Context } from '@deepseek-ai/cordis'
 import { deferred } from '../../rpc/dist/deferred.js'
 import { MessageModem } from '../../rpc/dist/modem.js'
-import { MAX_CALL_ID } from '../../rpc/dist/wire.js'
+import { encodeHeader, encodeHello, FrameType, MAX_CALL_ID } from '../../rpc/dist/wire.js'
 
 /** @typedef {import('@ainess/rpc').RpcAddress} Address */
 /** @typedef {import('@ainess/rpc').RpcPeer} Peer */
@@ -40,6 +40,7 @@ async function waitFor(predicate) {
  * @param {import('node:test').TestContext} t
  * @param {{
  *   register?: (request: Registration, signal: AbortSignal) => void | Promise<void>,
+ *   unregister?: (request: Registration) => void,
  *   list?: (service: string) => AsyncIterable<Address[]>,
  *   pick?: (query: import('@ainess/registry-client').PickQuery, signal: AbortSignal) => void | Promise<void>
  * }} [hooks]
@@ -80,6 +81,7 @@ async function startRegistry(t, hooks = {}) {
       mode: RpcMode.Unary,
       handle({ data, peer }) {
         const request = /** @type {Registration} */ (decode(data))
+        hooks.unregister?.(request)
         const removed = request.services.filter((service) => {
           const position = index(peer, request, service)
           if (position < 0) return false
@@ -156,6 +158,39 @@ test('client uses the four discovery methods on one TCP connection', async (t) =
   await closed
   assert.equal(client.state, 'closed')
   await waitFor(() => server.addresses('orders').length === 0)
+})
+
+test('explicit null Registry request timeout is rejected before dialing', async t => {
+  const server = await startRegistry(t)
+  const result = RegistryClient.connect(server.address, { timeoutMs: JSON.parse('null') })
+  t.after(async () => { await (await result.catch(() => undefined))?.close() })
+  await assert.rejects(result, RangeError)
+  assert.equal(server.connections, 0)
+})
+
+test('an independent Registry startup failure remains visible during disposal', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const owner = await ctx.plugin(() => {}).await()
+  const dialed = deferred()
+  const failure = new Error('independent startup failure')
+  t.mock.method(RegistryClient, 'connect', async (
+    /** @type {Address} */ _address,
+    /** @type {import('@ainess/registry-client').RegistryClientOptions} */ { signal },
+  ) => {
+    assert.ok(signal)
+    dialed.resolve(undefined)
+    await once(signal, 'abort')
+    throw failure
+  })
+  const starting = registry(owner.ctx, { address })
+  const failed = assert.rejects(starting, error => error === failure)
+  await dialed.promise
+  try {
+    await owner.dispose()
+  } finally {
+    await failed
+  }
 })
 
 test('an exhausted control connection drains in-flight queries and restores confirmed registrations', {
@@ -390,6 +425,94 @@ test('an ambiguous register retires its connection and restores only confirmed r
   assert.equal(server.connections, 2)
   assert.deepEqual(await client.discovery.list({ service: 'orders' }), [address])
   assert.deepEqual(await client.discovery.list({ service: 'refunds' }), [])
+})
+
+test('a permanent registration rejection terminates recovery with the original error', { timeout: 5_000 }, async t => {
+  let restoring = false
+  const server = await startRegistry(t, {
+    register() {
+      if (restoring) throw new RpcError('INVALID_ARGUMENT', 'Restoration rejected')
+    },
+  })
+  const client = await RegistryClient.connect(server.address)
+  t.after(() => client.close())
+  await client.discovery.register(orders)
+  restoring = true
+  await server.disconnect()
+  const signal = AbortSignal.timeout(1_000)
+  while (client.state !== 'closed') await delay(10, undefined, { signal })
+  assert.equal(server.registrations.length, 2)
+  await assert.rejects(client.discovery.list({ service: 'orders' }), {
+    code: 'INVALID_ARGUMENT', message: 'Restoration rejected',
+  })
+  await assert.rejects(client.discovery.unregister(orders), {
+    code: 'INVALID_ARGUMENT', message: 'Restoration rejected',
+  })
+})
+
+test('Registry recovery stops on an incompatible HELLO after an ordinary disconnect', { timeout: 5_000 }, async t => {
+  const server = await RpcServer.listen({ host: '127.0.0.1', port: 0 })
+  t.after(() => server.close())
+  const address = server.address
+  const client = await RegistryClient.connect(address)
+  t.after(() => client.close())
+  await server.close()
+
+  const body = Buffer.concat([encodeHello(), Buffer.alloc(4)])
+  const legacy = { type: FrameType.Hello, id: 0, flags: 0, body }
+  let connections = 0
+  const listener = createServer(socket => {
+    connections++
+    socket.on('error', () => {})
+    socket.resume()
+    socket.write(Buffer.concat([encodeHeader(legacy), body]))
+  })
+  t.after(() => new Promise(resolve => listener.close(() => resolve(undefined))))
+  listener.listen(address.port, address.host)
+  await once(listener, 'listening')
+  const signal = AbortSignal.timeout(1_000)
+  while (client.state !== 'closed') await delay(10, undefined, { signal })
+  assert.equal(connections, 1)
+  await assert.rejects(client.discovery.list({ service: 'orders' }), {
+    code: 'INVALID_ARGUMENT', message: 'Incompatible RPC HELLO',
+  })
+})
+
+test('a remote exhaustion on the final call ID retires a connection with an uncertain withdrawal', {
+  timeout: 5_000,
+}, async t => {
+  const entered = deferred()
+  const server = await startRegistry(t, {
+    async pick({ service }, signal) {
+      if (service !== 'held') return
+      entered.resolve(undefined)
+      await once(signal, 'abort')
+    },
+    unregister() {
+      throw new RpcError('RESOURCE_EXHAUSTED', 'Remote withdrawal capacity')
+    },
+  })
+  const client = await RegistryClient.connect(server.address)
+  t.after(() => client.close())
+  await client.discovery.register(orders)
+  const held = client.discovery.pick({ service: 'held' })
+  void held.catch(() => {})
+  await Promise.race([entered.promise, held])
+
+  const nextCallId = Object.getOwnPropertyDescriptor(MessageModem.prototype, 'nextCallId')?.get
+  assert.ok(nextCallId)
+  const advance = t.mock.getter(MessageModem.prototype, 'nextCallId', /** @this {MessageModem} */ function () {
+    const next = nextCallId.call(this)
+    return next === 5 ? MAX_CALL_ID : next
+  })
+  await assert.rejects(client.discovery.unregister(orders), {
+    code: 'RESOURCE_EXHAUSTED', message: 'Remote withdrawal capacity',
+  })
+  advance.mock.restore()
+  assert.equal(client.state, 'reconnecting')
+  await assert.rejects(held, { code: 'UNAVAILABLE' })
+  await waitFor(() => client.state === 'ready')
+  assert.deepEqual(await client.discovery.list({ service: 'orders' }), [])
 })
 
 test('a withdrawal queued during registration removes the confirmed service before reconnect', async (t) => {

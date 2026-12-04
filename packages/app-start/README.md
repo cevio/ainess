@@ -14,7 +14,9 @@ pnpm exec ainess-start
 
 可用 `pnpm exec -- ainess-start --config-file ./dist/ainess.config.js --env-file .env` 指定文件。两个相对路径均从工作目录解析。配置默认读取 `ainess.config.mjs` 并以 ESM 加载。指定环境文件时先调用 `process.loadEnvFile()`，再导入配置。进程中已有的环境变量优先。
 
-配置默认导出应用定义。命令等待 `start({ signal })` 完成，其启动期限由应用配置中的 `startupTimeoutMs` 决定。`SIGINT` 和 `SIGTERM` 取消启动等待，或在就绪后触发 `stop()`。已就绪应用在事件循环空闲时也会进入停止流程。命令保持进程存活直到 `stop()` 完成，包括等待已调用 `unref()` 的定时器。退出前刷新标准输出和标准错误，成功时沿用应用的 `process.exitCode`（默认为 `0`），配置、启动或清理失败时报告错误并以非零状态退出。 [应用生命周期](../framework/README.md#就绪失败与停止)
+配置默认导出应用定义。命令读取 `start` 后以该定义作为接收者调用，等待 `start({ signal })` 完成。启动期限由应用配置中的 `startupTimeoutMs` 决定。`SIGINT` 和 `SIGTERM` 取消启动等待，或在就绪后触发 `stop()`。已就绪应用在事件循环空闲时也会进入停止流程。命令保持进程存活直到 `stop()` 完成，包括等待已调用 `unref()` 的定时器。退出前刷新标准输出和标准错误，成功时沿用应用的 `process.exitCode`（默认为 `0`），配置、启动或清理失败时报告错误并以非零状态退出。 [应用生命周期](../framework/README.md#就绪失败与停止)
+
+启动信号导致的启动取消按正常退出处理。`stop()` 拒绝会报告清理失败，即使拒绝的原因与启动信号的原因相同。
 
 ## 命令入口和装配
 

@@ -11,6 +11,27 @@ import { RpcError, RpcMode, RpcPeer, RpcServer } from '@ainess/rpc'
 
 const host = '127.0.0.1'
 
+test('explicit null Micro intervals and breaker fields are rejected', async t => {
+  const discovery = { async pick() { return null } }
+  const invalid = JSON.parse('null')
+  for (const key of ['timeoutMs', 'resolveTimeoutMs', 'connectTimeoutMs', 'idleTimeoutMs', 'routeTtlMs', 'staleRouteMs']) {
+    assert.throws(() => {
+      const client = createMicroClient({ discovery, [key]: invalid })
+      t.after(() => client.close())
+    }, RangeError)
+  }
+  for (const key of ['windowMs', 'minimumCalls', 'failureRateThreshold', 'openMs', 'minTimeoutSampleMs']) {
+    assert.throws(() => {
+      const client = createMicroClient({ discovery, circuitBreaker: { [key]: invalid } })
+      t.after(() => client.close())
+    }, RangeError)
+  }
+  const client = createMicroClient({ discovery })
+  t.after(() => client.close())
+  await assert.rejects(client.request('orders', 'read', undefined, { timeoutMs: invalid }), RangeError)
+  await assert.rejects(client.stream('orders', 'read', undefined, { timeoutMs: invalid }).next(), RangeError)
+})
+
 function latch() {
   let release = () => {}
   const promise = new Promise(resolve => { release = () => resolve(undefined) })
@@ -59,6 +80,27 @@ async function ownBrokenServer(t) {
 
 /** @param {Uint8Array} reply */
 const decode = reply => Buffer.from(reply).toString()
+
+test('Micro captures each discovery and timing option once before using it', async t => {
+  const endpoint = await ownServer(t)
+  let discoveryReads = 0
+  let timingReads = 0
+  /** @type {string[]} */
+  const phases = []
+  const client = createMicroClient({
+    get discovery() {
+      assert.equal(++discoveryReads, 1)
+      return { async pick() { return endpoint.address } }
+    },
+    get onTiming() {
+      assert.equal(++timingReads, 1)
+      return (/** @type {import('@ainess/micro').MicroTimingEvent} */ event) => { phases.push(event.phase) }
+    },
+  })
+  t.after(() => client.close())
+  assert.equal(decode(await client.request('orders', 'echo', Buffer.from('ok'))), 'ok')
+  assert.deepEqual(phases, ['discovery', 'connect', 'rpc'])
+})
 
 test('malformed addresses from discovery are reported as invalid addresses', async t => {
   const results = [{ host: 12n, port: 7000 }, undefined]

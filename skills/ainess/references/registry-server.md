@@ -1,6 +1,6 @@
 # @ainess/registry-server
 
-独立运行服务注册中心。用 `RegistryServer.listen({ host, port }, { signal })` 打开监听，第二个参数用于可选的启动取消。读取 `server.address` 并在退出时等待 `server.close()`。Cordis 应用在 `entries` 传入 `use(registryServer, { host, port })`，启动完成后从 `running.ctx.registryServer.address` 获取监听地址，应用停止时由插件关闭。登记归提交它的连接，断线时清理该连接的登记。多个连接可以登记同一个服务地址，查询按地址去重。 [Registry 服务端手册](https://github.com/cevio/ainess/blob/main/packages/registry-server/README.md)
+独立运行服务注册中心。用 `RegistryServer.listen({ host, port }, { signal })` 打开监听，监听地址沿用 RPC 校验，第二个参数用于可选的启动取消，取消错误的 `cause` 保留信号原因。读取 `server.address` 并在退出时等待 `server.close()`。Cordis 应用在 `entries` 传入 `use(registryServer, { host, port })`，启动完成后从 `running.ctx.registryServer.address` 获取监听地址，应用停止时由插件关闭。登记归提交它的连接，断线时清理该连接的登记。多个连接可以登记同一个服务地址，查询按地址去重。 [Registry 服务端手册](https://github.com/cevio/ainess/blob/main/packages/registry-server/README.md)
 
 ## 在 Cordis 中启动注册中心
 

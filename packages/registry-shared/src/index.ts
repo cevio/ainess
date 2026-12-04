@@ -1,4 +1,4 @@
-import { isRpcDialAddress, rpcPayloadLimit } from '@ainess/rpc'
+import { prepareRpcDialAddress, rpcPayloadLimit } from '@ainess/rpc'
 import type { RpcAddress } from '@ainess/rpc'
 
 export type { RpcAddress } from '@ainess/rpc'
@@ -38,6 +38,7 @@ const registrationRequestBytes = Math.min(
   rpcPayloadLimit(registryMethods.unregister),
 )
 const decoder = new TextDecoder('utf-8', { fatal: true })
+const preparedRegistrations = new WeakMap<object, Uint8Array>()
 
 export function encodeRegistryMessage(value: unknown): Uint8Array {
   return Buffer.from(JSON.stringify(value), 'utf8')
@@ -78,14 +79,8 @@ function readServices(value: unknown, label: string): string[] {
   return [...services]
 }
 
-function readAddress(value: Record<string, unknown>): RpcAddress {
-  const host = field(value, 'host')
-  const address = { host, port: field(value, 'port') }
-  if (!isRpcDialAddress(address)) {
-    readString(host, 'host')
-    throw new TypeError('Expected port to be an integer from 1 to 65535')
-  }
-  return address
+function readAddress(value: Record<string, unknown>): Readonly<RpcAddress> {
+  return prepareRpcDialAddress({ host: field(value, 'host'), port: field(value, 'port') })
 }
 
 function registrationPrefix({ host, port }: RpcAddress): string {
@@ -93,15 +88,34 @@ function registrationPrefix({ host, port }: RpcAddress): string {
   return JSON.stringify({ host, port, services: [] }).slice(0, -2)
 }
 
-export function parseRegistration(value: unknown): RegistrationRequest {
+function readRegistration(value: unknown): RegistrationRequest {
   const request = record(value)
   const address = readAddress(request)
   const services = readServices(field(request, 'services'), 'services')
-  const remaining = registrationRequestBytes - Buffer.byteLength(registrationPrefix(address)) - 2
-  if (services.some((service) => Buffer.byteLength(JSON.stringify(service)) > remaining)) {
+  return { ...address, services }
+}
+
+export function parseRegistration(value: unknown): RegistrationRequest {
+  const request = readRegistration(value)
+  const remaining = registrationRequestBytes - Buffer.byteLength(registrationPrefix(request)) - 2
+  if (request.services.some((service) => Buffer.byteLength(JSON.stringify(service)) > remaining)) {
     throw new TypeError(`Registry service and address exceed ${registrationRequestBytes} bytes`)
   }
-  return { ...address, services }
+  return request
+}
+
+export function prepareRegistryRegistration(value: unknown): Readonly<RegistrationRequest> {
+  if (typeof value === 'object' && value !== null && preparedRegistrations.has(value)) {
+    return value as Readonly<RegistrationRequest>
+  }
+  const request = readRegistration(value)
+  const prepared = Object.freeze({ ...request, services: Object.freeze(request.services) })
+  const bytes = encodeRegistryMessage(prepared)
+  if (bytes.byteLength > registrationRequestBytes) {
+    throw new TypeError(`Registry registration exceeds ${registrationRequestBytes} bytes`)
+  }
+  preparedRegistrations.set(prepared, bytes)
+  return prepared
 }
 
 export function parseServiceQuery(value: unknown): ServiceQuery {
@@ -125,21 +139,18 @@ export function parseUnregisterResponse(value: unknown): UnregisterResponse {
   return { removed: readServices(field(record(value), 'removed'), 'removed') }
 }
 
-export function parseRegistryListBatch(value: unknown): RpcAddress[] {
+export function parseRegistryListBatch(value: unknown): Readonly<RpcAddress>[] {
   if (!Array.isArray(value)) throw new TypeError('Expected a registry list batch')
   return Array.from(value, (address) => readAddress(record(address)))
 }
 
-export function parseRegistryPickResponse(value: unknown): RpcAddress | null {
+export function parseRegistryPickResponse(value: unknown): Readonly<RpcAddress> | null {
   return value === null ? null : readAddress(record(value))
 }
 
 export function encodeRegistryRegistration(request: RegistrationRequest): Uint8Array {
-  const bytes = encodeRegistryMessage(request)
-  if (bytes.byteLength > registrationRequestBytes) {
-    throw new TypeError(`Registry registration exceeds ${registrationRequestBytes} bytes`)
-  }
-  return bytes
+  const prepared = prepareRegistryRegistration(request)
+  return Buffer.from(preparedRegistrations.get(prepared)!)
 }
 
 function* encodeBatches(

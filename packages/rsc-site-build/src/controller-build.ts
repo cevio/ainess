@@ -4,8 +4,9 @@ import { dirname, extname, normalize, relative, sep } from 'node:path'
 import { resolveHttpFileRoute } from '@ainess/http/controllers'
 import { scanModules } from '@ainess/loader'
 import type { RscModuleEntry } from '@ainess/rsc-build'
+import { buildWithSignal } from '@ainess/rsc-build/esbuild'
 import { nodeExternalRequires } from '@ainess/rsc-build/node-esm'
-import { build, type Loader, type Metafile, type PluginBuild } from 'esbuild'
+import type { Loader, Metafile, PluginBuild } from 'esbuild'
 import { parseSync, Visitor, visitorKeys, type BindingPattern, type ImportDeclaration, type JSXElement,
   type Node, type ParamPattern, type Program, type Span } from 'oxc-parser'
 
@@ -29,7 +30,7 @@ interface PageCall {
 
 function formatLocation(file: string, text: string, offset: number): string {
   const lines = text.slice(0, offset).split(/\r\n|[\n\r\u2028\u2029]/)
-  return `${file}:${lines.length}:${(lines.at(-1)?.length ?? 0) + 1}`
+  return `${file}:${lines.length}:${lines[lines.length - 1].length + 1}`
 }
 
 function parse(file: string, text: string): Program {
@@ -351,10 +352,10 @@ async function resolvePage(
 
 export async function compileControllers(
   root: string, directory: string, outdir: string, identity: BuildIdentity, signal?: AbortSignal,
-): Promise<{ entries: ReadonlyMap<string, RscModuleEntry>; pages: { path: string; entryId: string }[] }> {
+): Promise<{ entries: ReadonlyMap<string, Required<RscModuleEntry>>; pages: { path: string; entryId: string }[] }> {
   const files = await scanModules({ directory, suffix: 'controller', extensions: ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.mts'] })
   if (!files.length) throw new TypeError('No HTTP Controller files were found')
-  const entries = new Map<string, RscModuleEntry>()
+  const entries = new Map<string, Required<RscModuleEntry>>()
   const plans = new Map(files.map(file => {
     const { path } = resolveHttpFileRoute(file.stem, { source: file.relativePath })
     return [file.absolutePath, { output: file.stem + '.controller', path }] as const
@@ -376,7 +377,7 @@ export async function compileControllers(
     return result
   }
   const pagesByModule = new Map<string, Set<string>>()
-  const { metafile } = await build({
+  const { metafile } = await buildWithSignal({
     absWorkingDir: root, outdir, platform: 'node', format: 'esm', target: 'node22', jsx: 'automatic',
     bundle: true, splitting: true, packages: 'external', chunkNames: 'chunks/[name]-[hash]',
     metafile: true, absPaths: ['metafile'],
@@ -406,7 +407,7 @@ export async function compileControllers(
         })
       },
     }],
-  })
+  }, signal)
   if (!entries.size) throw new TypeError('No Controller renderPage(request, <ImportedPage />) calls were found')
   const pages = projectPages(plans, metafile.outputs, pagesByModule)
   return { entries, pages }

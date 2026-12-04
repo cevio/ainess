@@ -1,6 +1,7 @@
 import { addAbortListener } from 'node:events'
 import { STATUS_CODES } from 'node:http'
 import type { Duplex } from 'node:stream'
+import { isAbortFromSignal } from '@ainess/runtime/abort'
 import WebSocket, { type WebSocketServer } from 'ws'
 import type { WebSocketTransportOptions } from './options.js'
 import { namedEndpoint, namedEndpointLimits, type TransportConnection, type TransportRoute } from './route.js'
@@ -86,9 +87,8 @@ function dispatchMessages(
     if (processing || signal.aborted) return
     processing = true
     void dispatch().catch((error) => {
-      if (signal.aborted) return
-      reportError(error)
-      connection.close(1011)
+      if (!isAbortFromSignal(error, signal)) reportError(error)
+      if (!signal.aborted) connection.close(1011)
     }).finally(() => {
       processing = false
       if (queue.length) schedule()
@@ -118,13 +118,13 @@ function dispatchNamedMessages(
   route: TransportRoute<unknown>,
   reportError: ReportError,
 ) {
+  const { signal } = connection
   function failed(error: unknown) {
-    if (connection.signal.aborted) return
-    reportError(error)
-    connection.close(1011)
+    if (!isAbortFromSignal(error, signal)) reportError(error)
+    if (!signal.aborted) connection.close(1011)
   }
   ws.on('message', (raw, binary) => {
-    if (connection.signal.aborted) return
+    if (signal.aborted) return
     const data = raw as Buffer
     try {
       void route.onMessage?.(connection, binary ? data : data.toString())?.catch(failed)
@@ -236,8 +236,8 @@ export function openPeer(
     }
     server.handleUpgrade(request, socket, head, (ws) => accept(ws, state))
   }).catch((error) => {
+    if (!isAbortFromSignal(error, signal)) reportError(error)
     if (signal.aborted) return
-    reportError(error)
     if (connection) connection.terminate()
     else refuse(500)
   })

@@ -97,6 +97,7 @@ async function assertBrowserOutput(t, html, script, result) {
     const errors = []
     page.on('pageerror', error => errors.push(String(error)))
     await page.setContent(html + '<output></output>')
+    await page.evaluate(() => { Reflect.deleteProperty(AbortSignal, 'any') })
     await page.addScriptTag({ content: outputFiles[0].text })
     await page.waitForFunction(() => document.querySelector('output')?.textContent, undefined, { timeout: 4000 })
       .catch(error => {
@@ -109,7 +110,7 @@ async function assertBrowserOutput(t, html, script, result) {
   }
 }
 
-test('disposing a hydrated island cancels its in-flight action without aborting the caller', { timeout: 15_000 }, async t => {
+test('disposing an island without native AbortSignal.any cancels its in-flight action only', { timeout: 15_000 }, async t => {
   await assertBrowserOutput(t, '<main><button>save</button></main>', `
     import { createElement, useEffect } from 'react'
     import { hydrateRscNextIsland } from './dist/browser.js'
@@ -153,7 +154,7 @@ test('disposing a hydrated island cancels its in-flight action without aborting 
   `, JSON.stringify({ requestAborted: true, callerAborted: false, rootCleared: true }))
 })
 
-test('a mounted component can mutate its typed array without altering replayed Flight', { timeout: 15_000 }, async t => {
+test('navigation replays isolated Flight bytes without native AbortSignal.any', { timeout: 15_000 }, async t => {
   await assertBrowserOutput(t, '<main></main>', `
         import { useEffect } from 'react'
         import { mountRscNextIsland } from './dist/browser.js'

@@ -41,7 +41,7 @@ const earlier = {
   'react-dom': { '19.3.1': { version: '19.3.1' } },
   'react-server-dom-webpack': { '19.3.1': { version: '19.3.1' } },
 }
-/** @type {number[]} */
+/** @type {(number | 'truncated' | 'invalid-json')[]} */
 const starterLatestErrors = []
 /** @type {string[]} */
 const registryRequests = []
@@ -52,6 +52,15 @@ const server = createServer((request, response) => {
   const tag = parts[3]
   registryRequests.push(name + '/' + (tag ?? ''))
   const failure = name === '@ainess/app-start' && tag === 'latest' ? starterLatestErrors.shift() : undefined
+  if (failure === 'truncated') {
+    response.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': 64 })
+    response.write('{"version":', () => response.destroy())
+    return
+  }
+  if (failure === 'invalid-json') {
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end('{"version":')
+    return
+  }
   if (failure !== undefined) {
     response.writeHead(failure).end('registry unavailable')
     return
@@ -291,6 +300,30 @@ test('retries a transient registry response once', async t => {
   const directory = join(await temporaryDirectory(t), 'new-app')
   await createProject({ directory, registry })
   assert.equal(registryRequests.slice(count).filter(request => request === '@ainess/app-start/latest').length, 2)
+})
+
+test('retries a dropped registry response body but reports malformed JSON on the first attempt', async t => {
+  const root = await temporaryDirectory(t)
+  const count = registryRequests.length
+  starterLatestErrors.push('truncated')
+  await createProject({ directory: join(root, 'recovered'), registry })
+  starterLatestErrors.push('invalid-json')
+  await assert.rejects(createProject({ directory: join(root, 'invalid'), registry }), error => {
+    assert.ok(error instanceof Error)
+    assert.ok(error.cause instanceof SyntaxError)
+    return true
+  })
+  assert.equal(registryRequests.slice(count).filter(request => request === '@ainess/app-start/latest').length, 3)
+  assert.deepEqual(await readdir(root), ['recovered'])
+})
+
+test('rejects a registry URL with credentials before fetching metadata', async t => {
+  const directory = join(await temporaryDirectory(t), 'new-app')
+  const address = new URL(registry)
+  address.username = 'fixture'
+  const fetchMetadata = t.mock.method(globalThis, 'fetch')
+  await assert.rejects(createProject({ directory, registry: address.href }), /registry URL with credentials/i)
+  assert.equal(fetchMetadata.mock.callCount(), 0)
 })
 
 test('a missing registry release is queried once and leaves no project', async t => {

@@ -1,4 +1,5 @@
 import type { RpcAddress } from '@ainess/registry-shared'
+import { RpcError } from '@ainess/rpc'
 import { watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import { RegistryClient } from './client.js'
@@ -33,7 +34,11 @@ export async function registry(ctx: Context, options: RegistryOptions): Promise<
       else ctx.provide('registryClient', client)
     } catch (error) {
       await close()
-      if (!startup.signal.aborted) throw error
+      const cancelled = startup.signal.aborted && error instanceof RpcError
+        && error.code === 'CANCELLED' && error.cause === startup.signal.reason
+      if (!cancelled) {
+        throw error
+      }
     } finally {
       stopWatching()
     }

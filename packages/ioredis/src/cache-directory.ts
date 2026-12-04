@@ -1,6 +1,7 @@
 import {
   captureFiberScope, normalizeInject, watchStartupInterruption, type DependencyName as Dependency, type InjectedServices,
 } from '@ainess/runtime/cordis'
+import { isAbortFromSignal } from '@ainess/runtime/abort'
 import { importModules, scanModules, type LoadModulesOptions } from '@ainess/loader'
 import type { Context, Fiber, FiberState } from '@deepseek-ai/cordis'
 import { prepareRedisCache, type RedisCache, type RedisCacheOptions } from './cache-store.js'
@@ -55,11 +56,13 @@ export function defineCache<const Name extends string, Params, Value, const Inje
     throw new TypeError('Cache name must be a non-empty service name without dots')
   }
   if (typeof load !== 'function') throw new TypeError('Cache load must be a function')
-  const names = [...new Set(normalizeInject<Inject[number]>(inject, 'Cache inject'))]
+  const services = new Set<Dependency>(normalizeInject<Inject[number]>(inject, 'Cache inject'))
+  const names = [...services]
+  services.delete('ioredis')
   const prepare = prepareRedisCache({ ...options, namespace })
   const definition = Object.freeze({ name, serviceKey: `caches.${name}` }) as CacheDefinition<Name, Params, Value>
   definitions.set(definition, {
-    inject: names,
+    inject: ['ioredis', ...services],
     bind(ctx, lifetime) {
       const dependencies: InjectedServices<Inject> = Object.create(null)
       for (const service of names) Reflect.set(dependencies, service, ctx[service])
@@ -189,7 +192,7 @@ export const caches = {
         try {
           const fiber = ctx.plugin({
             name: definition.serviceKey,
-            inject: [...new Set(['ioredis', ...prepared.inject])],
+            inject: prepared.inject,
             apply(scope) { mountCache(scope, definition, prepared, signal) },
           })
           registrations.push(fiber)
@@ -202,7 +205,7 @@ export const caches = {
       if (isCancelled()) return
       committed = true
     } catch (error) {
-      if (!isCancelled()) throw error
+      if (!isAbortFromSignal(error, signal)) throw error
     } finally {
       if (!committed) {
         stop()

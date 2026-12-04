@@ -4,6 +4,10 @@
 
 将命名方法的 `signal` 传给异步准备工作。调用取消后才交出的响应流会由端点尝试关闭迭代器，跳过分片读取。
 
+定义命名端点时捕获方法、流分片和事件的 Schema 验证函数。取消后发生的独立失败仍会报告。鉴权和原生 `onOpen`、`onMessage` 回调的异常交给 Cordis 日志。已启动的 Schema 验证、命名方法、事件、中间件下游工作和响应流读写或迭代器清理的独立异常交给 `onError`。
+
+连接容量和时限使用整数，显式 `null` 会拒绝启动。方法表、事件表和中间件链可省略，显式 `null` 会在端点声明时报错。
+
 独立模式用主入口的 `websocketListener`，`ctx.websocket.address()` 返回实际地址。它自己绑定端口，宿主提供 Cordis，`ws` 由包提供。挂载模式同时装配 `@ainess/http` 和 `@ainess/websocket/http` 的 `websocketHttp`，然后用 `httpListener` 开启共享端口。业务处理函数可同时服务两个入口。浏览器重连使用独立的客户端包。 [WebSocket 客户端](websocket-client.md)
 
 ## 运行两种入口
