@@ -27,6 +27,10 @@ const manifest = await buildRscModule({
 
 源码可以使用 ESM，包括声明 `"type": "module"` 的包。CommonJS 依赖使用字符串字面量 `require('react')` 时，浏览器通过宿主的 ESM 映射复用同一份 React，Node 按产物位置加载共享依赖及内置模块。依赖名要能在构建时确定。
 
+`browserSharedModules` 是宿主可选的浏览器共享模块列表。省略时外置 `react`、`react-dom`、`react-server-dom-webpack` 及各自的子路径。提供列表时，浏览器导入和 CommonJS 字面量 `require()` 都按模块标识精确匹配，宿主的 import map 提供所列模块。需要共享子路径时将它单独列入名单。其余依赖按浏览器条件解析并打包，空列表表示由构建器解析全部浏览器依赖。该选项只用于浏览器产物。
+
+启用精确名单后，客户端的 `require()` 返回共享 ESM 的模块命名空间，保留默认导出和命名导出。宿主可用字符串导出名 `'module.exports'` 指定 CommonJS 得到的值，包括 `false` 或 `undefined`。 [Node.js 的 ESM 互操作](https://nodejs.org/api/modules.html#loading-ecmascript-modules-using-require)
+
 客户端组件和打包到组件中的依赖在 SSR 与浏览器使用同一个构建期 `process.env.NODE_ENV`。发布生产构建时设置 `NODE_ENV=production`；省略时使用 `development`，显式传入的其他值也会保留。服务端组件和 Server Functions 按运行进程的环境读取配置。
 
 客户端组件可导入普通 CSS 或 `*.module.css`。CSS Modules 的局部名称按模块、构建和样式文件路径隔离，SSR 与浏览器使用相同名称。普通 CSS 与显式 `:global` 选择器遵循页面的层叠规则。CSS 内相对 `url()` 指向的文件随浏览器产物发布，引用保留查询参数和片段。根相对 URL 由宿主提供，外部 URL、data URL 和文档内片段保持原有含义。样式表的相对 `@import` 和 CSS Modules 的 `composes` 沿用源文件位置解析。

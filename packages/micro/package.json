@@ -1,6 +1,6 @@
 {
   "name": "@ainess/micro",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "publishConfig": {
     "access": "public"
   },
@@ -23,6 +23,7 @@
     "@ainess/loader": "workspace:*",
     "@ainess/registry-client": "workspace:*",
     "@ainess/registry-server": "workspace:*",
+    "@ainess/registry-shared": "workspace:*",
     "@ainess/rpc": "workspace:*",
     "@ainess/runtime": "workspace:*",
     "internal-ip": "^9.0.0"

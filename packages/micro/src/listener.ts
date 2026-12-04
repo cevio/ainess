@@ -2,11 +2,13 @@ import { BlockList, isIPv4, isIPv6 } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { RegistrationRequest, RegistryClient, RegistryDiscovery } from '@ainess/registry-client'
+import { encodeRegistryRegistration, parseRegistration } from '@ainess/registry-shared'
 import { RpcError, RpcServer, type RpcAddress, type RpcServerOptions } from '@ainess/rpc'
 import { backoffDelay } from '@ainess/runtime'
 import { watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import { internalIpV4 } from 'internal-ip'
+import { isTemporaryRegistryError } from './registry-errors.js'
 
 const benchmarking = new BlockList()
 benchmarking.addSubnet('198.18.0.0', 15)
@@ -75,44 +77,58 @@ async function bindMicro(
     throw error
   }
   const endpoint = { host: registrationHost, port: address.port }
-  const acknowledged = new Set<string>()
+  const registrations = new Map<string, 'registered' | 'withdrawal-uncertain'>()
   let closing: Promise<void> | undefined
 
   async function withdraw(services: MicroServices, queueSignal?: AbortSignal) {
     if (!services.length) return
-    await discovery.unregister({ ...endpoint, services }, queueSignal && { queueSignal })
-    for (const service of services) acknowledged.delete(service)
+    try {
+      await discovery.unregister({ ...endpoint, services }, queueSignal && { queueSignal })
+    } catch (error) {
+      const cancelledBeforeStart = queueSignal?.aborted
+        && error instanceof RpcError && error.code === 'CANCELLED' && error.cause === queueSignal.reason
+      if (!cancelledBeforeStart) {
+        // Registry may have applied the withdrawal before the confirmation was lost.
+        for (const service of services) registrations.set(service, 'withdrawal-uncertain')
+      }
+      throw error
+    }
+    for (const service of services) registrations.delete(service)
   }
 
   async function publish(services: MicroServices, queueSignal?: AbortSignal) {
     const { registered } = await discovery.register({ ...endpoint, services }, queueSignal && { queueSignal })
-    for (const service of registered) acknowledged.add(service)
+    for (const service of registered) registrations.set(service, 'registered')
     checkStartup(signal)
   }
 
   async function setServices(services: MicroServices | undefined, queueSignal?: AbortSignal): Promise<boolean> {
     checkStartup(signal)
     // Let Registry validate the full initial request, including explicit empty and invalid values.
-    if (services !== undefined && (!acknowledged.size || !Array.isArray(services))) {
+    if (services !== undefined && !registrations.size) {
       await publish(services, queueSignal)
       return true
     }
 
-    const desired = new Set(services)
-    const removed = [...acknowledged].filter(service => !desired.has(service))
-    if (removed.length) await withdraw(removed, queueSignal)
+    const desired = new Set(services === undefined ? undefined : parseRegistration({ ...endpoint, services }).services)
+    const removed = [...registrations.keys()].filter(service => !desired.has(service))
+    const added = [...desired].filter(service => registrations.get(service) !== 'registered')
+    if (removed.length) {
+      // Validate the replacement write before withdrawing any confirmed service IDs.
+      if (added.length) encodeRegistryRegistration({ ...endpoint, services: added })
+      await withdraw(removed, queueSignal)
+    }
 
     checkStartup(signal)
     // A newer selection can replace this one while Registry confirms the withdrawal.
     if (queueSignal?.aborted) return false
-    const added = [...desired].filter(service => !acknowledged.has(service))
     if (added.length) await publish(added, queueSignal)
     return true
   }
 
   const shutdown = async () => {
     try {
-      await withdraw([...acknowledged])
+      await withdraw([...registrations.keys()])
     } finally {
       await server.close()
     }
@@ -194,9 +210,7 @@ export const microListener = {
                 attempts = 0
                 continue
               }
-              const temporary = error instanceof RpcError &&
-                (error.code === 'UNAVAILABLE' || error.code === 'DEADLINE_EXCEEDED')
-              if (!retry || !temporary) throw error
+              if (!retry || !isTemporaryRegistryError(error)) throw error
               await delay(backoffDelay(100, 1_000, attempts++), undefined, { signal, ref: false }).catch(error => {
                 if (!signal.aborted) throw error
               })

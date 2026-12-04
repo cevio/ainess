@@ -41,6 +41,7 @@ async function renderPackage(name: string, selected: Selection, registry?: strin
 
   const devDependencies = ['@types/node', 'typescript']
   if (web) devDependencies.push('@types/react', '@types/react-dom')
+  if (next) devDependencies.push('yaml')
   if (rsc) devDependencies.push('@ainess/rsc-site-build')
   const resolved = await resolveVersions([...dependencies, ...devDependencies], registry)
   const packageVersions = (names: readonly string[]) =>

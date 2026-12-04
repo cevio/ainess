@@ -1,9 +1,9 @@
 import { addAbortListener } from 'node:events'
 import type { MicroClient, MicroStreamOptions } from '@ainess/micro'
 import { rpcPayloadLimit, RpcError, RpcMode, type ByteStream, type RpcMethod } from '@ainess/rpc'
-import { RscFunctionError, type RscFunctionInvoker, type RscFunctionRequest } from './functions.js'
+import { isRscFunctionError, RscFunctionError, type RscFunctionInvoker, type RscFunctionRequest } from './functions.js'
 import { isRscIdentifier } from './manifest.js'
-import { RscRenderError, type RscRenderer, type RscRenderRequest, type RscRenderStream } from './renderer.js'
+import { isRscRenderError, type RscRenderer, type RscRenderRequest, type RscRenderStream } from './renderer.js'
 
 const defaultMethod = 'rsc.render'
 const defaultFunctionMethod = 'rsc.invoke'
@@ -169,7 +169,7 @@ export function createRscRpcMethod(
         const stream = await renderer.render({ ...request, signal })
         yield* streamFlight(stream, signal)
       } catch (error) {
-        if (error instanceof RscRenderError) throw new RpcError('NOT_FOUND', error.message, { cause: error })
+        if (isRscRenderError(error)) throw new RpcError('NOT_FOUND', error.message, { cause: error })
         throw error
       }
     },
@@ -227,7 +227,7 @@ export function createRscFunctionRpcMethod(
         const stream = await invoker.invoke({ ...request, body: input, signal })
         yield* streamFlight(stream, signal)
       } catch (error) {
-        if (error instanceof RscFunctionError) {
+        if (isRscFunctionError(error)) {
           const code = error.code === 'INVALID_ARGUMENTS' ? 'INVALID_ARGUMENT' : 'NOT_FOUND'
           throw new RpcError(code, error.message, { cause: error })
         }
@@ -280,11 +280,20 @@ async function* streamFlight(stream: RscRenderStream, signal: AbortSignal): Byte
   let closing: Promise<void> | undefined
   const close = () => closing ??= Promise.resolve().then(() => stream.close())
   const subscription = addAbortListener(signal, () => { void close().catch(() => {}) })
+  let failed = false
   try {
     signal.throwIfAborted()
     yield* rpcFrames(stream.flight)
+  } catch (error) {
+    failed = true
+    throw error
   } finally {
     subscription[Symbol.dispose]()
-    await close()
+    try {
+      await close()
+    } catch (error) {
+      // RPC has one terminal error. Preserve the dispatch or read failure when cleanup also fails.
+      if (!failed) throw error
+    }
   }
 }

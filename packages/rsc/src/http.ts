@@ -5,7 +5,7 @@ import { Readable } from 'node:stream'
 import type { HttpRouteMiddleware } from '@ainess/http'
 import { getHttpRequestSignal } from '@ainess/http/request-signal'
 import { mediaType, rscFlightMediaType, rscFunctionReferenceHeader } from './flight/function-request.js'
-import { parseRscFunctionReference, RscFunctionError } from './functions.js'
+import { isRscFunctionError, parseRscFunctionReference } from './functions.js'
 import type { RscFunctionInvoker, RscFunctionTarget } from './functions.js'
 import type { RscManifest } from './manifest.js'
 import type { RscRenderer, RscRenderRequest, RscRenderStream } from './renderer.js'
@@ -29,11 +29,12 @@ export function createRscFlightHandler<Input, RequestContext>(
 export interface RscFunctionHandlerOptions<RequestContext> {
   readonly authorize: (request: HttpRscRequest, target: RscFunctionTarget) => RequestContext | Promise<RequestContext>
   readonly maxRequestBytes?: number
+  readonly signal?: AbortSignal
 }
 
 export function createRscFunctionHandler<RequestContext>(
   invoker: RscFunctionInvoker<RequestContext>,
-  { authorize, maxRequestBytes = 64 * 1024 }: RscFunctionHandlerOptions<RequestContext>,
+  { authorize, maxRequestBytes = 64 * 1024, signal: owner }: RscFunctionHandlerOptions<RequestContext>,
 ): HttpRouteMiddleware {
   if (typeof authorize !== 'function') throw new TypeError('RSC function handler requires an authorization hook')
   if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes <= 0) {
@@ -52,7 +53,8 @@ export function createRscFunctionHandler<RequestContext>(
     } catch {
       return request.throw(400, 'Invalid RSC server function reference')
     }
-    const signal = getHttpRequestSignal()
+    const caller = getHttpRequestSignal()
+    const signal = caller && owner ? AbortSignal.any([caller, owner]) : caller ?? owner
     signal?.throwIfAborted()
     const context = await authorize(request, target)
     if (signal?.aborted || request.res.destroyed) return
@@ -67,16 +69,25 @@ export function createRscFunctionHandler<RequestContext>(
 
     let overLimit = false
     const body = (async function* () {
-      let size = 0
-      for await (const chunk of request.req.iterator({ destroyOnReturn: false })) {
-        signal?.throwIfAborted()
-        const bytes = chunk as Uint8Array
-        size += bytes.byteLength
-        if (size > maxRequestBytes) {
-          overLimit = true
-          return request.throw(413, limitMessage)
+      const input = request.req
+      const subscription = signal && addAbortListener(signal, () => {
+        // An incomplete native body read is still waiting for the client to send bytes.
+        if (!input.complete) input.destroy()
+      })
+      try {
+        let size = 0
+        for await (const chunk of input.iterator({ destroyOnReturn: false })) {
+          signal?.throwIfAborted()
+          const bytes = chunk as Uint8Array
+          size += bytes.byteLength
+          if (size > maxRequestBytes) {
+            overLimit = true
+            return request.throw(413, limitMessage)
+          }
+          yield bytes
         }
-        yield bytes
+      } finally {
+        subscription?.[Symbol.dispose]()
       }
     })()
 
@@ -86,16 +97,19 @@ export function createRscFunctionHandler<RequestContext>(
       response = attachFlight(request, rendered, signal)
       if (signal?.aborted || request.res.destroyed) return
       const iterator = rendered.flight[Symbol.asyncIterator]()
-      // An invoker may report its initial transport status on its first read.
-      const first = await iterator.next()
-      if (signal?.aborted || request.res.destroyed) return
+      // Wait for a byte or EOF before losing the ability to map a dispatch error to HTTP status.
+      let first: IteratorResult<Uint8Array>
+      do {
+        first = await iterator.next()
+        if (signal?.aborted || request.res.destroyed) return
+      } while (!first.done && first.value.byteLength === 0)
       request.set('Cache-Control', 'no-store')
       response.send(forwardFlight(first, iterator))
     } catch (error) {
-      response?.release()
+      response?.releaseAfterFailure()
       if (signal?.aborted || request.res.destroyed) return
       if (overLimit) return request.throw(413, limitMessage)
-      if (error instanceof RscFunctionError) {
+      if (isRscFunctionError(error)) {
         return error.code === 'INVALID_ARGUMENTS'
           ? request.throw(400, 'Invalid RSC function arguments')
           : request.throw(404, 'RSC function not found')
@@ -112,15 +126,18 @@ async function* forwardFlight(first: IteratorResult<Uint8Array>, source: AsyncIt
 function attachFlight(request: HttpRscRequest, rendered: RscRenderStream, signal?: AbortSignal) {
   let body: Readable | undefined
   let released = false
-  const release = () => {
+  const release = () => close(false)
+  function close(preserveFailure: boolean) {
     if (released) return
     released = true
     subscription?.[Symbol.dispose]()
     request.res.off('finish', release)
     request.res.off('close', release)
     body?.off('close', release)
-    void rendered.close().catch((error: unknown) => {
-      request.onerror(error instanceof Error ? error : new Error('RSC stream cleanup failed', { cause: error }))
+    void Promise.resolve().then(() => rendered.close()).catch((error: unknown) => {
+      const failure = error instanceof Error ? error : new Error('RSC stream cleanup failed', { cause: error })
+      if (preserveFailure) request.app.emit('error', failure, request)
+      else request.onerror(failure)
     })
   }
   const subscription = signal && addAbortListener(signal, release)
@@ -129,7 +146,7 @@ function attachFlight(request: HttpRscRequest, rendered: RscRenderStream, signal
 
   if (signal?.aborted || request.res.destroyed) release()
   return {
-    release,
+    releaseAfterFailure: () => close(true),
     send(flight = rendered.flight) {
       if (released) return
       body = Readable.from(flight, { objectMode: false, signal })

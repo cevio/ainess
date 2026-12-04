@@ -1,8 +1,7 @@
 import { addAbortListener } from 'node:events'
-import { isDeepStrictEqual } from 'node:util'
 import { RpcError } from '@ainess/rpc'
 import type { ConfigSnapshot } from './protocol.js'
-import { ownParsedSnapshot, type ParsedSnapshot } from './snapshot.js'
+import { equalParsedSnapshots, ownParsedSnapshot, type ParsedSnapshot } from './snapshot.js'
 import { retryable, type configWatchSource } from './watch-source.js'
 
 export interface WatchedConfig<T> {
@@ -61,7 +60,7 @@ export function startWatch<T>(
     let value: ParsedSnapshot<T>
     try {
       value = parseCandidate(options.parse, snapshot)
-      if (binding && isDeepStrictEqual(value.value, latest.value)) return
+      if (binding && equalParsedSnapshots(value, latest)) return
     } catch (error) {
       if (binding) options.report(error)
       else rejectReady(new TypeError('Invalid initial configuration snapshot', { cause: error }))

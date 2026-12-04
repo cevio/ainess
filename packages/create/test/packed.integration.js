@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { access, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, unlink, writeFile } from 'node:fs/promises'
+import {
+  access, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, unlink, writeFile,
+} from 'node:fs/promises'
 import { createServer as createHttpServer } from 'node:http'
 import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -442,6 +444,48 @@ export default { env: { INPUT: readFileSync(${JSON.stringify(await realpath(oute
           const localStage = await prepareNextProject(await realpath(app), await realpath(localRelease), false)
           const localFiles = await readdir(join(localStage, '.ainess-config'), { recursive: true })
           assert.ok(!localFiles.some(path => path.endsWith('outer-workspace.json')))
+        })
+        await project.test('recognizes an app workspace declared with YAML flow style or merge keys', async () => {
+          const workspace = join(root, 'yaml-workspace')
+          const app = join(workspace, 'apps/web')
+          await mkdir(app, { recursive: true })
+          await writeFile(join(workspace, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n')
+          await writeFile(join(app, 'next.config.mjs'), 'export default {}\n')
+          const script = pathToFileURL(join(cwd, 'scripts/prepare-next.mjs')).href
+          const { prepareNextProject } = await import(script)
+          const manifests = {
+            flow: '# app workspace\n{ "packages": ["packages/*"] }\n',
+            merge: 'defaults: &workspace\n  packages: [packages/*]\n<<: *workspace\n',
+          }
+          for (const [variant, manifest] of Object.entries(manifests)) {
+            const release = join(app, 'dist/releases', `build-${variant}`)
+            await mkdir(release, { recursive: true })
+            await writeFile(join(app, 'pnpm-workspace.yaml'), manifest)
+            const staged = await prepareNextProject(await realpath(app), await realpath(release), false)
+            assert.deepEqual(await readdir(join(staged, '.ainess-config')), ['next.config.mjs'], variant)
+          }
+        })
+        await project.test('preserves the real location of linked Next config modules in a release', {
+          skip: process.platform === 'win32',
+        }, async () => {
+          const workspace = join(root, 'linked-next-config')
+          const app = join(workspace, 'web')
+          const release = join(app, 'dist/releases/build-linked')
+          const config = join(workspace, 'configuration')
+          const shared = join(workspace, 'shared')
+          await Promise.all([release, config, shared].map(directory => mkdir(directory, { recursive: true })))
+          await writeFile(join(config, 'next.config.mjs'), 'export { default } from "./adapter.mjs"\n')
+          await writeFile(join(shared, 'adapter.mjs'), 'export { default } from "./settings.mjs"\n')
+          const settings = join(shared, 'settings.mjs')
+          await writeFile(settings, 'export default { env: { MESSAGE: "from the release" } }\n')
+          await symlink('../configuration/next.config.mjs', join(app, 'next.config.mjs'), 'file')
+          await symlink('../shared/adapter.mjs', join(config, 'adapter.mjs'), 'file')
+          const script = pathToFileURL(join(cwd, 'scripts/prepare-next.mjs')).href
+          const { prepareNextProject } = await import(script)
+          const staged = await prepareNextProject(await realpath(app), await realpath(release), false)
+          await writeFile(settings, 'throw new Error("read from the original workspace")\n')
+          const { default: options } = await import(pathToFileURL(join(staged, 'next.config.mjs')).href)
+          assert.deepEqual((await options()).env, { MESSAGE: 'from the release' })
         })
         await project.test('keeps explicitly imported sibling configuration with its release', async () => {
           const settings = join(root, 'shared-settings/next-settings.mjs')

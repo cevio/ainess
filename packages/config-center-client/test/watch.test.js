@@ -79,6 +79,38 @@ test('owns parsed plain values before exposing an immutable startup snapshot', {
   assert.equal(config.latest().nested.count, 2)
 })
 
+for (const change of [false, true]) {
+  test(`a non-enumerable data property ${change ? 'updates' : 'can be rebuilt without notifying'}`, {
+    timeout: 5_000,
+  }, async (t) => {
+    const { app, options, publish } = await startWatch(t)
+    const events = new EventEmitter()
+    const metadata = Symbol('metadata')
+    await app.plugin(watchConfig('boxed', { ...options, parse(snapshot) {
+      const count = readCount(snapshot)
+      const nested = Object.defineProperty({}, metadata, { value: { count: change ? count : 1 } })
+      if (count === 2) events.emit('parsed')
+      return { nested }
+    } })).await()
+
+    /** @type {import('@ainess/config-center-client').WatchedConfig<{ nested: object }>} */
+    const config = app.get('boxed')
+    /** @type {{ nested: object }[]} */
+    const updates = []
+    config.onChange(value => { updates.push(value) })
+    const parsed = once(events, 'parsed', { signal: t.signal })
+    publish()
+    await parsed
+
+    const { nested } = config.latest()
+    assert.deepEqual(Object.getOwnPropertyDescriptor(nested, metadata)?.value, { count: change ? 2 : 1 })
+    assert.deepEqual(Object.getOwnPropertyDescriptor(config.initial.nested, metadata)?.value, { count: 1 })
+    assert.equal(updates.length, change ? 1 : 0)
+    assert.deepEqual(Reflect.ownKeys(nested), [metadata])
+    assert.equal(Object.getOwnPropertyDescriptor(nested, metadata)?.enumerable, false)
+  })
+}
+
 test('readers and listeners receive isolated snapshots of mutable parsed types', { timeout: 5_000 }, async (t) => {
   const { app, options, publish } = await startWatch(t)
   class TaggedBuffer extends Buffer {
@@ -126,6 +158,65 @@ test('readers and listeners receive isolated snapshots of mutable parsed types',
   assert.deepEqual(view.latest().bytes, Uint8Array.of(2))
 })
 
+for (const changesDate of [false, true]) {
+  test(`a parsed invalid Date ${changesDate ? 'can change to the epoch' : 'can be rebuilt without notifying'}`, {
+    timeout: 5_000,
+  }, async (t) => {
+    const { app, options, publish } = await startWatch(t)
+    const events = new EventEmitter()
+    await app.plugin(watchConfig('dates', { ...options, parse(snapshot) {
+      const count = readCount(snapshot)
+      if (count === 2) events.emit('parsed')
+      return new Date(count === 2 && changesDate ? 0 : NaN)
+    } })).await()
+
+    /** @type {import('@ainess/config-center-client').WatchedConfig<Date>} */
+    const config = app.get('dates')
+    let updates = 0
+    config.onChange(() => { updates++ })
+    const parsed = once(events, 'parsed', { signal: t.signal })
+    publish()
+    await parsed
+
+    assert.equal(config.initial.getTime(), NaN)
+    assert.equal(config.latest().getTime(), changesDate ? 0 : NaN)
+    assert.equal(updates, changesDate ? 1 : 0)
+  })
+}
+
+test('an accessor alias of an owned invalid Date can be rebuilt without notifying', { timeout: 5_000 }, async (t) => {
+  const { app, options, publish } = await startWatch(t)
+  const events = new EventEmitter()
+  /** @type {number[]} */
+  const seenSymbols = []
+  await app.plugin(watchConfig('dates', { ...options, parse(snapshot) {
+    const value = {
+      date: new Date(NaN),
+      get alias() {
+        seenSymbols.push(Object.getOwnPropertySymbols(this.date).length)
+        return this.date
+      },
+    }
+    if (readCount(snapshot) === 2) events.emit('parsed')
+    return value
+  } })).await()
+  /** @type {import('@ainess/config-center-client').WatchedConfig<{ date: Date, alias: Date }>} */
+  const config = app.get('dates')
+  let changes = 0
+  config.onChange(() => { changes++ })
+  assert.deepEqual(seenSymbols, [])
+
+  const parsed = once(events, 'parsed', { signal: t.signal })
+  publish()
+  await parsed
+
+  assert.equal(changes, 0)
+  assert.deepEqual(seenSymbols, [0, 0])
+  const latest = config.latest()
+  assert.equal(latest.alias, latest.date)
+  assert.equal(latest.date.getTime(), NaN)
+})
+
 test('accepts a nonempty typed array as the parsed snapshot itself', { timeout: 5_000 }, async (t) => {
   const { app, options } = await startWatch(t)
   await app.plugin(watchConfig('binary', {
@@ -137,4 +228,216 @@ test('accepts a nonempty typed array as the parsed snapshot itself', { timeout: 
   bytes.fill(99)
   assert.deepEqual(view.initial, Uint8Array.of(1))
   assert.deepEqual(view.latest(), Uint8Array.of(1))
+})
+
+/** @type {{ name: string, view: (count: number) => ArrayBufferView, offset: number, byte: number }[]} */
+const binaryUpdates = [
+  { name: 'typed array offset', view: count => new Uint8Array(Uint8Array.of(5, 5).buffer, count - 1, 1),
+    offset: 1, byte: 5 },
+  { name: 'DataView backing byte', view: count => new DataView(Uint8Array.of(5, count).buffer, 0, 1),
+    offset: 0, byte: 2 },
+  { name: 'Buffer backing byte', view: count => Buffer.from(Uint8Array.of(5, count).buffer, 0, 1),
+    offset: 0, byte: 2 },
+]
+
+for (const { name, view, offset, byte } of binaryUpdates) {
+  test(`publishes an update to the ${name} with the same visible bytes`, { timeout: 5_000 }, async (t) => {
+    const { app, options, publish } = await startWatch(t)
+    const events = new EventEmitter()
+    await app.plugin(watchConfig('binary', { ...options, parse(snapshot) {
+      const count = readCount(snapshot)
+      const result = view(count)
+      if (count === 2) events.emit('parsed')
+      return result
+    } })).await()
+    /** @type {import('@ainess/config-center-client').WatchedConfig<ArrayBufferView>} */
+    const config = app.get('binary')
+    /** @type {Readonly<ArrayBufferView>[]} */
+    const changes = []
+    config.onChange(value => { changes.push(value) })
+
+    const parsed = once(events, 'parsed', { signal: t.signal })
+    publish()
+    await parsed
+
+    assert.equal(config.latest().byteOffset, offset)
+    assert.deepEqual([...new Uint8Array(config.latest().buffer)], [5, byte])
+    assert.equal(changes.length, 1)
+    assert.equal(changes[0].byteOffset, offset)
+    assert.deepEqual([...new Uint8Array(changes[0].buffer)], [5, byte])
+    assert.deepEqual(Object.getOwnPropertySymbols(changes[0]), [])
+  })
+}
+
+test('suppresses an equal binary view rebuilt over a new equal buffer', { timeout: 5_000 }, async (t) => {
+  const { app, options, publish } = await startWatch(t)
+  const events = new EventEmitter()
+  await app.plugin(watchConfig('binary', { ...options, parse(snapshot) {
+    const view = new DataView(Uint8Array.of(3, 5, 7).buffer, 1, 1)
+    if (readCount(snapshot) === 2) events.emit('parsed')
+    return { view }
+  } })).await()
+  /** @type {import('@ainess/config-center-client').WatchedConfig<{ view: DataView }>} */
+  const config = app.get('binary')
+  let changes = 0
+  config.onChange(() => { changes++ })
+
+  const parsed = once(events, 'parsed', { signal: t.signal })
+  publish()
+  await parsed
+
+  assert.equal(changes, 0)
+  assert.equal(config.latest().view.getUint8(0), 5)
+})
+
+for (const sharedAt of [1, 2]) {
+  test(`publishes binary views that ${sharedAt === 1 ? 'stop' : 'start'} sharing their backing buffer`, {
+    timeout: 5_000,
+  }, async (t) => {
+    const { app, options, publish } = await startWatch(t)
+    const events = new EventEmitter()
+    /** @param {import('@ainess/config-center-client').ConfigSnapshot} snapshot */
+    const parse = (snapshot) => {
+      const count = readCount(snapshot)
+      const first = Uint8Array.of(4)
+      const second = count === sharedAt ? new Uint8Array(first.buffer) : Uint8Array.of(4)
+      if (count === 2) events.emit('parsed')
+      return { first, second }
+    }
+    await app.plugin(watchConfig('views', { ...options, parse })).await()
+    /** @type {import('@ainess/config-center-client').WatchedConfig<ReturnType<typeof parse>>} */
+    const view = app.get('views')
+    /** @type {Readonly<ReturnType<typeof parse>>[]} */
+    const changes = []
+    view.onChange(value => { changes.push(value) })
+    const parsed = once(events, 'parsed', { signal: t.signal })
+    publish()
+    await parsed
+
+    const latest = view.latest()
+    assert.equal(latest.first.buffer === latest.second.buffer, sharedAt === 2)
+    assert.equal(changes.length, 1)
+    changes[0].first[0] = 9
+    assert.equal(changes[0].second[0], sharedAt === 2 ? 9 : 4)
+    assert.equal(view.latest().second[0], 4)
+  })
+}
+
+/** @param {boolean} shared */
+function linkedRecords(shared) {
+  const first = { date: new Date(1) }
+  const second = shared ? first : { date: new Date(1) }
+  return { first, map: new Map([['second', second]]), set: new Set([first]) }
+}
+
+test('publishes references that change inside supported records, maps, sets and dates', { timeout: 5_000 }, async (t) => {
+  const { app, options, publish } = await startWatch(t)
+  const events = new EventEmitter()
+  /** @param {import('@ainess/config-center-client').ConfigSnapshot} snapshot */
+  const parse = (snapshot) => {
+    const count = readCount(snapshot)
+    const result = linkedRecords(count === 2)
+    if (count === 2) events.emit('parsed')
+    return result
+  }
+  await app.plugin(watchConfig('records', { ...options, parse })).await()
+  /** @type {import('@ainess/config-center-client').WatchedConfig<ReturnType<typeof parse>>} */
+  const view = app.get('records')
+  let count = 0
+  view.onChange(() => { count++ })
+  const parsed = once(events, 'parsed', { signal: t.signal })
+  publish()
+  await parsed
+
+  const latest = view.latest()
+  assert.equal(latest.map.get('second'), latest.first)
+  assert.equal([...latest.set][0], latest.first)
+  latest.first.date.setTime(8)
+  assert.equal(latest.map.get('second')?.date.valueOf(), 8)
+  assert.equal(count, 1)
+})
+
+test('ignores record property order and new references when their sharing is unchanged', {
+  timeout: 5_000,
+}, async (t) => {
+  const { app, options, publish } = await startWatch(t)
+  const events = new EventEmitter()
+  await app.plugin(watchConfig('records', { ...options, parse(snapshot) {
+    const { first, map, set } = linkedRecords(true)
+    if (readCount(snapshot) === 1) return { first, map, set }
+    events.emit('parsed')
+    return { set, map, first }
+  } })).await()
+  /** @type {import('@ainess/config-center-client').WatchedConfig<ReturnType<typeof linkedRecords>>} */
+  const view = app.get('records')
+  let changes = 0
+  view.onChange(() => { changes++ })
+  const parsed = once(events, 'parsed', { signal: t.signal })
+  publish()
+  await parsed
+
+  const latest = view.latest()
+  assert.equal(latest.map.get('second'), latest.first)
+  assert.equal(changes, 0)
+})
+
+for (const collection of ['Map', 'Set']) {
+  test(`publishes an order-only ${collection} update in a cyclic snapshot`, { timeout: 5_000 }, async (t) => {
+    const { app, options, publish } = await startWatch(t)
+    const events = new EventEmitter()
+    /** @type {number[]} */
+    const accessorResults = []
+    /** @param {import('@ainess/config-center-client').ConfigSnapshot} snapshot */
+    const parse = (snapshot) => {
+      const count = readCount(snapshot)
+      const keys = count === 1 ? ['east', 'west'] : ['west', 'east']
+      /** @type {{ existingSymbols: number, ordered: Map<string, object> | Set<string>, self?: object }} */
+      const value = {
+        get existingSymbols() {
+          const count = Object.getOwnPropertySymbols(this.ordered).length
+          accessorResults.push(count)
+          return count
+        },
+        ordered: collection === 'Map' ? new Map() : new Set(keys),
+      }
+      value.self = value
+      if (value.ordered instanceof Map) for (const key of keys) value.ordered.set(key, value)
+      if (count === 2) events.emit('parsed')
+      return value
+    }
+    await app.plugin(watchConfig('ordered', { ...options, parse })).await()
+    /** @type {import('@ainess/config-center-client').WatchedConfig<ReturnType<typeof parse>>} */
+    const view = app.get('ordered')
+    /** @type {Readonly<ReturnType<typeof parse>>[]} */
+    const changes = []
+    view.onChange(value => { changes.push(value) })
+    assert.deepEqual(accessorResults, [])
+    const parsed = once(events, 'parsed', { signal: t.signal })
+    publish()
+    await parsed
+
+    assert.deepEqual([...view.initial.ordered.keys()], ['east', 'west'])
+    assert.deepEqual([...view.latest().ordered.keys()], ['west', 'east'])
+    assert.equal(changes.length, 1)
+    assert.equal(changes[0].self, changes[0])
+    assert.deepEqual([...changes[0].ordered.keys()], ['west', 'east'])
+    assert.deepEqual(Object.getOwnPropertySymbols(changes[0].ordered), [])
+    assert.deepEqual(accessorResults, [0, 0])
+    if (changes[0].ordered instanceof Map) assert.equal(changes[0].ordered.get('west'), changes[0])
+  })
+}
+
+test('keeps a null-prototype array as a frozen array without freezing the parser result', async (t) => {
+  const { app, options } = await startWatch(t)
+  const array = Object.setPrototypeOf([1], null)
+  await app.plugin(watchConfig('list', { ...options, parse: () => array })).await()
+  /** @type {import('@ainess/config-center-client').WatchedConfig<number[]>} */
+  const view = app.get('list')
+  const initial = view.initial
+  assert.ok(Array.isArray(initial))
+  assert.equal(Object.getPrototypeOf(initial), null)
+  assert.ok(Object.isFrozen(initial))
+  assert.equal(view.latest(), initial)
+  array[0] = 2
+  assert.equal(initial[0], 1)
 })

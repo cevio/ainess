@@ -443,6 +443,9 @@ importers:
       '@ainess/registry-server':
         specifier: workspace:*
         version: link:../registry-server
+      '@ainess/registry-shared':
+        specifier: workspace:*
+        version: link:../registry-shared
       '@ainess/rpc':
         specifier: workspace:*
         version: link:../rpc

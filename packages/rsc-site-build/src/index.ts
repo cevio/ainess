@@ -23,7 +23,9 @@ export interface BuildWebOptions {
 }
 
 const require = createRequire(import.meta.url)
-const sharedModules = ['react', 'react-dom', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime']
+const sharedModules = [
+  'react', 'react-dom', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react/compiler-runtime',
+]
 const clientEntry = 'client/site.js'
 const clientNamespace = 'rsc-client'
 const clientPrefix = `${clientNamespace}:`
@@ -59,12 +61,20 @@ async function compileBrowser(root: string, staging: string, layout: string, nod
         builder.onResolve({ filter: new RegExp(`^${clientPrefix}`) }, ({ path }) => ({
           path: path.slice(clientPrefix.length), namespace: clientNamespace,
         }))
-        builder.onResolve({ filter: /^(?:react|react-dom)(?:\/.*)?$/ }, ({ path }) => ({ path: appRequire.resolve(path) }))
+        builder.onResolve({ filter: /^[^./]/ }, ({ path }) => {
+          if (sharedModules.includes(path)) return { path: appRequire.resolve(path) }
+        })
         builder.onLoad({ filter: /.*/, namespace: clientNamespace }, ({ path }) => {
           if (path === 'site') return { contents: site, resolveDir: root }
           // Different RSC builds and the layout hydrate against the same React instance.
-          const names = Object.keys(appRequire(path)).filter(name => name !== 'default' && name !== '__esModule')
-          const contents = `export { default, ${names.join(', ')} } from ${JSON.stringify(path)}`
+          const named = Object.keys(appRequire(path)).filter(name =>
+            name !== 'default' && name !== '__esModule' && name !== 'module.exports')
+          const id = importSource(path)
+          // Keep a local value so esbuild's splitter does not derive an identifier from 'module.exports'.
+          const contents = `import runtime from ${id}
+            const shared = runtime
+            export { shared as default, shared as 'module.exports' }
+            export { ${named.join(', ')} } from ${id}`
           return { contents, resolveDir: root }
         })
       },
@@ -173,7 +183,10 @@ export async function buildWeb(options: BuildWebOptions): Promise<WebManifest> {
     const [browser, serverLayout, rsc, assets] = await Promise.allSettled([
       compileBrowser(root, staging, layoutFile, nodeEnv, assetBase),
       compileLayout(root, staging, layoutFile, nodeEnv),
-      buildRscModule({ root, outputDir: join(staging, 'rsc'), ...identity, entries, retainSsrCssAssets, signal }),
+      buildRscModule({
+        root, outputDir: join(staging, 'rsc'), ...identity, entries,
+        browserSharedModules: sharedModules, retainSsrCssAssets, signal,
+      }),
       copyPublic(publicDirectory, staging, signal),
     ])
     if (browser.status === 'rejected') throw browser.reason

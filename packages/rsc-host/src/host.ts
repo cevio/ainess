@@ -27,7 +27,7 @@ export type RscHostPage = RscHostPageOptions & {
   resolve(request: HttpRequest, signal: AbortSignal): RscHostPageContent | Promise<RscHostPageContent>
 }
 
-export interface RscHostActions extends RscFunctionHandlerOptions<unknown> {
+export interface RscHostActions extends Omit<RscFunctionHandlerOptions<unknown>, 'signal'> {
   readonly path: string
 }
 
@@ -193,10 +193,9 @@ async function mountHost(
     disposers.push(http.route('GET', assets, builds.assets))
     disposers.push(http.route('HEAD', assets, builds.assets))
     if (action) {
-      const handle = createRscFunctionHandler({
-        invoke: request => builds.invoke({ ...request, signal: request.signal
-          ? AbortSignal.any([request.signal, lifetime.signal]) : lifetime.signal }),
-      }, action)
+      const handle = createRscFunctionHandler(builds, {
+        authorize: action.authorize, maxRequestBytes: action.maxRequestBytes, signal: lifetime.signal,
+      })
       disposers.push(http.route('POST', action.path, handle))
     }
     const render = createPageRenderer(builds, createRscSsrDecoder(builds.loadClientModule), {

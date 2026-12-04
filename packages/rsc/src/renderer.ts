@@ -28,11 +28,22 @@ export interface RscRendererOptions<Input, RequestContext> {
     AsyncIterable<Uint8Array> | Promise<AsyncIterable<Uint8Array>>
 }
 
+const renderErrorName = 'RscRenderError'
+const renderErrorCodes = ['BUILD_MISMATCH', 'ENTRY_NOT_FOUND'] as const
+
 export class RscRenderError extends Error {
-  constructor(readonly code: 'BUILD_MISMATCH' | 'ENTRY_NOT_FOUND', message: string) {
+  constructor(readonly code: typeof renderErrorCodes[number], message: string) {
     super(message)
-    this.name = 'RscRenderError'
+    this.name = renderErrorName
   }
+}
+
+/** Recognizes a provider's dispatch errors when packages resolve to separate module instances. */
+export function isRscRenderError(error: unknown): error is RscRenderError {
+  if (error instanceof RscRenderError) return true
+  if (!(error instanceof Error) || Object.getOwnPropertyDescriptor(error, 'name')?.value !== renderErrorName) return false
+  const code: unknown = Object.getOwnPropertyDescriptor(error, 'code')?.value
+  return renderErrorCodes.some(known => known === code)
 }
 
 export function createRscRenderer<Input = unknown, RequestContext = unknown>(

@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { http, httpListener } from '@ainess/http'
+import { RscFunctionError } from '@ainess/rsc'
 import { isVerifiedRscArtifact, openRscArtifact } from '@ainess/rsc/artifact'
 import { RSC_FLIGHT_RUNTIME, RSC_MANIFEST } from '@ainess/rsc/manifest'
 import { mountRscHostRenderer } from '@ainess/rsc-host'
@@ -72,6 +74,86 @@ async function artifact(t, buildId, { interactive = true, format = RSC_FLIGHT_RU
   }
   return { directory, renderer, functions, renders, invokes }
 }
+
+test('closing the Host releases a paused action response without waiting for its client to disconnect', {
+  timeout: 8_000,
+}, async t => {
+  const build = await artifact(t, 'first')
+  const app = new Context()
+  const callers = [new AbortController(), new AbortController()]
+  /** @type {{ signal?: AbortSignal, closes: number, closed: Promise<void> }[]} */
+  const calls = []
+  class ActionOptions {
+    path = '/actions'
+    authorize() { return null }
+    get maxRequestBytes() { return 2 }
+  }
+  await app.plugin(http).await()
+  const host = await mountRscHostRenderer(app.http, {
+    assetsPath: prefix,
+    builds: [{ ...build, functions: {
+      async invoke({ signal }) {
+        let resume = () => {}
+        const streaming = new Promise(resolve => { resume = () => resolve(undefined) })
+        let finish = () => {}
+        /** @type {Promise<void>} */
+        const closed = new Promise(resolve => { finish = () => resolve(undefined) })
+        const call = { signal, closes: 0, closed }
+        calls.push(call)
+        return {
+          flight: (async function* () {
+            yield Buffer.from('0:"accepted"\n')
+            await streaming
+          })(),
+          async close() {
+            call.closes++
+            resume()
+            finish()
+          },
+        }
+      },
+    } }],
+    action: new ActionOptions(),
+  })
+  t.after(async () => {
+    for (const caller of callers) caller.abort()
+    await host.close()
+    await app.fiber.dispose()
+  })
+  await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+  const address = app.http.address()
+  assert.ok(address)
+  const url = `http://127.0.0.1:${address.port}/actions`
+  const headers = { 'X-Ainess-Rsc-Function': 'catalog/first/save' }
+  const oversized = await fetch(url, { method: 'POST', headers, body: '[0]' })
+  assert.equal(oversized.status, 413)
+  await oversized.text()
+  /** @type {Promise<void>[]} */
+  const pending = []
+  for (const { signal } of callers) {
+    /** @type {Response} */
+    const response = await fetch(url, { method: 'POST', headers, body: '[]', signal })
+    assert.equal(response.status, 200)
+    assert.ok(response.body)
+    const reader = response.body.getReader()
+    const first = await reader.read()
+    assert.ok(first.value)
+    assert.equal(Buffer.from(first.value).toString(), '0:"accepted"\n')
+    pending.push(reader.read().then(() => {}, () => {}).finally(() => reader.releaseLock()))
+  }
+
+  callers[0].abort()
+  await Promise.all([pending[0], calls[0].closed])
+  assert.deepEqual(calls.map(call => call.signal?.aborted), [true, false])
+  assert.deepEqual(calls.map(call => call.closes), [1, 0])
+
+  await host.close()
+  const settled = Promise.all([pending[1], calls[1].closed]).then(() => true)
+  assert.equal(await Promise.race([settled, delay(1_000, false, { ref: false })]), true)
+  assert.equal(callers[1].signal.aborted, false)
+  assert.deepEqual(calls.map(call => call.signal?.aborted), [true, true])
+  assert.deepEqual(calls.map(call => call.closes), [1, 1])
+})
 
 /** @param {string} label */
 function result(label) {
@@ -145,16 +227,23 @@ test('a local preverified artifact is reused and bound to its deployment directo
   await assert.rejects(prepareRscHostBuilds([{ ...registered, directory: second.directory }], prefix), /directory.*match/)
 })
 
-test('the Host verifies its directory when a handle comes from another installation', async t => {
+/** @param {import('node:test').TestContext} t */
+async function copyRscInstallation(t) {
   const root = await mkdtemp(join(tmpdir(), 'ainess-rsc-installation-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const packageDirectory = join(root, 'node_modules', '@ainess', 'rsc')
   await mkdir(packageDirectory, { recursive: true })
   const original = new URL('../', import.meta.resolve('@ainess/rsc/artifact'))
   await cp(new URL('package.json', original), join(packageDirectory, 'package.json'))
-  await cp(new URL('dist/', original), join(packageDirectory, 'dist'), { recursive: true })
+  const dist = join(packageDirectory, 'dist')
+  await cp(new URL('dist/', original), dist, { recursive: true })
+  return pathToFileURL(dist + '/')
+}
+
+test('the Host verifies its directory when a handle comes from another installation', async t => {
+  const installation = await copyRscInstallation(t)
   const alternate = /** @type {typeof import('@ainess/rsc/artifact')} */ (
-    await import(pathToFileURL(join(packageDirectory, 'dist', 'artifact.js')).href)
+    await import(new URL('artifact.js', installation).href)
   )
   assert.notEqual(alternate.openRscArtifact, openRscArtifact)
   const first = await artifact(t, 'first')
@@ -180,6 +269,60 @@ test('the Host verifies its directory when a handle comes from another installat
     assert.equal(response.status, 200)
     assert.equal(await response.text(), `/* ${buildId} */`)
   }
+})
+
+test('the Host maps function errors from another installation before sending Flight', async t => {
+  const installation = await copyRscInstallation(t)
+  const partner = /** @type {typeof import('@ainess/rsc')} */ (await import(new URL('index.js', installation).href))
+  const verifier = /** @type {typeof import('@ainess/rsc/artifact')} */ (
+    await import(new URL('artifact.js', installation).href)
+  )
+  assert.notEqual(partner.RscFunctionError, RscFunctionError)
+  const build = await artifact(t, 'first')
+  const verified = await verifier.openRscArtifact(build.directory)
+  /** @type {Error} */
+  let failure = new RscFunctionError('FUNCTION_NOT_FOUND', 'This item is no longer available')
+  let firstRead = false
+  let closes = 0
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http).await()
+  const host = await mountRscHostRenderer(app.http, {
+    assetsPath: prefix,
+    builds: [{ ...build, artifact: verified, functions: {
+      async invoke() {
+        if (!firstRead) throw failure
+        return { flight: (async function* () { throw failure })(), async close() { closes++ } }
+      },
+    } }],
+    action: { path: '/actions', authorize: () => null },
+  })
+  t.after(() => host.close())
+  await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+  const address = app.http.address()
+  assert.ok(address)
+  const url = `http://127.0.0.1:${address.port}/actions`
+  const cases = /** @type {const} */ ([
+    [failure, 404],
+    [new partner.RscFunctionError('FUNCTION_NOT_FOUND', 'This item is no longer available'), 404],
+    [new partner.RscFunctionError('INVALID_ARGUMENTS', 'An item ID is required'), 400],
+    [Object.assign(new Error('A different application failure'), { name: 'RscFunctionError', code: 'UNKNOWN' }), 500],
+  ])
+  for (const reading of [false, true]) {
+    firstRead = reading
+    for (const [error, status] of cases) {
+      failure = error
+      /** @type {Response} */
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain', 'X-Ainess-Rsc-Function': 'catalog/first/save' },
+        body: '["product-42"]',
+      })
+      assert.equal(response.status, status, `${error.message} (${reading ? 'read' : 'invoke'})`)
+      await response.text()
+    }
+  }
+  assert.equal(closes, cases.length)
 })
 
 test('supports render-only builds and keeps declared functions unavailable without a registered provider', async t => {

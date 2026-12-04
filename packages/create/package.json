@@ -1,6 +1,6 @@
 {
   "name": "@ainess/create",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "module",
   "engines": { "node": "^22.13.0 || >=24.11.0" },
   "publishConfig": { "access": "public" },

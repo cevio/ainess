@@ -9,15 +9,21 @@ const implementationNamespace = 'ainess-rsc-function-implementation'
 const requireNamespace = 'ainess-rsc-external-require'
 const nodeRequire = 'ainess-rsc:node-require'
 
-function linkExternalRequires(builder: PluginBuild): void {
+function linkExternalModules(builder: PluginBuild, browserSharedModules?: ReadonlySet<string>): void {
   const node = builder.initialOptions.platform === 'node'
+  const exact = builder.initialOptions.platform === 'browser' ? browserSharedModules : undefined
   const peers = builder.initialOptions.external ?? []
+  const browserExports = exact
+    ? "Object.hasOwn(peer, 'module.exports') ? peer['module.exports'] : peer"
+    : 'peer.default ?? peer'
   builder.onResolve({ filter: /^[^./]/ }, ({ kind, path, namespace }) => {
     if (namespace === requireNamespace && path === nodeRequire) return { path, namespace }
-    if (kind !== 'require-call') return
-    if ((node && isBuiltin(path)) || peers.some(peer => path === peer || path.startsWith(peer + '/'))) {
+    if (kind !== 'require-call' && !exact) return
+    const external = exact ? exact.has(path) : peers.some(peer => path === peer || path.startsWith(peer + '/'))
+    if (kind === 'require-call' && (external || (node && isBuiltin(path)))) {
       return { path, namespace: requireNamespace }
     }
+    if (exact && external) return { path, external: true }
   })
   builder.onLoad({ filter: /.*/, namespace: requireNamespace }, ({ path }) => {
     if (path === nodeRequire) {
@@ -26,7 +32,7 @@ function linkExternalRequires(builder: PluginBuild): void {
     const id = JSON.stringify(path)
     const contents = node
       ? `import load from '${nodeRequire}'; module.exports = load(${id})`
-      : `import * as peer from ${id}; module.exports = peer.default ?? peer`
+      : `import * as peer from ${id}; module.exports = ${browserExports}`
     return { contents, loader: 'js' }
   })
 }
@@ -123,7 +129,8 @@ function inspectSource(path: string, contents: string): SourceModule {
   return { contents, loader, boundary }
 }
 
-export function createSources(signal?: AbortSignal) {
+export function createSources(signal?: AbortSignal, browserSharedModules?: readonly string[]) {
+  const browserShared = browserSharedModules === undefined ? undefined : new Set(browserSharedModules)
   const sources = new Map<string, Promise<SourceModule>>()
   function read(path: string): Promise<SourceModule> {
     let current = sources.get(path)
@@ -137,7 +144,7 @@ export function createSources(signal?: AbortSignal) {
     return {
       name: 'ainess-rsc-sources',
       setup(builder) {
-        linkExternalRequires(builder)
+        linkExternalModules(builder, browserShared)
         const implementations = new Set<string>()
         if (replacements) {
           builder.onResolve({ filter: /^ainess-rsc-function-implementation:/, namespace: 'file' }, (args) => {

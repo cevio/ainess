@@ -4,6 +4,7 @@ import { isTimerDelay } from '@ainess/runtime'
 import { waitForSignal } from '@ainess/runtime/abort'
 import { CircuitBreaker } from './circuit-breaker.js'
 import type { CircuitBreakerSettings } from './circuit-breaker.js'
+import { isTemporaryRegistryError } from './registry-errors.js'
 
 export interface MicroDiscovery {
   pick(
@@ -610,8 +611,7 @@ class Client implements MicroClient {
       } catch (error) {
         const now = performance.now()
         const selectionExpired = timeout.aborted || now >= deadlineAt
-        const transient = selectionExpired || pickTimeout.signal.aborted ||
-          (error instanceof RpcError && (error.code === 'UNAVAILABLE' || error.code === 'DEADLINE_EXCEEDED'))
+        const transient = selectionExpired || pickTimeout.signal.aborted || isTemporaryRegistryError(error)
         if (transient) {
           if (firstDial) {
             alternateDiscoveryUnavailable = true

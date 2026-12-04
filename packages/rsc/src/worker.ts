@@ -3,8 +3,10 @@ import { ReadableStream, type ReadableStreamDefaultController, type ReadableStre
 import { MessageChannel, type MessagePort, parentPort, Worker } from 'node:worker_threads'
 import { isTimerDelay } from '@ainess/runtime'
 import { assertVerifiedRscArtifact, type VerifiedRscArtifact } from './artifact.js'
-import { RscFunctionError, type RscFunctionInvoker, type RscFunctionRequest } from './functions.js'
-import { RscRenderError, type RscRenderer, type RscRenderRequest, type RscRenderStream } from './renderer.js'
+import { isRscFunctionError, RscFunctionError, type RscFunctionInvoker, type RscFunctionRequest } from './functions.js'
+import {
+  isRscRenderError, RscRenderError, type RscRenderer, type RscRenderRequest, type RscRenderStream,
+} from './renderer.js'
 
 export interface RscWorkerOptions {
   readonly workerData?: unknown
@@ -44,9 +46,14 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+function describeDispatchFailure(value: unknown): Failure | undefined {
+  if (isRscRenderError(value)) return { name: value.name, message: value.message, code: value.code }
+  if (isRscFunctionError(value)) return { name: value.name, message: value.message, functionCode: value.code }
+}
+
 function describeFailure(value: unknown): Failure {
-  if (value instanceof RscRenderError) return { name: value.name, message: value.message, code: value.code }
-  if (value instanceof RscFunctionError) return { name: value.name, message: value.message, functionCode: value.code }
+  const dispatchFailure = describeDispatchFailure(value)
+  if (dispatchFailure) return dispatchFailure
   if (value instanceof Error) return { name: value.name, message: value.message }
   return { name: 'Error', message: 'RSC worker failed' }
 }
@@ -264,6 +271,7 @@ async function callInWorker(
   async function* read() {
     const current = flight.getReader()
     reader = current
+    let failed = false
     try {
       if (!finished && operation.kind === 'invoke') {
         signal?.throwIfAborted()
@@ -278,10 +286,18 @@ async function callInWorker(
         if (item.done) break
         yield item.value
       }
+    } catch (error) {
+      failed = true
+      throw error
     } finally {
       current.releaseLock()
       reader = undefined
-      await close()
+      try {
+        await close()
+      } catch (error) {
+        // The cleanup acknowledgment can also carry a typed read failure.
+        if (!failed && !readFailure) throw error
+      }
     }
     if (readFailure) throw readFailure
   }
@@ -406,9 +422,10 @@ async function serveFlight(
           }
         } catch (error) {
           if (completed) return
-          if (error instanceof RscFunctionError || error instanceof RscRenderError) {
+          const dispatchFailure = describeDispatchFailure(error)
+          if (dispatchFailure) {
             // Structured cloning loses application error types. Report after any preceding bytes.
-            readFailure = describeFailure(error)
+            readFailure = dispatchFailure
             controller.close()
           } else {
             controller.error(error)

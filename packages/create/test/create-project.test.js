@@ -133,7 +133,7 @@ for (let mask = 1; mask < (1 << features.length); mask += 1) {
     if (next) assert.equal(manifest.dependencies.next, '16.4.6')
     assert.deepEqual(Object.keys(manifest.devDependencies).sort(), [
       '@types/node', 'typescript', ...(rsc || next ? ['@types/react', '@types/react-dom'] : []),
-      ...(rsc ? ['@ainess/rsc-site-build'] : []),
+      ...(rsc ? ['@ainess/rsc-site-build'] : []), ...(next ? ['yaml'] : []),
     ].sort())
     for (const version of Object.values({ ...manifest.dependencies, ...manifest.devDependencies })) {
       assert.match(String(version), /^\d+\.\d+\.\d+$/)

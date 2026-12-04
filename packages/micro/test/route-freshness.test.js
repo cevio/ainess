@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
+import { EventEmitter, once } from 'node:events'
 import test from 'node:test'
-import { setImmediate as yieldToIo } from 'node:timers/promises'
+import { setImmediate as yieldToIo, setTimeout as delay } from 'node:timers/promises'
 import { createMicroClient, listenMicro } from '@ainess/micro'
 import { RegistryClient } from '@ainess/registry-client'
 import { RegistryServer } from '@ainess/registry-server'
-import { RpcError, RpcMode, RpcPeer } from '@ainess/rpc'
+import { encodeRegistryMessage, registryMethods } from '@ainess/registry-shared'
+import { RpcError, RpcMode, RpcPeer, RpcServer } from '@ainess/rpc'
+import { MessageModem } from '../../rpc/dist/modem.js'
+import { MAX_CALL_ID } from '../../rpc/dist/wire.js'
 
 const host = '127.0.0.1'
 
@@ -178,6 +182,98 @@ test('reuses a warm route during a Registry outage only within the original stal
   assert.equal(pick.mock.callCount(), 5)
   now = 60_001
   await assert.rejects(client.request('orders', 'read'), { code: 'UNAVAILABLE' })
+})
+
+test('reuses an expired warm route within its allowance during Registry call ID rotation', {
+  timeout: 5_000,
+}, async (t) => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const { registry, startService } = await connectRegistry(t)
+  const service = await startService(['orders'], 'existing')
+  const client = createMicroClient({ discovery: registry.discovery })
+  const strict = createMicroClient({ discovery: registry.discovery, staleRouteMs: 0 })
+  t.after(async () => { await Promise.all([client.close(), strict.close()]) })
+  assert.equal(String(await client.request('orders', 'read')), 'existing')
+  assert.equal(String(await strict.request('orders', 'read')), 'existing')
+
+  const events = new EventEmitter()
+  let resume = () => {}
+  const releasing = new Promise(resolve => { resume = () => resolve(undefined) })
+  const request = RpcPeer.prototype.request
+  /** @this {RpcPeer} */
+  async function observePick(
+    /** @type {string} */ name,
+    /** @type {Uint8Array | undefined} */ data,
+    /** @type {import('@ainess/rpc').RpcCallOptions | undefined} */ options,
+  ) {
+    const result = await request.call(this, name, data, options)
+    if (name === registryMethods.pick && data && JSON.parse(Buffer.from(data).toString()).service === 'held') {
+      events.emit('holding')
+      await releasing
+    }
+    return result
+  }
+  t.mock.method(RpcPeer.prototype, 'request', observePick)
+  const holding = once(events, 'holding', { signal: t.signal })
+  const held = registry.discovery.pick({ service: 'held' })
+  try {
+    await Promise.race([holding, held])
+    const nextCallId = Object.getOwnPropertyDescriptor(MessageModem.prototype, 'nextCallId')?.get
+    assert.ok(nextCallId)
+    const exhaust = t.mock.getter(MessageModem.prototype, 'nextCallId', /** @this {MessageModem} */ function () {
+      const next = nextCallId.call(this)
+      return next === 9 ? MAX_CALL_ID : next
+    })
+    try {
+      assert.deepEqual(await registry.discovery.pick({ service: 'orders' }), service.server.address)
+    } finally {
+      exhaust.mock.restore()
+    }
+
+    now = 30_001
+    assert.equal(String(await client.request('orders', 'read')), 'existing')
+    await assert.rejects(strict.request('orders', 'read'), { code: 'RESOURCE_EXHAUSTED' })
+    now = 60_001
+    await assert.rejects(client.request('orders', 'read'), { code: 'RESOURCE_EXHAUSTED' })
+  } finally {
+    resume()
+    assert.equal(await held, null)
+    while (registry.state !== 'ready') await delay(10, undefined, { signal: t.signal })
+  }
+  now += 1_000
+  assert.equal(String(await client.request('orders', 'read')), 'existing')
+  assert.equal(service.onPeer.mock.callCount(), 2)
+})
+
+test('does not use a stale route when a remote Registry reports resource exhaustion', async (t) => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const { startService } = await connectRegistry(t)
+  const service = await startService(['orders'], 'existing')
+  let rejectPick = false
+  const registryServer = await RpcServer.listen({ host, port: 0, methods: [{
+    name: registryMethods.pick,
+    mode: RpcMode.Unary,
+    handle() {
+      if (rejectPick) throw new RpcError('RESOURCE_EXHAUSTED', 'Registry lookup capacity reached')
+      return encodeRegistryMessage(service.server.address)
+    },
+  }] })
+  const registry = await RegistryClient.connect(registryServer.address)
+  const client = createMicroClient({ discovery: registry.discovery })
+  t.after(async () => {
+    await client.close()
+    await registry.close()
+    await registryServer.close()
+  })
+  assert.equal(String(await client.request('orders', 'read')), 'existing')
+  rejectPick = true
+  now = 30_001
+  await assert.rejects(client.request('orders', 'read'), {
+    code: 'RESOURCE_EXHAUSTED', message: 'Registry lookup capacity reached',
+  })
+  assert.equal(service.onPeer.mock.callCount(), 1)
 })
 
 test('an empty result from Registry rules out stale reuse even during a later outage', { timeout: 5000 }, async (t) => {

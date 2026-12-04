@@ -1,6 +1,7 @@
 import { copyFile, cp, lstat, mkdir, readFile, readdir, realpath, stat, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { parse as parseYaml } from 'yaml'
 
 const sourceConfig = 'next.config.mjs'
 const configDirectory = '.ainess-config'
@@ -45,9 +46,12 @@ async function findWorkspace(root) {
   const app = resolve(root)
   for (let directory = app; directory !== dirname(directory); directory = dirname(directory)) {
     const pnpmWorkspace = await readFile(join(directory, 'pnpm-workspace.yaml'), 'utf8').catch(() => undefined)
-    // pnpm also writes this file for install policies in standalone applications.
-    if (pnpmWorkspace !== undefined && (directory !== app
-      || /^(?:packages|'packages'|"packages")[ \t]*:/m.test(pnpmWorkspace.replace(/^\uFEFF/, '')))) return directory
+    if (pnpmWorkspace !== undefined) {
+      if (directory !== app) return directory
+      // pnpm also writes this file for install policies in standalone applications.
+      const packages = parseYaml(pnpmWorkspace, { merge: true })?.packages
+      if (Array.isArray(packages) && packages.every(pattern => typeof pattern === 'string')) return directory
+    }
 
     const manifest = await readFile(join(directory, 'package.json'), 'utf8').then(JSON.parse).catch(() => undefined)
     if (Array.isArray(manifest?.workspaces) || Array.isArray(manifest?.workspaces?.packages)) return directory
@@ -77,12 +81,16 @@ async function snapshotConfig(root, project) {
     if (target !== undefined && ignore(target)) continue
     const destination = snapshot(path)
     await mkdir(dirname(destination), { recursive: true })
-    if (target !== undefined && (await stat(source)).isDirectory()) {
-      const directory = snapshot(target)
-      await mkdir(directory, { recursive: true })
-      await symlink(process.platform === 'win32' ? directory : relative(dirname(destination), directory),
-        destination, 'junction')
-    } else await copyFile(source, destination)
+    if (target === undefined) {
+      await copyFile(source, destination)
+      continue
+    }
+    // Node resolves a linked module's relative imports from its real location.
+    const linked = snapshot(target)
+    const directory = (await stat(source)).isDirectory()
+    if (directory) await mkdir(linked, { recursive: true })
+    await symlink(process.platform === 'win32' && directory ? linked : relative(dirname(destination), linked),
+      destination, directory ? 'junction' : 'file')
   }
   const target = snapshot(relative(workspace, configuration))
   const source = './' + relative(project, target).split(sep).map(encodeURIComponent).join('/')

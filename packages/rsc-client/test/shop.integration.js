@@ -141,6 +141,14 @@ test('compiled shop Controllers serve two SSR pages with a shared hydrated layou
     await output.waitFor()
     const border = await output.evaluate(element => getComputedStyle(element.parentElement ?? element).borderTopColor)
     assert.equal(border, 'rgb(41, 95, 86)')
+    if (path === '/') {
+      await page.getByRole('button', { name: '预览数量', exact: true }).click()
+      const preview = page.getByTestId('quantity-preview')
+      await preview.waitFor()
+      assert.equal(await preview.textContent(), '<p>1 件 · conditional</p>')
+      await page.getByRole('button', { name: '浏览器预览', exact: true }).click()
+      await page.getByText('<p>1 件 · browser</p>', { exact: true }).waitFor()
+    }
     if (path === '/products/42') {
       const model = await page.locator('article script[data-product-json="42"]').textContent()
       assert.equal(JSON.parse(model ?? 'null')?.name, '桂花乌龙')

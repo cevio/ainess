@@ -11,7 +11,7 @@
 | `@ainess/rsc/artifact` | `openRscArtifact(directory, { signal }?)` 逐文件校验清单、大小及 SHA-256，返回冻结的 `VerifiedRscArtifact`，含规范化 `root` 与 `manifest`。`isVerifiedRscArtifact(value)` 判断句柄是否由当前模块实例生成。独立验件 `verifyRscArtifact(directory, { signal }?)` 返回清单。 |
 | `@ainess/rsc/modules` | `loadRscRenderer(directory, { signal }?)` 验证产物并导入服务端入口，返回渲染器、`manifest` 和可选的 `functions` 调用器。`loadRscSsrBuild(directory, { signal }?)` 返回经过校验的 SSR 引用加载配置，纯服务端构建可能返回 `undefined`。`getRscBuildAssets(artifact, assetBase)` 校验运行时兼容性，按宿主提供的资源基址生成可选 `ssrBuild`、可选 `browserBuild` 和有序 `styles` URL。 |
 | `@ainess/rsc/worker` | `startRscWorker(entry, options?)` 等待 Worker 就绪并返回 `render()`、`close()` 和可选的 `functions`。自定义 Worker 入口调用 `serveRscWorker(renderer, { dispose?, functions? })`。`startRscArtifactWorker(artifact, { signal?, execArgv?, shutdownTimeoutMs? }?)` 接收同一包实例的已验证句柄，启动独立的 React Server Component Worker，返回同一组接口。 |
-| `@ainess/rsc/http` | `createRscFlightHandler(renderer, resolveRequest)` 接收渲染请求。`createRscFunctionHandler(invoker, { authorize, maxRequestBytes? })` 接收函数调用。`createRscAssetHandler(directory, manifest)` 读取已验证构建中的公开文件。 |
+| `@ainess/rsc/http` | `createRscFlightHandler(renderer, resolveRequest)` 接收渲染请求。`createRscFunctionHandler(invoker, { authorize, maxRequestBytes?, signal? })` 接收函数调用。`createRscAssetHandler(directory, manifest)` 读取已验证构建中的公开文件。 |
 | `@ainess/rsc/html` | `createRscHtmlOrderTransform({ maxDeferredScriptBytes?, preserveScriptPositions? }?)` 为完整文档后置脚本。`createRscHtmlScriptCollector({ placeholder, maxDeferredScriptBytes? })` 提供片段正文流和脚本数组。`createRscHtmlScriptMarkers()` 为片段生成配对的位置标记。`isRscDeferredScriptLimit(value)` 检查可选的脚本字节预算。 |
 | `@ainess/rsc/html/browser` | `await restoreRscHtmlScripts(element, signal?)` 在水合前将标记对应的原始脚本节点还原到指定元素内。 |
 | `@ainess/rsc/micro` | `createMicroRscRenderer(client, options)` 和 `createMicroRscFunctionInvoker(client, options)` 使用现有 Micro 客户端。`createRscRpcMethod()` 和 `createRscFunctionRpcMethod()` 返回交给 `RpcServer` 的方法定义。 |
@@ -109,9 +109,12 @@ const html = await pipeline(Readable.from(['<p>hello</p><script src="/boot.js"><
 
 应用用 [`'use server'` 源文件](https://github.com/cevio/ainess/blob/main/packages/rsc-build/README.md#server-functions) 声明函数，经服务端组件属性把引用传给客户端组件。函数调用目标由 `{ moduleId, buildId, functionId }` 确定。调用器接受 React 原生编码的参数流、媒体类型、宿主授权后的 `context` 和可选 `signal`，返回与渲染共用的 `RscRenderStream`。业务执行中的异常按 React Flight 错误语义交给调用方。构建过期、函数不在清单中以及参数编码错误有单独的传输错误。
 
-- HTTP 宿主选择 POST 路径，用 `authorize(request, target)` 认证用户、校验来源或 CSRF 凭据、判断该用户能否访问目标，并返回需要传到服务端的上下文。回调在读取参数前执行，拒绝时抛出 HTTP 错误。`maxRequestBytes` 默认 64 KiB，限制普通文本和 multipart 两种入参，包括文件内容。React 解码参数需要在服务端读取完整的有限大小请求。结果按收到的 Flight 字节持续输出。
+- HTTP 宿主选择 POST 路径，用 `authorize(request, target)` 认证用户、校验来源或 CSRF 凭据、判断该用户能否访问目标，并返回需要传到服务端的上下文。回调在读取参数前执行，拒绝时抛出 HTTP 错误。`maxRequestBytes` 默认 64 KiB，限制普通文本和 multipart 两种入参，包括文件内容。React 解码参数需要在服务端读取完整的有限大小请求。结果按收到的 Flight 字节持续输出。可选 `signal` 与客户端断开信号共同控制调用及结果流。取消时会清理已取得的结果，并结束正在读取的未完成 HTTP 上传。
+- HTTP 处理器跳过首字节前的空块，在开始发送 Flight 前将 `RscFunctionError` 映射为状态码。参数错误为 400，构建或函数不可用为 404。独立安装的函数提供方抛出已定义的错误时也沿用这组状态码。空流正常结束时返回 200。读取失败后的清理错误通过宿主错误事件报告，响应仍按读取错误处理。
 - Worker 通过 `serveRscWorker(renderer, { functions: renderer.functions })` 暴露对应产物的函数。HTTP 宿主可直接使用就绪 Worker 返回的 `functions`。远程部署使用 `createRscFunctionRpcMethod(invoker, { method }?)` 注册方法，在调用端用 `createMicroRscFunctionInvoker(client, { service, method?, timeoutMs?, firstResponseTimeoutMs?, readIdleTimeoutMs? })` 接入。默认方法 `rsc.invoke` 使用双向 RPC 流，OPEN 帧只携带调用目标、媒体类型和有界 JSON 上下文，参数和 Flight 结果分别按字节分帧。宿主负责受信服务之间的连接权限和上下文来源。
 - Worker 可在 `invoke()` 阶段读取参数、校验目标。首次读取响应时，宿主发送一次开始消费的通知，随后通过可传输的二进制流按需传输。`createRscFlightFunctionInvoker()` 在这次读取时启动业务函数，提前关闭未读响应会释放本次调用。在流读取期间抛出的 `RscFunctionError` 和 `RscRenderError` 在宿主保留其类型和错误码，HTTP 可将首读的参数错误映射为 400。
+- 提供方与 Worker 或 Micro 派发适配器解析到不同的 `@ainess/rsc` 安装时，已定义的渲染和函数错误也遵循各自原有的传输映射。
+- Flight 读取与清理均失败时，Worker 和 Micro 等待清理结束，通过流报告读取错误。Worker 调用的 `close()` 可报告清理错误。只有清理失败时，流也会报告该错误。
 - 浏览器解码时传入 `{ functions: { request: createRscHttpFunctionTransport('/actions') } }`。`endpoint` 也可根据函数引用返回 URL。传输接受自定义请求头、凭据和 `fetch`。也可提供自己的 `request({ reference, body, signal })`，返回 Flight 的 Web `ReadableStream`。调用绑定在该解码器内，适用于同一页面上来自不同构建的组件。
 - 请求取消和关闭响应后，支持取消的应用服务可用 `getRscRenderContext().signal` 尽早停止。应用已经提交的写入按自己的事务与幂等策略处理。函数公开 ID 是路由标识，访问权限由宿主与应用服务决定。当前表单接入从水合后生效。 [完整接入](https://github.com/cevio/ainess/blob/main/skills/ainess/references/rsc.md#用-http-接入-server-functions)
 

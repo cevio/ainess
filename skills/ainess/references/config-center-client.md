@@ -4,7 +4,7 @@
 
 消费插件用 `inject` 等待配置。`initial` 是这次启动的基准，`latest()` 读最新通过校验的候选，`onChange()` 注册后续更新。业务插件负责是否热更新或重启自己的资源。同一应用中同源、同订阅及同空闲期限的视图共用 Watch；共享流使用准备请求时已校验的订阅建立本地投影。最后一个视图退出时释放连接和重连等待。`/protocol` 向独立 Server 提供相同的 RPC 契约和编解码。
 
-解析结果中的普通记录和数组递归复制并冻结。包含 `Date`、`Map`、`Set` 或标准二进制容器时，每次读取和每次监听回调都拿到独立副本。自定义实例、函数和访问器持有的可变状态由解析器负责；需要隔离时，在 `parse` 中先转换为支持的数据类型。 [快照契约](https://github.com/cevio/ainess/blob/main/packages/config-center-client/README.md#解析结果的快照)
+解析结果中的普通记录和数组递归复制并冻结。包含 `Date`、`Map`、`Set` 或标准二进制容器时，每次读取和每次监听回调都拿到独立副本。可枚举和非枚举数据属性、数据节点之间的共享关系、`Map` 和 `Set` 的迭代顺序、二进制视图的偏移、长度和完整底层字节参与变更比较。自定义实例、函数和访问器持有的可变状态由解析器负责。需要隔离时，在 `parse` 中先转换为支持的数据类型。 [快照契约](https://github.com/cevio/ainess/blob/main/packages/config-center-client/README.md#解析结果的快照)
 
 ## 运行 Micro 和配置中心
 

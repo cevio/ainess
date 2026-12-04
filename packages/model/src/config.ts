@@ -14,6 +14,17 @@ export function containsPath(parent: string, child: string): boolean {
   return !isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`)
 }
 
+export function resolveModelSourcePaths(
+  { sourceRoot, typegen }: Pick<ModelDirectoryConfig, 'sourceRoot' | 'typegen'>, physicalRoot: string,
+): { directory: string; output: string } {
+  return {
+    directory: resolve(physicalRoot, relative(sourceRoot, typegen.directory)),
+    output: containsPath(sourceRoot, typegen.output)
+      ? resolve(physicalRoot, relative(sourceRoot, typegen.output))
+      : typegen.output,
+  }
+}
+
 function readPath(config: Record<string, unknown>, key: string, fallback: string): string {
   const value = Object.hasOwn(config, key) ? config[key] : fallback
   if (typeof value !== 'string' || !value) throw new TypeError(`${key} must be a non-empty string`)

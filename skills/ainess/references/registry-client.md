@@ -10,7 +10,7 @@
 
 `options.signal` 可取消首次拨号和握手，`timeoutMs` 默认 `5000` 毫秒，用于控制连接上的发现和登记 RPC。观察 `client.state` 可区分 `ready`、`reconnecting` 和 `closed`。离线注销更新本地恢复清单，重新就绪后仅恢复剩余登记。直接建连的应用等待 `client.close()`，插件装配随 Fiber 清理。
 
-`register(request, { queueSignal })` 和 `unregister(request, { queueSignal })` 可取消尚未开始的写入，以 `CANCELLED` 拒绝。队列已接手的写入继续完成，包括注销的剩余批次。
+`register(request, { queueSignal })` 和 `unregister(request, { queueSignal })` 可取消尚未开始的写入，以 `CANCELLED` 拒绝。队列已接手的写入继续完成，包括注销的剩余批次。控制连接用尽调用 ID 时等待在途调用后重连，排空期间无法分配 ID 的 RPC 以 `RpcCallIdsExhaustedError` 报告。
 
 ## 通过 Registry 发现服务
 

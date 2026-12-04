@@ -176,34 +176,51 @@ test('HTTP maps the first stream status and closes a pending stream when the cal
   async (t) => {
     const started = gate()
     const closed = gate()
+    const returned = gate()
     t.after(closed.release)
     let pendingCloses = 0
     let failedCloses = 0
     const url = await serve(t, createRscFunctionHandler({
       async invoke({ target }) {
-        return {
-          flight: (async function* () {
-            if (target.functionId === 'missing') throw new RscFunctionError('FUNCTION_NOT_FOUND', 'Worker detail')
+        const flight = (async function* () {
+          yield new Uint8Array()
+          if (target.functionId === 'missing') throw new RscFunctionError('FUNCTION_NOT_FOUND', 'Worker detail')
+          if (target.functionId !== 'save') throw new RscFunctionError('INVALID_ARGUMENTS', 'Worker detail')
+          try {
             started.release()
             await closed.wait
             yield encoder.encode('0:"unreachable"\n')
-          })(),
-          async close() {
-            if (target.functionId === 'missing') failedCloses++
-            else {
+          } finally {
+            returned.release()
+          }
+        })()
+        return {
+          flight,
+          close() {
+            if (target.functionId === 'save') {
               pendingCloses++
               closed.release()
+              return flight.return().then(() => {})
             }
+            failedCloses++
+            if (target.functionId === 'invalid-sync') throw new Error('HTTP cleanup threw')
+            if (target.functionId === 'invalid') return Promise.reject(new Error('HTTP cleanup rejected'))
+            return Promise.resolve()
           },
         }
       },
     }, { authorize() {} }))
-    const missing = await fetch(url, {
-      method: 'POST', headers: { 'X-Ainess-Rsc-Function': 'catalog/first/missing' }, body: '[]',
-    })
-    assert.equal(missing.status, 404)
-    assert.equal(await missing.text(), 'RSC function not found')
-    assert.equal(failedCloses, 1)
+    for (const [id, status, text] of [
+      ['missing', 404, 'RSC function not found'], ['invalid', 400, 'Invalid RSC function arguments'],
+      ['invalid-sync', 400, 'Invalid RSC function arguments'],
+    ]) {
+      const response = await fetch(url, {
+        method: 'POST', headers: { 'X-Ainess-Rsc-Function': `catalog/first/${id}` }, body: '[]',
+      })
+      assert.equal(response.status, status)
+      assert.equal(await response.text(), text)
+    }
+    assert.equal(failedCloses, 3)
     const lifetime = new AbortController()
     t.after(() => lifetime.abort())
     const pending = fetch(url, {
@@ -213,6 +230,47 @@ test('HTTP maps the first stream status and closes a pending stream when the cal
     await started.wait
     lifetime.abort()
     await failed
-    await closed.wait
+    await returned.wait
     assert.equal(pendingCloses, 1)
+  })
+
+test('HTTP keeps the successful status for an empty Flight and after sending its first byte', { timeout: 5_000 },
+  async (t) => {
+    const late = gate()
+    t.after(late.release)
+    const url = await serve(t, createRscFunctionHandler({
+      async invoke({ target }) {
+        return {
+          flight: (async function* () {
+            if (target.functionId === 'empty') {
+              yield new Uint8Array()
+              return
+            }
+            yield encoder.encode('0:"already sent"\n')
+            await late.wait
+            throw new RscFunctionError('INVALID_ARGUMENTS', 'Late failure')
+          })(),
+          async close() {},
+        }
+      },
+    }, { authorize() {} }))
+    const empty = await fetch(url, {
+      method: 'POST', headers: { 'X-Ainess-Rsc-Function': 'catalog/first/empty' }, body: '[]',
+    })
+    assert.equal(empty.status, 200)
+    assert.match(empty.headers.get('Content-Type') ?? '', /^text\/x-component(?:;|$)/)
+    assert.equal(empty.headers.get('Cache-Control'), 'no-store')
+    assert.equal(await empty.text(), '')
+
+    const opened = await fetch(url, { method: 'POST', headers: { 'X-Ainess-Rsc-Function': reference }, body: '[]' })
+    assert.equal(opened.status, 200)
+    assert.ok(opened.body)
+    const reader = opened.body.getReader()
+    try {
+      assert.deepEqual((await reader.read()).value, encoder.encode('0:"already sent"\n'))
+      late.release()
+      await assert.rejects(reader.read())
+    } finally {
+      reader.releaseLock()
+    }
   })

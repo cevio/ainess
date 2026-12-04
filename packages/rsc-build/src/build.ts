@@ -19,6 +19,7 @@ export interface BuildRscModuleOptions {
   readonly moduleId: string
   readonly buildId: string
   readonly entries: Readonly<Record<string, RscModuleEntry>>
+  readonly browserSharedModules?: readonly string[]
   readonly retainSsrCssAssets?: boolean
   readonly signal?: AbortSignal
 }
@@ -146,10 +147,12 @@ async function compileClients(
   entries: readonly ClientEntry[],
   plugins: Plugin[],
   nodeEnv: string,
-  { retainSsrCssAssets, signal }: Pick<BuildRscModuleOptions, 'retainSsrCssAssets' | 'signal'>,
+  { browserSharedModules, retainSsrCssAssets, signal }: Pick<BuildRscModuleOptions,
+    'browserSharedModules' | 'retainSsrCssAssets' | 'signal'>,
 ) {
   const dir = join(staging, target)
   const platform = target === 'ssr' ? 'node' : 'browser'
+  const browserExternal = browserSharedModules === undefined ? sharedReact : []
   const pruneSsrCss = target === 'ssr' && !retainSsrCssAssets
   const result = await build({
     absWorkingDir: root,
@@ -166,7 +169,7 @@ async function compileClients(
     define: { 'process.env.NODE_ENV': JSON.stringify(nodeEnv) },
     write: !pruneSsrCss,
     metafile: true,
-    external: platform === 'node' ? serverExternal : sharedReact,
+    external: platform === 'node' ? serverExternal : browserExternal,
     plugins,
   })
   // esbuild must process CSS modules in both targets to produce identical class names.
@@ -210,7 +213,7 @@ export async function buildRscModule(options: BuildRscModuleOptions) {
     flight: require('react-server-dom-webpack/package.json').version,
   }, RSC_FLIGHT_RUNTIME)
 
-  const sources = createSources(options.signal)
+  const sources = createSources(options.signal, options.browserSharedModules)
   return publishRscArtifact({
     ...options,
     outputDir: resolve(sourceRoot, options.outputDir),

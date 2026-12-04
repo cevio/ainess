@@ -86,3 +86,72 @@ test('an exact registered action runs in its private context and streams before 
     timeout: 10_000,
   })
 })
+
+test('HTTP owner cancellation releases a native function provider reading a paused upload', async () => {
+  await promisify(execFile)(process.execPath, ['--conditions=react-server', '--input-type=module', '-e', `
+    import assert from 'node:assert/strict'
+    import { request } from 'node:http'
+    import { setTimeout as delay } from 'node:timers/promises'
+    import { Context } from '@deepseek-ai/cordis'
+    import { http, httpListener } from '@ainess/http'
+    import { createRscFunctionHandler } from '@ainess/rsc/http'
+    import { createRscFlightFunctionInvoker } from '@ainess/rsc/flight/server'
+
+    const app = new Context()
+    const owner = new AbortController()
+    const pulling = Promise.withResolvers()
+    const settled = Promise.withResolvers()
+    const closed = Promise.withResolvers()
+    let executions = 0
+    const invoker = createRscFlightFunctionInvoker({
+      manifest: { moduleId: 'catalog', buildId: 'first', functions: ['save'] },
+      functions: new Map([['save', () => { executions++ }]]),
+    })
+    let upload
+    try {
+      await app.plugin(http).await()
+      app.http.route('POST', '/actions', createRscFunctionHandler({
+        async invoke(options) {
+          const iterator = options.body[Symbol.asyncIterator]()
+          const body = (async function* () {
+            try {
+              const first = await iterator.next()
+              if (first.done) return
+              yield first.value
+              const pending = iterator.next()
+              pulling.resolve(options.signal)
+              const second = await pending
+              if (!second.done) yield second.value
+            } finally {
+              await iterator.return?.()
+            }
+          })()
+          try {
+            return await invoker.invoke({ ...options, body })
+          } finally {
+            settled.resolve()
+          }
+        },
+      }, { authorize: () => null, signal: owner.signal }))
+      await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+      upload = request({
+        method: 'POST', host: '127.0.0.1', port: app.http.address().port, path: '/actions',
+        headers: { 'Content-Type': 'text/plain', 'X-Ainess-Rsc-Function': 'catalog/first/save' },
+      })
+      upload.on('error', () => {})
+      upload.once('close', closed.resolve)
+      upload.write('[')
+      const signal = await Promise.race([pulling.promise, delay(2_000, undefined, { ref: false })])
+      assert.ok(signal, 'provider is waiting for the rest of the input')
+      owner.abort()
+      assert.equal(signal.aborted, true)
+      const released = Promise.all([settled.promise, closed.promise]).then(() => true)
+      assert.equal(await Promise.race([released, delay(1_000, false, { ref: false })]), true,
+        'provider and incomplete HTTP request should both close without another upload chunk')
+      assert.equal(executions, 0)
+    } finally {
+      upload?.destroy()
+      await app.fiber.dispose()
+    }
+  `], { cwd: fileURLToPath(new URL('../', import.meta.url)), timeout: 7_000 })
+})

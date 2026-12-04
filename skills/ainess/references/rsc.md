@@ -79,6 +79,8 @@ try {
 
 按表单示例运行 `NODE_ENV=production node build.mjs second` 后，用 `artifacts/second` 作为上例的 `directory`。沿用同一个 Worker 入口和 Fiber 清理。HTTP 宿主启动 Worker 后，用以下函数注册调用路由。示例接收应用批准的公开来源和该版本的清单，动作对该来源匿名开放。需要身份或权限的动作在 `authorize` 中校验应用会话及目标访问权限，再把需要的用户信息传给服务端。 [表单构建示例](rsc-build.md#从组件传递-server-functions)
 
+HTTP 跳过首字节前的空 Flight 块，在发送首个字节前将已定义的函数参数错误映射为 400，构建或函数不可用映射为 404。`createRscFunctionHandler()` 可接收宿主的 `signal`，与请求断开共同控制函数调用及结果流。取消会结束正在读取的未完成 HTTP 上传。HTTP、Worker 和 Micro 的派发适配器也识别另一份 `@ainess/rsc` 安装的提供方报告的已定义错误。读取与清理均失败时，Worker 和 Micro 等待清理后通过流报告读取错误。Worker 的 `close()` 可报告清理错误。
+
 ```js
 import { createRscFunctionHandler } from '@ainess/rsc/http'
 

@@ -2,9 +2,11 @@
 
 需要在同一个 Ainess HTTP 应用里挂载独立构建、页面和 Server Functions 时，使用 `mountRscHost()`。它和 HTTP 监听器共用现有服务，通过应用提供的渲染器选择 Worker 或 Micro。 [包手册](https://github.com/cevio/ainess/blob/main/packages/rsc-host/README.md) · [构建模块](rsc-build.md)
 
-已由 HTTP Controller 注册页面 URL 时，使用 `mountRscHostRenderer()` 准备构建及资源，再从 Controller 调用 `await host.renderPage(request, content, { path, clientEntry, importMap, layout })`。应用卸载时等待 `host.close()`。使用 Controller TSX 时，网站插件会完成这组装配。 [Controller TSX 网站](rsc-client.md)
+已由 HTTP Controller 注册页面 URL 时，使用 `mountRscHostRenderer()` 准备构建及资源，再从 Controller 调用 `await host.renderPage(request, content, { path, clientEntry, importMap, layout })`。应用卸载时等待 `host.close()`，它撤销宿主路由并取消页面和函数响应。使用 Controller TSX 时，网站插件会完成这组装配。 [Controller TSX 网站](rsc-client.md)
 
 同一 `@ainess/rsc` 模块实例生成的句柄可作为 `builds[].artifact`，对应 `directory` 传 `artifact.root`。省略句柄或宿主解析到另一份安装时，宿主按配置的 `directory` 重新验件。
+
+函数提供方使用另一份安装时，HTTP 仍把首个 Flight 字节前出现的已定义函数错误映射为 400 或 404。 [Server Functions](rsc.md#用-http-接入-server-functions)
 
 组件脚本预算 `maxDeferredScriptBytes` 默认每页 4 MiB。传入的值须为正安全整数，挂载时会检查该配置。
 

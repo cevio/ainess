@@ -4,7 +4,7 @@ export { RpcPeer, RpcPeer as RpcClient } from './peer.js'
 export type { RpcPeerOptions } from './peer.js'
 export { RpcServer } from './server.js'
 export type { RpcServerOptions } from './server.js'
-export { RpcError, RpcMode } from './types.js'
+export { RpcCallIdsExhaustedError, RpcError, RpcMode } from './types.js'
 export type {
   Bytes,
   ByteStream,

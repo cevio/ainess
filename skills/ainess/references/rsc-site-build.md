@@ -27,4 +27,6 @@ console.log(manifest.pages)
 
 Controller 可以用 `Parameters<typeof Page>[0]` 从页面组件推断 props。改写页面调用后，只用于类型的页面导入会移除，仍被用作运行时值的导入会保留。
 
-输出目录必须是新路径，父目录应已存在。构建失败或调用者通过 `signal` 取消时会清理本次暂存目录。浏览器样式和资源正常发布；需要从 Node 动态读取旧版私有 SSR CSS 产物时传 `retainSsrCssAssets: true`。 [独立 RSC 构建](rsc-build.md)
+站点生成的浏览器导入映射包含 `react/compiler-runtime`，React Compiler 生成的客户端组件与布局共用同一份 React 实例。共享入口通过 `'module.exports'` 让 CommonJS 依赖取得对应的默认导出。同一份共享名单也用于 RSC 浏览器编译，其他浏览器依赖按浏览器条件解析并随客户端组件打包。
+
+输出目录必须是新路径，父目录应已存在。构建失败或调用者通过 `signal` 取消时会清理本次暂存目录。浏览器样式和资源随站点发布。需要从 Node 动态读取旧版私有 SSR CSS 产物时传 `retainSsrCssAssets: true`。 [独立 RSC 构建](rsc-build.md)

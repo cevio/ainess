@@ -1,6 +1,9 @@
 import { isRscIdentifier } from './manifest.js'
 import type { RscRenderStream } from './renderer.js'
 
+const functionErrorName = 'RscFunctionError'
+const functionErrorCodes = ['BUILD_MISMATCH', 'FUNCTION_NOT_FOUND', 'INVALID_ARGUMENTS'] as const
+
 export interface RscFunctionTarget {
   readonly moduleId: string
   readonly buildId: string
@@ -21,13 +24,23 @@ export interface RscFunctionInvoker<RequestContext = unknown> {
 
 export class RscFunctionError extends Error {
   constructor(
-    readonly code: 'BUILD_MISMATCH' | 'FUNCTION_NOT_FOUND' | 'INVALID_ARGUMENTS',
+    readonly code: typeof functionErrorCodes[number],
     message: string,
     options?: ErrorOptions,
   ) {
     super(message, options)
-    this.name = 'RscFunctionError'
+    this.name = functionErrorName
   }
+}
+
+/** Recognizes a provider's dispatch errors when packages resolve to separate module instances. */
+export function isRscFunctionError(error: unknown): error is RscFunctionError {
+  if (error instanceof RscFunctionError) return true
+  if (!(error instanceof Error) || Object.getOwnPropertyDescriptor(error, 'name')?.value !== functionErrorName) {
+    return false
+  }
+  const code: unknown = Object.getOwnPropertyDescriptor(error, 'code')?.value
+  return functionErrorCodes.some(known => known === code)
 }
 
 export function formatRscFunctionReference({ moduleId, buildId, functionId }: RscFunctionTarget): string {

@@ -69,42 +69,50 @@ async function waitForCluster(ports) {
   assert.fail('Redis Cluster did not report a healthy state on every node')
 }
 
-test('the cluster provider routes across masters and closes after consumer cleanup', {
-  skip: !hasRedisTools && 'redis-server or redis-cli is unavailable',
-  timeout: 20_000,
-}, async (t) => {
+/** @param {string} directory @param {number} port */
+async function startNode(directory, port) {
+  const process = spawn('redis-server', [
+    '--bind', '127.0.0.1', '--port', String(port), '--cluster-enabled', 'yes',
+    '--cluster-config-file', `nodes-${port}.conf`, '--save', '', '--appendonly', 'no',
+  ], { cwd: directory, stdio: ['ignore', 'pipe', 'inherit'] })
+  const stopped = once(process, 'close')
+  for await (const line of createInterface({ input: process.stdout })) {
+    if (/ready to accept connections/i.test(line)) {
+      return { async close() { process.kill(); await stopped } }
+    }
+  }
+  assert.fail('redis-server exited before it was ready')
+}
+
+/** @param {import('node:test').TestContext} t */
+async function startCluster(t) {
   const ports = await clusterPorts()
   const directory = await mkdtemp(join(tmpdir(), 'ainess-cluster-'))
-  const app = new Context()
-  /** @type {{ process: import('node:child_process').ChildProcess, stopped: Promise<unknown> }[]} */
-  const servers = []
+  /** @type {Map<number, Awaited<ReturnType<typeof startNode>>>} */
+  const servers = new Map()
   t.after(async () => {
-    try {
-      await app.fiber.dispose()
-    } finally {
-      for (const server of servers) server.process.kill()
-      await Promise.all(servers.map((server) => server.stopped))
-      await rm(directory, { recursive: true, force: true })
-    }
+    await Promise.all(Array.from(servers.values(), node => node.close()))
+    await rm(directory, { recursive: true, force: true })
   })
-
-  await Promise.all(ports.map(async (port) => {
-    const process = spawn('redis-server', [
-      '--bind', '127.0.0.1', '--port', String(port), '--cluster-enabled', 'yes',
-      '--cluster-config-file', `nodes-${port}.conf`, '--save', '', '--appendonly', 'no',
-    ], { cwd: directory, stdio: ['ignore', 'pipe', 'inherit'] })
-    servers.push({ process, stopped: new Promise((resolve) => process.once('close', resolve)) })
-    await once(process, 'spawn')
-    for await (const line of createInterface({ input: process.stdout })) {
-      if (/ready to accept connections/i.test(line)) return
-    }
-    assert.fail('redis-server exited before it was ready')
-  }))
+  const start = async (/** @type {number} */ port) => {
+    servers.set(port, await startNode(directory, port))
+  }
+  await Promise.all(ports.map(start))
   await redisCli('redis-cli', [
     '--cluster', 'create', ...ports.map((port) => `127.0.0.1:${port}`),
     '--cluster-replicas', '0', '--cluster-yes',
   ], { timeout: 15_000 })
   await waitForCluster(ports)
+  return { ports, start, stop: (/** @type {number} */ port) => servers.get(port)?.close() }
+}
+
+test('the cluster provider routes across masters and closes after consumer cleanup', {
+  skip: !hasRedisTools && 'redis-server or redis-cli is unavailable',
+  timeout: 20_000,
+}, async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const { ports } = await startCluster(t)
 
   const keys = Array.from({ length: 12 }, (_, index) => `{ainess-cluster-${index}}`)
   let used = false
@@ -194,6 +202,143 @@ test('the cluster provider routes across masters and closes after consumer clean
   assert.equal(cleanupValue, keys[0])
   assert.ok(sockets.every((socket) => socket.destroyed))
   assert.equal(app.get('ioredis', false), undefined)
+})
+
+for (const outage of ['before retirement', 'during dependent cleanup']) {
+  test(`cluster retirement drains a shard lost ${outage} while preserving healthy shard cleanup`, {
+    skip: !hasRedisTools && 'redis-server or redis-cli is unavailable',
+    timeout: 20_000,
+  }, async (t) => {
+    const app = new Context()
+    t.after(() => app.fiber.dispose())
+    const fixture = await startCluster(t)
+    const provider = await app.plugin(ioredis, {
+      startupNodes: [{ host: '127.0.0.1', port: fixture.ports[0] }],
+      clusterOptions: { clusterNodeRetryStrategy: () => 25, redisOptions: { maxRetriesPerRequest: null } },
+    }).await()
+    const client = app.ioredis
+    assert.ok(client instanceof Cluster)
+    client.on('error', () => {})
+    const keys = Array.from({ length: 12 }, (_, index) => `retire:{${index}}`)
+    await Promise.all(keys.map(key => client.set(key, key)))
+    const shards = await Promise.all(client.nodes('master').map(async node => ({
+      node, key: (await node.keys('retire:*'))[0],
+    })))
+    const [offline, online] = shards.filter(shard => shard.key)
+    assert.ok(offline && online)
+    const { port } = offline.node.options
+    assert.ok(port)
+
+    let finishCleanup = () => {}
+    const cleanupGate = new Promise(resolve => { finishCleanup = () => resolve(undefined) })
+    const started = new EventEmitter()
+    const cleanup = { offline: /** @type {unknown} */ (undefined), online: /** @type {unknown} */ (undefined) }
+    await app.plugin({
+      inject: ['ioredis'],
+      apply(ctx) {
+        ctx.effect(() => async () => {
+          started.emit('start')
+          await cleanupGate
+          await Promise.all([
+            ctx.ioredis.get(offline.key).then(value => { cleanup.offline = value }, error => { cleanup.offline = error }),
+            ctx.ioredis.get(online.key).then(value => { cleanup.online = value }),
+          ])
+        })
+      },
+    }).await()
+
+    let retired = false
+    let stopped = false
+    /** @type {Promise<void> | undefined} */
+    let disposing
+    try {
+      const cleanupStarted = once(started, 'start')
+      if (outage === 'during dependent cleanup') {
+        disposing = provider.dispose()
+        await cleanupStarted
+      }
+      // Before retirement, recovery remains enabled. During retirement, the driver may end immediately.
+      const disconnected = once(offline.node, 'close')
+      await fixture.stop(port)
+      stopped = true
+      await disconnected
+      assert.equal(client.status, 'ready')
+      let queued
+      if (outage === 'before retirement') {
+        assert.equal(offline.node.status, 'reconnecting')
+        queued = client.set(offline.key, 'queued').catch(error => error)
+      }
+      disposing ??= provider.dispose()
+      await cleanupStarted
+      finishCleanup()
+      const result = await Promise.race([disposing.then(() => 'retired'), delay(800, 'waiting', { ref: false })])
+      assert.equal(result, 'retired', 'provider waited for the lost shard to reconnect')
+      retired = true
+      assert.ok(cleanup.offline instanceof Error)
+      assert.equal(cleanup.online, online.key)
+      if (queued) assert.ok(await queued instanceof Error)
+      assert.equal(offline.node.status, 'end')
+      assert.equal(client.nodes().length, 0)
+    } finally {
+      finishCleanup()
+      // Restore the node after a RED result so native pending operations can finish.
+      if (stopped && !retired) await fixture.start(port)
+      await disposing
+    }
+  })
+}
+
+test('an already ended Redis Cluster rejects commands during and after provider retirement', {
+  skip: !hasRedisTools && 'redis-server or redis-cli is unavailable',
+  timeout: 20_000,
+}, async (t) => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  const fixture = await startCluster(t)
+  const provider = await app.plugin(ioredis, {
+    startupNodes: [{ host: '127.0.0.1', port: fixture.ports[0] }],
+    clusterOptions: { clusterRetryStrategy: () => null },
+  }).await()
+  const cluster = app.ioredis
+  assert.ok(cluster instanceof Cluster)
+  cluster.on('error', () => {})
+  await Promise.all(cluster.nodes('master').map(node => node.ping()))
+
+  let finish = () => {}
+  const gate = new Promise(resolve => { finish = () => resolve(undefined) })
+  const cleanup = { status: '', result: /** @type {unknown} */ (undefined) }
+  await app.plugin({
+    inject: ['ioredis'],
+    apply(ctx) {
+      ctx.effect(() => async () => {
+        cleanup.status = ctx.ioredis.status
+        cleanup.result = await Promise.race([ctx.ioredis.get('cleanup').catch(error => error), gate])
+      })
+    },
+  }).await()
+
+  const ended = once(cluster, 'end', { signal: t.signal })
+  await Promise.all(fixture.ports.map(port => fixture.stop(port)))
+  await ended
+  assert.equal(cluster.status, 'end')
+  const disposing = provider.dispose()
+  const watchdog = new AbortController()
+  try {
+    assert.equal(await Promise.race([
+      disposing.then(() => 'finished'),
+      delay(800, 'waiting', { signal: watchdog.signal }),
+    ]), 'finished', 'retirement queued a command on an already ended Cluster')
+    assert.equal(cleanup.status, 'end')
+    assert.ok(cleanup.result instanceof Error)
+    await Promise.race([
+      assert.rejects(cluster.get('cleanup')),
+      delay(500, undefined, { signal: watchdog.signal }).then(() => assert.fail('ended Cluster accepted a command')),
+    ])
+  } finally {
+    watchdog.abort()
+    finish()
+    await disposing
+  }
 })
 
 test('cluster configuration errors fail before creating a connection', async (t) => {

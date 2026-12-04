@@ -131,14 +131,17 @@ export async function build({ development = false, rsc = false, next = false, pa
 }
 
 async function startDevelopment(entry, args, next, signal) {
-  const ainess = fileURLToPath(import.meta.resolve('@ainess/app-start/bin'))
-  const env = { ...process.env, NODE_ENV: 'development' }
-  if (next) {
-    const release = dirname(dirname(entry))
-    env.AINESS_NEXT_DIST_DIR = relative(root, join(release, 'next', '.next')).split(sep).join('/')
+  const release = dirname(dirname(entry))
+  try {
+    const ainess = fileURLToPath(import.meta.resolve('@ainess/app-start/bin'))
+    const env = { ...process.env, NODE_ENV: 'development' }
+    if (next) env.AINESS_NEXT_DIST_DIR = relative(root, join(release, 'next', '.next')).split(sep).join('/')
+    const { code, signal: stoppedBy } = await runProcess(ainess, ['--config-file', entry, ...args], env, signal)
+    process.exitCode = code ?? signalExitCode(stoppedBy)
+  } finally {
+    // The development session owns this directory through shutdown of the application process.
+    await rm(release, { recursive: true, force: true })
   }
-  const { code, signal: stoppedBy } = await runProcess(ainess, ['--config-file', entry, ...args], env, signal)
-  process.exitCode = code ?? signalExitCode(stoppedBy)
 }
 
 export async function runBuild(options, args = []) {

@@ -72,6 +72,8 @@ test('build registers imported controller JSX by file route without evaluating c
   assert.equal(await readFile(join(options.outputDir, 'public/img/picture.svg'), 'utf8'),
     '<svg xmlns="http://www.w3.org/2000/svg" />')
   assert.ok(manifest.clientAssets.includes('client/site.js'))
+  assert.ok(manifest.clientAssets.includes('client/react-compiler-runtime.js'))
+  assert.equal(manifest.importMap.imports['react/compiler-runtime'], `${manifest.assetBase}/client/react-compiler-runtime.js`)
   assert.ok(manifest.clientEntry.startsWith('/_ainess/web/shop/one/'))
   const emitted = await readFile(join(options.outputDir, 'controllers/products/[id].controller.js'), 'utf8')
   assert.match(emitted, /request.params.id/)
@@ -80,6 +82,23 @@ test('build registers imported controller JSX by file route without evaluating c
   const rsc = JSON.parse(await readFile(join(options.outputDir, 'rsc/rsc-manifest.json'), 'utf8'))
   assert.deepEqual([...rsc.entries].sort(), [...new Set(paths.values())].sort())
   assert.ok(!(await readdir(options.outputDir)).includes('.entries'))
+})
+
+test('the browser layout bundles dependencies outside the shared map using browser conditions', async t => {
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import Home from '../Home.js'
+      export default () => ({ method: 'GET', middlewares: [request => renderPage(request, <Home />)] })`,
+    'src/Home.tsx': 'export default function Home() { return <h1>Home</h1> }',
+    'site/layout.tsx': `import { renderToReadableStream } from 'react-dom/server'
+      export default function Layout({ children }) {
+        return <main><button onClick={() => void renderToReadableStream(<p>Preview</p>)} />{children}</main>
+      }`,
+  })
+  const manifest = await buildWeb(options)
+  assert.equal(Object.hasOwn(manifest.importMap.imports, 'react-dom/server'), false)
+  const code = await Promise.all(manifest.clientAssets.map(path => readFile(join(options.outputDir, path), 'utf8')))
+  assert.match(code.join('\n'), /react-dom-server\.browser\.(?:development|production)\.js/)
 })
 
 test('checks a shared page file once per Controller compilation', async t => {

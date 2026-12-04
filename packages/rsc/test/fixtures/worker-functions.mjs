@@ -27,11 +27,14 @@ const functions = {
     if (target.functionId === 'late') {
       return {
         flight: (async function* () {
-          if (context.viewer === 'after') yield Uint8Array.of(1)
+          if (context.viewer === 'after' || context.viewer === 'cleanup-only') yield Uint8Array.of(1)
+          if (context.viewer === 'cleanup-only') return
           if (context.viewer === 'ordinary') throw new TypeError('ordinary reader failure')
           throw new rsc.RscFunctionError('INVALID_ARGUMENTS', 'late argument check')
         })(),
-        async close() {},
+        async close() {
+          if (context.viewer === 'cleanup-only' || context.viewer === 'both') throw new Error('Worker cleanup failed')
+        },
       }
     }
     if (target.functionId !== 'echo') throw new rsc.RscFunctionError('FUNCTION_NOT_FOUND', 'Unknown worker function')

@@ -79,6 +79,14 @@ await publish()
 
 运行 `node build.mjs`。编译成功后，发布函数核对清单所列 Model 产物和当前声明再写入清单。给 `models` 传入指向同一配置的 `{ config }`。例如入口位于 `dist/greeting.js` 时，用 `new URL('../ainess.models.json', import.meta.url)`。部署时带上配置、编译产物及 `dist/models/.ainess-models.json`，以便运行时直接加载清单所列文件。
 
-开发流程可用 `watchModelTypes(config, reportError)` 更新声明和 `.ainess-models.dev.json`，并在开发应用使用 `use(models, { config, mode: 'development' })`。监听跟随 Model 源目录的符号链接目标，并在外部目标重建时自动恢复。退出时等待返回的关闭函数。错误回调失败时由 Node.js 发出警告，后续生成继续。应用的编译工具和进程管理器负责更新运行产物和重启。生产清单由 `prepareModelBuild()` 的返回函数校验并发布。 [完整 TypeScript 示例](https://github.com/cevio/ainess/blob/main/packages/model/README.md#快速开始)
+开发流程可用 `watchModelTypes(config, reportError)` 更新声明和 `.ainess-models.dev.json`，并在开发应用使用 `use(models, { config, mode: 'development' })`。监听跟随源码根与 Model 源目录的符号链接，包括解析到真实目录时经过的中间链接。源码根切换后重绑扫描和根内声明输出，源码根暂时消失期间保留已有产物。Model 刷新时解析配置中的声明输出目录。建立或重绑监听后会补扫一次，检查接入期间可能遗漏的文件变动。退出时等待返回的关闭函数。错误回调失败时由 Node.js 发出警告，后续生成继续。应用的编译工具和进程管理器负责更新运行产物和重启。生产清单由 `prepareModelBuild()` 的返回函数校验并发布。 [完整 TypeScript 示例](https://github.com/cevio/ainess/blob/main/packages/model/README.md#快速开始)
+
+开发清单在同一个真实目录内暂存并替换。运行时目录链接在写入期间改变时，向当前目标补写一次。
+
+生产构建钩子使用准备时选定的真实源码根和 Model 源目录。声明或清单提交前发现源目录已切换或在原路径被替换时，重新准备并构建当前目标。产物校验和清单提交使用发布时选定的真实运行时目录。若该目录被替换，等产物就绪后重试发布。生产生成文件优先在输出目录的父目录暂存，该处不可写或跨文件系统时在输出目录内暂存。
+
+开发刷新和生产发布在同一物理声明目录内跨进程串行写入。不同声明目录独立协调，应用编译在锁外执行。声明目录在原路径被替换后，新目录拥有自己的锁。并发接管前核对观察到的过期锁，锁被接管后，旧进程拒绝提交。
+
+从 2.x 升到 3.x 时，先结束所有写入同一声明目录的旧版监听和构建，再用 3.x 统一重启。两代工具使用不同的锁协议。
 
 确保每个 Model 源文件对应唯一的运行时产物路径。比如默认配置下，同目录的 `notes.model.ts` 和 `notes.model.js` 都会映射到 `notes.model.js`，准备构建时会报冲突。

@@ -108,6 +108,39 @@ test('Micro rejects invalid metadata before invocation and maps typed dispatch e
   assert.equal(calls, 2)
 })
 
+test('Micro keeps the Flight read failure when cleanup also fails', { timeout: 5_000 }, async t => {
+  let closes = 0
+  const { invoker } = await connect(t, {
+    async invoke({ target }) {
+      return {
+        flight: (async function* () {
+          if (target.functionId === 'cleanup-only') {
+            yield Uint8Array.of(1)
+            return
+          }
+          throw new rsc.RscFunctionError('INVALID_ARGUMENTS', 'An item ID is required')
+        })(),
+        async close() {
+          closes++
+          throw new Error('Micro cleanup failed')
+        },
+      }
+    },
+  })
+  for (const functionId of ['cleanup-only', 'both']) {
+    const stream = await invoker.invoke({ target: { ...target, functionId }, contentType, context, body: upload() })
+    const reader = stream.flight[Symbol.asyncIterator]()
+    if (functionId === 'cleanup-only') {
+      assert.deepEqual(Buffer.from((await reader.next()).value), Buffer.of(1))
+      await assert.rejects(reader.next(), { code: 'INTERNAL', message: 'Micro cleanup failed' })
+    } else {
+      await assert.rejects(reader.next(), { name: 'RscFunctionError', code: 'INVALID_ARGUMENTS' })
+    }
+    await stream.close()
+  }
+  assert.equal(closes, 2)
+})
+
 test('aborting a Micro function interrupts a pending argument read without replaying the call', {
   timeout: 3_000,
 }, async t => {

@@ -5,8 +5,9 @@
 - 使用 `getRscBuildAssets()` 生成浏览器入口、SSR 加载配置和有序样式。挂载复用同一 `@ainess/rsc` 模块实例生成且与目录匹配的句柄。其他情况下由 Host 按配置的目录完成验件。
 
 - 宿主接收应用显式注册的独立构建。应用持有渲染器和函数调用器，选择页面内容、浏览器入口与授权规则。宿主拥有自己注册的 HTTP 路由和请求期间的流。
-- `mountRscHostRenderer()` 挂载公开资源和可选 Server Functions，Controller 调用 `renderPage(request, content, page)` 写入 HTML 或 Flight。应用负责页面路由和查询。与自动装配的 `mountRscHost()` 共用启动回滚、渲染、取消和清理。
+- `mountRscHostRenderer()` 挂载公开资源和可选 Server Functions，Controller 调用 `renderPage(request, content, page)` 写入 HTML 或 Flight。应用负责页面路由和查询。与自动装配的 `mountRscHost()` 共用启动回滚、渲染、取消和清理。宿主关闭会取消页面和函数响应的流。
 - 复用 `@ainess/rsc` 的构建校验、客户端模块解析、HTTP 资源和 Server Functions 适配。宿主按精确的模块和构建身份分派，并以 slot 位置区分各次渲染的 React ID。
+- 函数提供方使用同一进程内的另一份 RSC 安装时，HTTP 适配器仍按已定义的函数错误码处理发送 Flight 前的失败。包内测试通过独立模块实例和实际 HTTP 验证。
 - 首访先发文档头和已就绪的 SSR 布局，slot 独立挂起，后续区块的 HTML 随就绪继续输出。再依次发送 import map、组件及 React reveal 脚本、内联 Flight 数据和水合入口。通过 `@ainess/rsc/html` 流式收集组件脚本，并在挂载前复用它的脚本预算校验。在水合前恢复原节点，避免重复执行。内联 Flight 有页面级字节预算。Worker 和 Micro 连接由创建它们的 Fiber 关闭。
 - 浏览器入口提供 `navigate` 和 `refreshSlot`。应用拥有链接和历史。服务器沿用页面 resolver，在一个 GET 响应内用有界数据帧标明各独立 Flight 的归属，以读取进度驱动上游。模块映射在相应客户端模块首次加载前追加。
 - 局部刷新归属于当前展示的页面。目标页展示首个视图后即可刷新任一 slot。局部刷新成功的视图优先于同次导航的整页结果，刷新失败时恢复该 slot 先前成功的局部结果或最新整页视图。目标页尚未展示时，刷新原页面会取消待展示的导航。

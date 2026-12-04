@@ -16,7 +16,7 @@
 
 用 `isRpcDialAddress(value)` 检查拨号地址的非空白主机与 1 至 65,535 的整数端口。用 `rpcAddressKey(address)` 按原始主机及端口比较两个地址。监听端可使用端口 0 让系统分配端口。
 
-响应流在首次读取时启动，提前结束迭代时取消对应调用。长时间复用连接时可通过 `remainingOutgoingCallIds` 识别调用 ID 耗尽并安排换连，等在途工作结束再关闭旧端点。Registry 和业务 RPC 的通信双方须使用相同的 `HELLO` 布局。 [发现地址后直连](registry-client.md) · [按服务名调用](micro.md)
+响应流在首次读取时启动，提前结束迭代时取消对应调用。长时间复用连接时可通过 `remainingOutgoingCallIds` 识别调用 ID 耗尽并安排换连，等在途工作结束再关闭旧端点。本地 ID 分配失败以 `RpcCallIdsExhaustedError` 报告，其 `code` 为 `RESOURCE_EXHAUSTED`。Registry 和业务 RPC 的通信双方须使用相同的 `HELLO` 布局。 [发现地址后直连](registry-client.md) · [按服务名调用](micro.md)
 
 ## 接入 TCP RPC
 

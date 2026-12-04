@@ -53,7 +53,7 @@ await app.plugin(ioredis, {
 - 在同一 Cordis 隔离作用域内由一个 Fiber 提供 `ioredis`。消费插件声明 `inject: ['ioredis']` 并复用客户端执行命令，避免按请求创建连接。需要订阅或长期阻塞命令时，为它们使用专用连接，并由创建者负责清理。 [ioredis Pub/Sub](https://github.com/redis/ioredis/blob/v5.11.1/README.md#pubsub)
 - 插件设置 `lazyConnect: true` 后主动调用 `connect()`，首次连接成功后消费者才激活。启动期间暂停客户端的 `retryStrategy` 或 `clusterRetryStrategy`，首次失败通过 `Fiber.await()` 报告，失败的连接和服务注册由提供者回收。
 - 首次连接结束后恢复原生重连策略。应用在重连期间按 ioredis 的命令队列、超时和失败策略处理中途断线。服务的初次激活与之后单条命令的成功是两个独立条件。 [ioredis 重连与连接事件](https://github.com/redis/ioredis/blob/v6.1.0/README.md#auto-reconnect)
-- 卸载提供者或应用时，就绪的 Redis 连接仍供依赖方清理，之后由提供者断开并等待连接关闭。连接已离线或在清理中断开时，提供者提前结束原生队列与重连，排队的命令会失败。已交付到 Redis 的命令仍可能已执行。卸载或替换仍在启动的提供者或上层插件会中断旧握手。集群的迟到就绪和槽位刷新也由插件处理。
+- 卸载提供者或应用时，就绪的 Redis 连接仍供依赖方清理，之后由提供者断开并等待连接关闭。连接已离线或在清理中断开时，提供者提前结束原生队列与重连，排队的命令会失败。Cluster 在退出期间对失联节点停止重连与故障转移等待，允许健康分片继续处理清理命令。Cluster 已经结束时，清理中的命令直接失败，提供者随后清理集群订阅和槽位刷新。已交付到 Redis 的命令仍可能已执行。卸载或替换仍在启动的提供者或上层插件会中断旧握手。集群的迟到就绪和槽位刷新也由插件处理。
 
 ## 租约锁、限流和幂等
 
@@ -199,4 +199,4 @@ try {
 
 ## 验证
 
-在仓库根目录运行 `pnpm test`，或运行 `pnpm build` 后执行 `node --test packages/ioredis/test/*.test.js`。真实单节点用例需要支持 Unix socket 的 `redis-server`，集群用例还需要 `redis-cli`，会在本机创建三个主节点。用例覆盖连接生命周期、租约竞争和获取命令重发、配额并发、幂等占位超时与结果回放，并验证 `stringNumbers` 回包和 Cluster 客户端前缀。缓存用例验证目录装配、共享回源、缺失结果的 TTL 和租约失效后的迟到写入。 [单节点测试](test/ioredis.test.js) · [集群测试](test/cluster.test.js) · [缓存目录测试](test/cache-directory.test.js)
+在仓库根目录运行 `pnpm test`，或运行 `pnpm build` 后执行 `node --test packages/ioredis/test/*.test.js`。真实单节点用例需要支持 Unix socket 的 `redis-server`，集群用例还需要 `redis-cli`，会在本机创建三个主节点。用例覆盖连接生命周期、Cluster 部分节点离线时的退出及健康分片清理、租约竞争和获取命令重发、配额并发、幂等占位超时与结果回放，并验证 `stringNumbers` 回包和 Cluster 客户端前缀。缓存用例验证目录装配、共享回源、缺失结果的 TTL 和租约失效后的迟到写入。 [单节点测试](test/ioredis.test.js) · [集群测试](test/cluster.test.js) · [缓存目录测试](test/cache-directory.test.js)

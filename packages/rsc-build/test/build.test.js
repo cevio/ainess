@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { buildRscModule } from '@ainess/rsc-build'
 import { verifyRscArtifact } from '@ainess/rsc/artifact'
 
@@ -32,6 +32,77 @@ test('builds named entries with independent SSR and browser references for use c
   assert.match(code, /registerClientReference/)
   assert.doesNotMatch(code, /client button label/)
   assert.ok(manifest.files.some((file) => file.public && file.path.endsWith('.css')))
+})
+
+test('a browser shared-module list matches exact imports and leaves standalone and SSR imports intact', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ainess-rsc-browser-shared-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(root, 'node_modules'), 'junction')
+  await writeFile(join(root, 'page.jsx'), 'import Client from "./client.jsx"; export default () => <Client />')
+  await writeFile(join(root, 'client.jsx'), `'use client'
+    import { renderToReadableStream } from 'react-dom/server.browser'
+    export default function Client() { return <button onClick={() => void renderToReadableStream(<p>Preview</p>)} /> }`)
+  const options = { root, moduleId: 'preview', entries: { preview: { source: 'page.jsx' } } }
+  const explicit = ['react', 'react-dom', 'react/jsx-runtime']
+  for (const buildId of ['standalone', 'shared']) {
+    const outputDir = join(root, buildId)
+    const manifest = await buildRscModule({
+      ...options, outputDir, buildId, ...(buildId === 'shared' && { browserSharedModules: explicit }),
+    })
+    const bundles = await Promise.all(['browser/', 'ssr/'].map(async prefix => {
+      const modules = manifest.files.filter(({ path }) => path.startsWith(prefix) && path.endsWith('.mjs'))
+      return (await Promise.all(modules.map(({ path }) => readFile(join(outputDir, path), 'utf8')))).join('\n')
+    }))
+    const [browser, ssr] = bundles
+    const serverImport = /from ["']react-dom\/server\.browser["']/
+    assert.match(ssr, serverImport)
+    assert.match(browser, /from ["']react\/jsx-runtime["']/)
+    if (buildId === 'standalone') assert.match(browser, serverImport)
+    else {
+      assert.doesNotMatch(browser, serverImport)
+      assert.match(browser, /from ["']react["']/)
+      assert.match(browser, /from ["']react-dom["']/)
+    }
+  }
+})
+
+test('CommonJS receives shared ESM namespaces and explicit module.exports values', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ainess-rsc-shared-namespace-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(root, 'node_modules'), 'junction')
+  const name = 'shared-browser-fixture'
+  const files = {
+    'package.json': JSON.stringify({ name, type: 'module', exports: {
+      '.': './mixed.mjs', './false': './false.mjs', './undefined': './undefined.mjs',
+    } }),
+    'mixed.mjs': 'export default "default"; export const named = "named"',
+    'false.mjs': 'export default "default"; const value = false; export { value as "module.exports" }',
+    'undefined.mjs': 'export default "default"; const value = undefined; export { value as "module.exports" }',
+    'page.jsx': 'import Client from "./client.js"; export default () => <Client />',
+    'client.js': `'use client'
+      import * as namespace from '${name}'
+      export { namespace }
+      export { default as common } from './bridge.cjs'
+      export default function Client() { return null }`,
+    'bridge.cjs': `module.exports = [require('${name}'), require('${name}/false'), require('${name}/undefined')]`,
+  }
+  await Promise.all(Object.entries(files).map(([file, contents]) => writeFile(join(root, file), contents)))
+  const outputDir = join(root, 'result')
+  const manifest = await buildRscModule({
+    root, outputDir, moduleId: 'fixture', buildId: 'one', entries: { preview: { source: 'page.jsx' } },
+    browserSharedModules: [name, name + '/false', name + '/undefined'],
+  })
+  assert.ok(manifest.targets.browser)
+  const { clientModules } = await import(pathToFileURL(join(outputDir, manifest.targets.browser)).href)
+  /** @type {Record<string, () => Promise<{ namespace: { default: string, named: string }, common: unknown[] }>>} */
+  const modules = clientModules
+  const [load] = Object.values(modules)
+  assert.ok(load)
+  const { namespace, common } = await load()
+  assert.equal(common[0], namespace)
+  assert.equal(namespace.default, 'default')
+  assert.equal(namespace.named, 'named')
+  assert.deepEqual(common.slice(1), [false, undefined])
 })
 
 test('builds a pure server module without generating client targets', async (t) => {

@@ -118,7 +118,7 @@ try {
 
 同一连接上的在途调用数可随负载增长。字节窗口和 TCP 背压控制数据发送。排队的请求、正在执行的调用和未读完的流都会占用内存。调用方可用截止时间或取消信号结束等待。
 
-调用开始并分配 ID 时消耗一个 ID，每个 ID 在当前连接上只分配一次。连接池可通过 `remainingOutgoingCallIds` 决定何时排空和替换连接。调用 ID 耗尽后，通过该连接发起新调用会收到 `RESOURCE_EXHAUSTED`。
+调用开始并分配 ID 时消耗一个 ID，每个 ID 在当前连接上只分配一次。连接池可通过 `remainingOutgoingCallIds` 决定何时排空和替换连接。调用 ID 耗尽后，通过该连接发起新调用会收到 `RpcCallIdsExhaustedError`。该类从包主入口导出，继承 `RpcError`，其 `code` 为 `RESOURCE_EXHAUSTED`。对端报告的同一错误码按普通 `RpcError` 处理。
 
 ### 连接保活和关闭通知
 

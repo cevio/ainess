@@ -86,6 +86,9 @@ export async function ioredis(ctx: Context, options: IoredisOptions = {}): Promi
             const ended = new Promise<void>((resolve) => client.once('end', resolve))
             closing = Promise.all([closing, client.quit(), ended])
           } else {
+            // Native disconnect still cleans refresh and subscriber state after end.
+            // It can leave the empty pool in disconnecting, which must not start a new queue.
+            if (client.status === 'end') client.options.enableOfflineQueue = false
             client.disconnect()
           }
           if (client.options.slotsRefreshInterval) {
@@ -135,19 +138,34 @@ export async function ioredis(ctx: Context, options: IoredisOptions = {}): Promi
 
     const scope = captureFiberScope(ctx)
     let draining = false
+    const closingNodes = new Map<Redis, Promise<void>>()
+    const stopNodeRetry = (node: Redis) => {
+      node.options.retryStrategy = null
+      if (node.status !== 'reconnecting' || closingNodes.has(node)) return
+      const closed = disconnectRedis(node)
+      closingNodes.set(node, closed)
+      void closed.catch(() => {})
+    }
     const closeIfOffline = () => {
-      if (draining && client.status !== 'ready') void disconnect()?.catch(() => {})
+      if (draining && client.status !== 'ready' && client.status !== 'end') void disconnect()?.catch(() => {})
     }
     // Cordis announces retirement before waiting for the dependent effects.
     ctx.on('internal/status', (fiber, previous) => {
-      if (previous !== active || !scope.owns(fiber)) return
+      if (draining || previous !== active || !scope.owns(fiber)) return
       draining = true
+      if (client instanceof Cluster) {
+        // Ready shards still service cleanup. A lost shard must finish its native queue without retrying.
+        client.options.retryDelayOnFailover = 0
+        client.on('+node', stopNodeRetry)
+        for (const node of client.nodes()) stopNodeRetry(node)
+      }
       closeIfOffline()
     })
     client.on('close', closeIfOffline)
     return async () => {
       client.off('close', closeIfOffline)
-      await disconnect()
+      if (client instanceof Cluster) client.off('+node', stopNodeRetry)
+      await Promise.all([disconnect(), ...closingNodes.values()])
     }
   })
 }

@@ -9,8 +9,11 @@ import { microListener, microWithRegistry } from '@ainess/micro'
 import { microControllers } from '@ainess/micro/controllers'
 import { RegistryClient, registry } from '@ainess/registry-client'
 import { RegistryServer } from '@ainess/registry-server'
-import { RpcPeer } from '@ainess/rpc'
+import { registryMethods } from '@ainess/registry-shared'
+import { RpcCallIdsExhaustedError, RpcError, RpcMode, RpcPeer, RpcServer } from '@ainess/rpc'
 import { Context } from '@deepseek-ai/cordis'
+import { MessageModem } from '../../rpc/dist/modem.js'
+import { MAX_CALL_ID } from '../../rpc/dist/wire.js'
 
 /** @typedef {import('@ainess/registry-client').RegistrationRequest} RegistrationRequest */
 
@@ -206,6 +209,45 @@ test('retains common service IDs and skips a superseded registration', { timeout
   assert.deepEqual(await list('latest'), [])
 })
 
+test('keeps confirmed registrations when a replacement service list is invalid', { timeout: 5_000 }, async t => {
+  const host = '127.0.0.1'
+  const server = await RegistryServer.listen({ host, port: 0 })
+  const app = new Context()
+  t.after(async () => {
+    await app.fiber.dispose()
+    await server.close()
+  })
+
+  await app.plugin(registry, { address: server.address }).await()
+  app.provide('microControllers', [])
+  const initial = app.plugin(microWithRegistry({ services: ['common', 'initial'] }))
+  await initial.await()
+  await app.plugin(microListener, { host, services: ['common', 'next', ' '] }).await()
+  const { discovery } = app.registryClient
+  const [endpoint] = await discovery.list({ service: 'initial' })
+  assert.ok(endpoint)
+
+  const events = new EventEmitter()
+  t.mock.method(app.logger, 'error', (/** @type {unknown} */ error) => { events.emit('rejected', error) })
+  const signal = AbortSignal.timeout(2_000)
+  const rejected = once(events, 'rejected', { signal })
+  await initial.dispose()
+  const [error] = await rejected
+  assert.ok(error instanceof TypeError)
+  assert.deepEqual(await discovery.list({ service: 'initial' }), [endpoint])
+  assert.deepEqual(await discovery.list({ service: 'common' }), [endpoint])
+  assert.deepEqual(await discovery.list({ service: 'next' }), [])
+
+  await app.plugin(microWithRegistry({ services: ['common', 'next'] })).await()
+  let next = await discovery.list({ service: 'next' })
+  while (!next.length) {
+    await delay(10, undefined, { signal })
+    next = await discovery.list({ service: 'next' })
+  }
+  assert.deepEqual(next, [endpoint])
+  assert.deepEqual(await discovery.list({ service: 'initial' }), [])
+})
+
 test('applies the current service IDs when a superseded change fails', { timeout: 5_000 }, async (t) => {
   const host = '127.0.0.1'
   const server = await RegistryServer.listen({ host, port: 0 })
@@ -225,15 +267,16 @@ test('applies the current service IDs when a superseded change fails', { timeout
   await app.plugin(microControllers({ directory })).await()
   const first = app.plugin(microWithRegistry({ services: ['common', 'initial'] }))
   await first.await()
-  await app.plugin(microListener, { host, services: ['common', ''] }).await()
+  await app.plugin(microListener, { host, services: ['common', 'superseded'] }).await()
   const discovery = app.registryClient.discovery
   const [endpoint] = await discovery.list({ service: 'common' })
   assert.ok(endpoint)
   const { register } = discovery
   t.mock.method(discovery, 'register', async (/** @type {RegistrationRequest} */ request) => {
-    if (request.services.includes('')) {
+    if (request.services.includes('superseded')) {
       events.emit('registering')
       await releasing
+      throw new TypeError('Registry rejected the registration')
     }
     return register(request)
   })
@@ -334,3 +377,192 @@ for (const operation of /** @type {const} */ (['register', 'unregister'])) {
     assert.equal(staleRequests.mock.callCount(), 0)
   })
 }
+
+test('publishes a reselected service after losing its withdrawal confirmation', { timeout: 5_000 }, async (t) => {
+  const host = '127.0.0.1'
+  const server = await RegistryServer.listen({ host, port: 0 })
+  const reader = await RegistryClient.connect(server.address)
+  const app = new Context()
+  const events = new EventEmitter()
+  let resume = () => {}
+  const releasing = new Promise(resolve => { resume = () => resolve(undefined) })
+  t.after(async () => {
+    resume()
+    await app.fiber.dispose()
+    await reader.close()
+    await server.close()
+  })
+
+  await app.plugin(registry, { address: server.address }).await()
+  app.provide('microControllers', [])
+  const initial = app.plugin(microWithRegistry({ services: ['common', 'old'] }))
+  await initial.await()
+  await app.plugin(microListener, { host, services: ['common', 'middle'] }).await()
+  const discovery = reader.discovery
+  const [endpoint] = await discovery.list({ service: 'old' })
+  assert.ok(endpoint)
+
+  let loseConfirmation = true
+  const request = RpcPeer.prototype.request
+  /** @this {RpcPeer} */
+  async function interceptWithdrawal(
+    /** @type {string} */ name,
+    /** @type {Uint8Array | undefined} */ data,
+    /** @type {import('@ainess/rpc').RpcCallOptions | undefined} */ options,
+  ) {
+    const result = await request.call(this, name, data, options)
+    if (name === registryMethods.unregister && loseConfirmation) {
+      loseConfirmation = false
+      events.emit('withdrawn')
+      await releasing
+      throw new RpcError('UNAVAILABLE', 'lost withdrawal confirmation')
+    }
+    return result
+  }
+  t.mock.method(RpcPeer.prototype, 'request', interceptWithdrawal)
+
+  const signal = AbortSignal.timeout(2_000)
+  const withdrawn = once(events, 'withdrawn', { signal })
+  await initial.dispose()
+  await withdrawn
+  assert.deepEqual(await discovery.list({ service: 'old' }), [])
+  await app.plugin(microWithRegistry({ services: ['common', 'old', 'new'] })).await()
+  resume()
+
+  while (!(await discovery.list({ service: 'new' })).length) {
+    await delay(10, undefined, { signal })
+  }
+  assert.deepEqual(await discovery.list({ service: 'old' }), [endpoint])
+  assert.deepEqual(await discovery.list({ service: 'new' }), [endpoint])
+  assert.deepEqual(await discovery.list({ service: 'common' }), [endpoint])
+  assert.deepEqual(await discovery.list({ service: 'middle' }), [])
+})
+
+for (const operation of /** @type {const} */ (['register', 'unregister'])) {
+  test(`retries ${operation} interrupted by Registry call ID rotation`, { timeout: 5_000 }, async (t) => {
+    const host = '127.0.0.1'
+    const server = await RegistryServer.listen({ host, port: 0 })
+    const reader = await RegistryClient.connect(server.address)
+    const app = new Context()
+    const events = new EventEmitter()
+    let resume = () => {}
+    const releasing = new Promise(resolve => { resume = () => resolve(undefined) })
+    t.after(async () => {
+      resume()
+      await app.fiber.dispose()
+      await reader.close()
+      await server.close()
+    })
+
+    await app.plugin(registry, { address: server.address }).await()
+    app.provide('microControllers', [])
+    const services = operation === 'register' ? ['common'] : ['common', 'old']
+    const initial = app.plugin(microWithRegistry({ services }))
+    await initial.await()
+    await app.plugin(microListener, { host, services: ['common', 'new'] }).await()
+    const [endpoint] = await reader.discovery.list({ service: 'common' })
+    assert.ok(endpoint)
+
+    const request = RpcPeer.prototype.request
+    /** @this {RpcPeer} */
+    async function observeControlCall(
+      /** @type {string} */ name,
+      /** @type {Uint8Array | undefined} */ data,
+      /** @type {import('@ainess/rpc').RpcCallOptions | undefined} */ options,
+    ) {
+      try {
+        const result = await request.call(this, name, data, options)
+        if (name === registryMethods.pick && data && JSON.parse(Buffer.from(data).toString()).service === 'held') {
+          events.emit('holding')
+          await releasing
+        }
+        return result
+      } catch (error) {
+        if (name === registryMethods[operation]) events.emit('write-failed', error)
+        throw error
+      }
+    }
+    t.mock.method(RpcPeer.prototype, 'request', observeControlCall)
+
+    const signal = AbortSignal.timeout(3_000)
+    const holding = once(events, 'holding', { signal })
+    const control = app.registryClient
+    const held = control.discovery.pick({ service: 'held' })
+    await holding
+    const nextCallId = Object.getOwnPropertyDescriptor(MessageModem.prototype, 'nextCallId')?.get
+    assert.ok(nextCallId)
+    const exhaust = t.mock.getter(MessageModem.prototype, 'nextCallId', /** @this {MessageModem} */ function () {
+      const next = nextCallId.call(this)
+      return next === 5 ? MAX_CALL_ID : next
+    })
+    try {
+      assert.deepEqual(await control.discovery.pick({ service: 'common' }), endpoint)
+    } finally {
+      exhaust.mock.restore()
+    }
+
+    const failed = once(events, 'write-failed', { signal })
+    await initial.dispose()
+    const [error] = await failed
+    assert.ok(error instanceof RpcCallIdsExhaustedError)
+    assert.equal(error.name, 'RpcError')
+    assert.equal(error.code, 'RESOURCE_EXHAUSTED')
+    assert.equal(error.message, 'RPC connection exhausted its call IDs')
+    assert.deepEqual(await reader.discovery.list({ service: 'common' }), [endpoint])
+    resume()
+    assert.equal(await held, null)
+
+    const deadline = performance.now() + 2_000
+    let added = await reader.discovery.list({ service: 'new' })
+    while (!added.length && performance.now() < deadline) {
+      await delay(10, undefined, { signal })
+      added = await reader.discovery.list({ service: 'new' })
+    }
+    assert.deepEqual(added, [endpoint])
+    assert.deepEqual(await reader.discovery.list({ service: 'common' }), [endpoint])
+    assert.deepEqual(await reader.discovery.list({ service: 'old' }), [])
+  })
+}
+
+test('does not retry a remote resource rejection as local Registry call ID exhaustion', async (t) => {
+  const host = '127.0.0.1'
+  const events = new EventEmitter()
+  const rejected = t.mock.fn()
+  const server = await RpcServer.listen({ host, port: 0, methods: [
+    {
+      name: registryMethods.register,
+      mode: RpcMode.Unary,
+      handle({ data }) {
+        const { services } = JSON.parse(Buffer.from(data).toString())
+        if (services.includes('full')) {
+          rejected()
+          events.emit('rejected')
+          throw new RpcError('RESOURCE_EXHAUSTED', 'Registry reached its configured registration limit')
+        }
+        return Buffer.from(JSON.stringify({ registered: services }))
+      },
+    },
+    {
+      name: registryMethods.unregister,
+      mode: RpcMode.Unary,
+      handle() { return Buffer.from('{"removed":[]}') },
+    },
+  ] })
+  const app = new Context()
+  t.after(async () => {
+    await app.fiber.dispose()
+    await server.close()
+  })
+  await app.plugin(registry, { address: server.address }).await()
+  app.provide('microControllers', [])
+  const initial = app.plugin(microWithRegistry({ services: ['common'] }))
+  await initial.await()
+  await app.plugin(microListener, { host, services: ['common', 'full'] }).await()
+
+  const result = once(events, 'rejected', { signal: AbortSignal.timeout(2_000) })
+  await initial.dispose()
+  await result
+  await delay(250)
+  assert.equal(rejected.mock.callCount(), 1)
+  assert.equal(app.registryClient.state, 'ready')
+})

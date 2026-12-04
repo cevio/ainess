@@ -79,3 +79,10 @@ export class RpcError extends Error {
     this.name = 'RpcError'
   }
 }
+
+/** The local connection cannot allocate another outgoing call ID. */
+export class RpcCallIdsExhaustedError extends RpcError {
+  constructor() {
+    super('RESOURCE_EXHAUSTED', 'RPC connection exhausted its call IDs')
+  }
+}

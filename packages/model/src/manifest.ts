@@ -1,9 +1,8 @@
-import { realpath } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { resolveModuleFiles } from '@ainess/loader'
 import type { ModelDirectoryConfig } from './config.js'
-import { scanModelFiles, toJavaScriptPath } from './files.js'
-import { readGeneratedFile, writeGeneratedFile } from './generated-file.js'
+import { resolveExistingPath, scanModelFiles, toJavaScriptPath } from './files.js'
+import { readGeneratedFile, resolveGeneratedFile, writeGeneratedFile } from './generated-file.js'
 
 type RuntimeDirectory = ModelDirectoryConfig['loader']
 export type ManifestMode = 'production' | 'development'
@@ -29,9 +28,19 @@ export function runtimeModelPaths(paths: readonly string[], { extensions }: Runt
   return [...sources.keys()].sort()
 }
 
-export function writeModelManifest(directory: string, mode: ManifestMode, paths: readonly string[]): Promise<void> {
+export async function writeModelManifest(
+  directory: string, mode: ManifestMode, paths: readonly string[], beforeCommit?: () => Promise<void>,
+): Promise<void> {
   const content = JSON.stringify({ generatedBy: generator, files: paths }, null, 2) + '\n'
-  return writeGeneratedFile(join(directory, manifestFiles[mode]), content, header)
+  const name = manifestFiles[mode]
+  const filename = join(directory, name)
+  if (mode === 'production') return writeGeneratedFile(filename, content, header, { beforeCommit, stageInParent: true })
+  const output = await resolveGeneratedFile(filename)
+  await writeGeneratedFile(output, content, header, { beforeCommit })
+  const active = await resolveExistingPath(directory)
+  const current = active ? join(active, name) : await resolveGeneratedFile(filename)
+  // A development release link may have moved during the write. Publish to its new target once.
+  if (current !== output) await writeGeneratedFile(current, content, header, { beforeCommit })
 }
 
 async function readModelManifest(directory: string, mode: ManifestMode): Promise<readonly string[] | undefined> {
@@ -51,10 +60,7 @@ async function readModelManifest(directory: string, mode: ManifestMode): Promise
 }
 
 export async function resolveRuntimeDirectory(options: RuntimeDirectory): Promise<RuntimeDirectory> {
-  const directory = await realpath(options.directory).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error
-    return options.directory
-  })
+  const directory = await resolveExistingPath(options.directory) ?? options.directory
   return { ...options, directory }
 }
 

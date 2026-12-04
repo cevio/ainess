@@ -125,3 +125,26 @@ test('Worker Flight preserves typed and ordinary failures from the first or a la
     await worker.close()
   }
 })
+
+test('Worker preserves the Flight read failure and exposes the cleanup failure through close', {
+  timeout: 5_000,
+}, async t => {
+  const worker = await startRscWorker(entry, { workerData: { logFile: await fixture(t), allowFunctions: true } })
+  try {
+    const functions = worker.functions
+    assert.ok(functions)
+    for (const viewer of ['cleanup-only', 'both']) {
+      const result = await functions.invoke({ ...request(viewer), target: { ...target, functionId: 'late' } })
+      const reader = result.flight[Symbol.asyncIterator]()
+      if (viewer === 'cleanup-only') {
+        assert.deepEqual((await reader.next()).value, Uint8Array.of(1))
+        await assert.rejects(reader.next(), /Worker cleanup failed/)
+      } else {
+        await assert.rejects(reader.next(), { name: 'RscFunctionError', code: 'INVALID_ARGUMENTS' })
+      }
+      await assert.rejects(result.close(), /Worker cleanup failed/)
+    }
+  } finally {
+    await worker.close()
+  }
+})

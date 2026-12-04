@@ -6,7 +6,7 @@ import type { Deferred } from './deferred.js'
 import { byteBody, frame, invalidProtocol, openFrame, readError } from './messages.js'
 import type { MessageModem } from './modem.js'
 import { IncomingStream, pump } from './stream.js'
-import { RpcError, RpcMode } from './types.js'
+import { RpcCallIdsExhaustedError, RpcError, RpcMode } from './types.js'
 import type { Bytes, RpcCallFailure, RpcCallOptions } from './types.js'
 import { EMPTY, FrameType, MAX_CALL_ID } from './wire.js'
 import type { Frame } from './wire.js'
@@ -158,7 +158,7 @@ export class OutgoingCalls {
       if (signal?.aborted || aborted) throw cancelled(signal)
       if (this.modem.failure) throw this.modem.failure
       const id = this.modem.nextCallId
-      if (id > MAX_CALL_ID) throw new RpcError('RESOURCE_EXHAUSTED', 'RPC connection exhausted its call IDs')
+      if (id > MAX_CALL_ID) throw new RpcCallIdsExhaustedError()
       open.id = id
       this.modem.open(id, mode !== RpcMode.Unary)
       call = {

@@ -26,13 +26,15 @@
 
 页面的浏览器入口可用根相对路径或 HTTP URL。页面回调可读取应用自己的身份和输入，`context` 随该次服务端调用传递。宿主从选中的构建生成资源位置，按清单的 `styles` 顺序加载样式表。省略 `styles` 或写 `[]` 表示该构建无需挂载样式。其他公开文件可通过资源 URL 获取。选中的入口未注册时返回 404，重复构建或冲突路由在挂载阶段报错。路由冲突会清理本次已注册的路由。
 
+Server Function 在发送首个 Flight 字节前报告参数错误时返回 400，构建或函数不可用时返回 404。由同一进程内另一份 `@ainess/rsc` 安装提供的已定义函数错误沿用这组状态码。
+
 ## 从 HTTP Controller 渲染
 
 `mountRscHostRenderer(http, options)` 使用 `RscHostRendererOptions`，即挂载选项中除 `pages` 外的配置。Controller 在本次请求中完成鉴权、参数校验和业务查询，然后调用 `host.renderPage(request, content, page)`。它使用与 `mountRscHost()` 相同的 HTML 和 Flight 协商、构建解析及流式输出。返回的 `Promise<void>` 在 HTTP 响应设置后完成，读取响应的过程继续由 HTTP 和宿主的流管理。
 
 `content` 是 `RscHostPageContent`，包含 `slots` 和可选的 `title`、`lang`、`nonce`。 `page` 是 `RscHostPageOptions`，包含 `path`、`clientEntry` 以及可选的 `importMap`、`layout`。例如参数化 Controller 可使用 `path: '/articles/:id'` 作为该页面的标识，实际参数从 `request.params` 读取。构建目标只接受宿主实际挂载的模块、构建和入口。请求断开会取消渲染。
 
-在 Cordis 的清理函数中等待 `host.close()`。它释放宿主注册的资源和 Server Functions 路由，并取消在途渲染。HTTP Controller 的 URL 及应用注入的渲染器由对应装配管理。 [真实 Controller 示例](test/host.test.js)
+在 Cordis 的清理函数中等待 `host.close()`。它释放宿主注册的资源和 Server Functions 路由，并取消在途渲染和函数响应。HTTP Controller 的 URL 及应用注入的渲染器由对应装配管理。 [真实 Controller 示例](test/host.test.js)
 
 ## 输出与生命周期
 

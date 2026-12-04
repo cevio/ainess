@@ -33,7 +33,9 @@ await buildWeb({
 | `retainSsrCssAssets?` | 默认 `false`，发布浏览器样式及其资源，SSR 保留 JavaScript 依赖的文件。需要在 Node 动态读取旧的私有 SSR 样式或 CSS 资源时设置为 `true`。 |
 | `signal?` | 已取消时拒绝启动。取消阻止提交本次构建，已开始的构建工作结束后清理暂存目录。 |
 
-构建返回的 `WebManifest` 同时写入 `web-manifest.json`。产物包含 Controller ESM、命名 RSC 入口、服务端布局、浏览器水合入口和共享 React。若应用提供 `public/`，其中的文件按根相对路径公开。文件 URL 支持用 `encodeURIComponent()` 逐段编码空格、中文等字符。默认 HTTP 路由配置下，文件名中的分号用字面形式，`%3B` 由 HTTP 路由按原有规则处理。构建拒绝文件路径中的 `*`、`?`、`#`，`/_ainess/` 用于框架资源。RSC 构建自身的模块与样式由 RSC 清单控制。
+构建返回的 `WebManifest` 同时写入 `web-manifest.json`。产物包含 Controller ESM、命名 RSC 入口、服务端布局、浏览器水合入口和共享 React。站点用同一份模块名单生成 import map 并配置 RSC 浏览器编译。React Compiler 生成的客户端组件通过 `react/compiler-runtime` 与布局共用同一份 React 实例。生成的共享入口用 `'module.exports'` 让 CommonJS 依赖取得该入口默认导出的同一个原生模块对象。其他浏览器依赖按浏览器条件解析并随客户端组件打包，例如 `react-dom/server` 的浏览器实现。
+
+若应用提供 `public/`，其中的文件按根相对路径公开。文件 URL 支持用 `encodeURIComponent()` 逐段编码空格、中文等字符。默认 HTTP 路由配置下，文件名中的分号用字面形式，`%3B` 由 HTTP 路由按原有规则处理。构建拒绝文件路径中的 `*`、`?`、`#`，`/_ainess/` 用于框架资源。RSC 构建自身的模块与样式由 RSC 清单控制。
 
 预检发现已有目标时，构建返回 `EEXIST`。同一目标只会保留一个完整的并发发布，后到的构建报告输出冲突。输出目录不能位于 Controller 或静态文件目录下。网站编译、RSC 构建、布局打包和静态文件复制在同一发布的暂存目录完成，再把完整目录原子发布。失败或取消只清理本次暂存目录，重新构建时用新的输出目录和构建 ID。构建和启动使用相同的生产或开发模式，部署时确保应用的外部依赖从产物目录可解析。
 
