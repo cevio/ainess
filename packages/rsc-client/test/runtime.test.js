@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { defineApp, use } from '@ainess/framework'
 import { http, httpListener } from '@ainess/http'
 import { renderPage, rscClient } from '@ainess/rsc-client'
@@ -36,17 +36,23 @@ test('rejects an invalid website manifest before installing Controller routes', 
     error.cause instanceof TypeError && /web manifest/.test(error.cause.message))
 })
 
-/** @param {import('node:test').TestContext} t @param {Record<string, string>} publicFiles */
-async function publishShop(t, publicFiles = {}) {
+/** @param {import('node:test').TestContext} t */
+async function createSiteSandbox(t) {
   const sandbox = await mkdtemp(join(tmpdir(), 'ainess-web-startup-'))
   t.after(() => rm(sandbox, { recursive: true, force: true }))
   const webPackage = fileURLToPath(new URL('../', import.meta.url))
   const modules = join(sandbox, 'node_modules')
   await mkdir(join(modules, '@ainess'), { recursive: true })
-  await symlink(webPackage, join(modules, '@ainess/rsc-client'), 'junction')
   const dependencies = ['@ainess/http', '@ainess/rsc', 'react', 'react-dom', 'react-server-dom-webpack']
   await Promise.all(dependencies.map(name => symlink(join(webPackage, 'node_modules', name),
     join(modules, name), 'junction')))
+  return { sandbox, webPackage, runtime: join(modules, '@ainess/rsc-client') }
+}
+
+/** @param {import('node:test').TestContext} t @param {Record<string, string>} publicFiles */
+async function publishShop(t, publicFiles = {}) {
+  const { sandbox, webPackage, runtime } = await createSiteSandbox(t)
+  await symlink(webPackage, runtime, 'junction')
   const root = join(sandbox, 'source')
   await cp(fileURLToPath(new URL('./fixtures/shop/', import.meta.url)), root, { recursive: true })
   for (const [name, content] of Object.entries(publicFiles)) {
@@ -58,6 +64,118 @@ async function publishShop(t, publicFiles = {}) {
   await buildWeb({ root, outputDir: directory, layout: 'src/web/layout.tsx', moduleId: 'shop', buildId: 'abort' })
   return directory
 }
+
+test('separate site installations share page lookup and isolate requests, builds and unloading', async t => {
+  const { sandbox, webPackage, runtime } = await createSiteSandbox(t)
+  await mkdir(runtime)
+  await cp(join(webPackage, 'package.json'), join(runtime, 'package.json'))
+  await cp(join(webPackage, 'dist'), join(runtime, 'dist'), { recursive: true })
+  await symlink(join(webPackage, 'node_modules'), join(runtime, 'node_modules'), 'junction')
+  const deployed = /** @type {typeof import('@ainess/rsc-client')} */ (
+    await import(pathToFileURL(join(runtime, 'dist/index.js')).href)
+  )
+  assert.notEqual(deployed.renderPage, renderPage)
+
+  await writeFile(join(sandbox, 'layout.tsx'), 'export default ({ children }) => <main>{children}</main>')
+  await writeFile(join(sandbox, 'Page.tsx'), 'export default ({ value }) => <h1>{value}</h1>')
+
+  const app = new Context()
+  try {
+    await app.plugin(http).await()
+    /** @type {{ request: Parameters<typeof renderPage>[0], target: { moduleId: string, buildId: string, entryId: string } }[]} */
+    const visited = []
+    /** @param {string} buildId */
+    async function mount(buildId) {
+      const controllers = join(sandbox, buildId)
+      await mkdir(controllers)
+      await writeFile(join(controllers, `${buildId}.controller.tsx`), `
+        import { renderPage } from '@ainess/rsc-client'
+        import Page from '../Page.js'
+        export default () => ({ method: 'GET', middlewares: [
+          request => renderPage(request, <Page value={request.query.value} />),
+        ] })
+      `)
+      const directory = join(sandbox, `${buildId}-release`)
+      const { build, pages } = await buildWeb({
+        root: sandbox, outputDir: directory, layout: 'layout.tsx', controllers, moduleId: 'shop', buildId,
+      })
+      const fiber = app.plugin(rscClient({ directory, async context(request) {
+        visited.push({ request, target: { ...build, entryId: pages[0].entryId } })
+        if (request.query.fail) request.throw(422, 'fixture could not render')
+      } }))
+      await fiber.await()
+      return fiber
+    }
+
+    const first = await mount('first')
+    await mount('second')
+    await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+    const address = app.http.address()
+    assert.ok(address)
+    const origin = `http://127.0.0.1:${address.port}`
+    const [left, right, failed] = await Promise.all([
+      fetch(`${origin}/first?value=left`), fetch(`${origin}/second?value=right`), fetch(`${origin}/first?fail=1`),
+    ])
+    const [firstPage, secondPage, failure] = await Promise.all([left.text(), right.text(), failed.text()])
+    assert.deepEqual([left.status, right.status, failed.status], [200, 200, 422])
+    assert.match(firstPage, /<h1>left<\/h1>/)
+    assert.match(secondPage, /<h1>right<\/h1>/)
+    assert.equal(failure, 'fixture could not render')
+    assert.equal(visited.length, 3)
+    for (const { request, target } of visited) {
+      await assert.rejects(deployed.renderPage(request, target, {}), /No web publication is installed/)
+    }
+
+    await first.dispose()
+    const [removed, remaining] = await Promise.all([
+      fetch(`${origin}/first?value=gone`), fetch(`${origin}/second?value=retained`),
+    ])
+    await removed.text()
+    assert.equal(removed.status, 404)
+    assert.equal(remaining.status, 200)
+    assert.match(await remaining.text(), /<h1>retained<\/h1>/)
+  } finally {
+    await app.fiber.dispose()
+  }
+})
+
+test('disposing the site ends a page request while its context callback is pending', { timeout: 5_000 }, async t => {
+  const directory = await publishShop(t)
+  const app = new Context()
+  const startup = new AbortController()
+  let markEntered = () => {}
+  let resume = () => {}
+  const entered = new Promise(resolve => { markEntered = () => resolve(undefined) })
+  const pending = new Promise(resolve => { resume = () => resolve(undefined) })
+  t.after(async () => {
+    resume()
+    await app.fiber.dispose()
+  })
+  await app.plugin(http).await()
+  const site = app.plugin(rscClient({ directory, signal: startup.signal, async context() {
+    markEntered()
+    await pending
+    return null
+  } }))
+  await site.await()
+  await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+  const address = app.http.address()
+  assert.ok(address)
+  startup.abort()
+  const url = `http://127.0.0.1:${address.port}/`
+  const response = fetch(url).then(async response => {
+    await response.text()
+    return response.status
+  })
+  try {
+    await entered
+    await site.dispose()
+    assert.equal(await Promise.race([response, delay(500, 'pending', { ref: false })]), 404)
+  } finally {
+    resume()
+    await response
+  }
+})
 
 test('default site startup reads its RSC manifest once in the host', async t => {
   const directory = await publishShop(t)

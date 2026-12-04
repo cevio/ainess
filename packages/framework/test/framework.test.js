@@ -167,6 +167,40 @@ test('drains every entry before disposing application plugins', { timeout: 5000 
   assert.equal(app.ctx.get('resource'), undefined)
 })
 
+test('a synchronous disposal notification shares the original stop task', { timeout: 5_000 }, async (t) => {
+  const draining = gate()
+  const releaseEntry = gate()
+  const providerDisposed = t.mock.fn()
+  const running = await defineApp({
+    plugins: { provider: use((ctx) => { ctx.effect(() => () => { providerDisposed() }) }) },
+    entries: {
+      web: use((ctx) => {
+        ctx.effect(() => async () => {
+          draining.release()
+          await releaseEntry.promise
+        })
+      }),
+    },
+  }).start()
+  /** @type {Promise<void> | undefined} */
+  let reentrantStop
+  running.ctx.on('internal/plugin', (fiber) => {
+    if (fiber.uid === null) reentrantStop ??= running.stop()
+  })
+
+  const stopping = running.stop()
+  t.after(async () => {
+    releaseEntry.release()
+    await Promise.all([stopping, reentrantStop])
+  })
+  await draining.promise
+  assert.equal(reentrantStop, stopping)
+  assert.equal(providerDisposed.mock.callCount(), 0)
+  releaseEntry.release()
+  await stopping
+  assert.equal(providerDisposed.mock.callCount(), 1)
+})
+
 test('startup can finish after one minute when the timeout is omitted', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const ready = gate()
@@ -180,6 +214,29 @@ test('startup can finish after one minute when the timeout is omitted', async (t
   const running = await startup
   await running.stop()
 })
+
+for (const phase of ['plugins', 'entries']) {
+  test(`startup rejects when synchronous ${phase} work exceeds its deadline`, { timeout: 5_000 }, async (t) => {
+    const disposed = t.mock.fn()
+    const entryOpened = t.mock.fn()
+    const idle = new Int32Array(new SharedArrayBuffer(4))
+    const slow = use(ctx => {
+      ctx.effect(() => () => { disposed() })
+      Atomics.wait(idle, 0, 0, 120)
+    })
+    const app = defineApp({
+      startupTimeoutMs: 100,
+      plugins: phase === 'plugins' ? { slow } : undefined,
+      entries: phase === 'entries' ? { slow } : { web: use(() => { entryOpened() }) },
+    })
+
+    const starting = app.start()
+    t.after(() => starting.then(running => running.stop(), () => {}))
+    await assert.rejects(starting, { message: 'Application startup timed out after 100 ms' })
+    assert.equal(disposed.mock.callCount(), 1)
+    assert.equal(entryOpened.mock.callCount(), 0)
+  })
+}
 
 test('a pending plugin reports missing injections without starting an entry', async () => {
   let disposed = false

@@ -2,6 +2,7 @@ import { copyFile, mkdir, readdir, realpath, rm, writeFile } from 'node:fs/promi
 import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { buildRscModule } from '@ainess/rsc-build'
+import { nodeExternalRequires } from '@ainess/rsc-build/node-esm'
 import { publishDirectory } from '@ainess/rsc-build/publish'
 import { encodeWebAssetPath, parseWebManifest, webAssetBase, WEB_MANIFEST, type WebManifest } from '@ainess/rsc-client/manifest'
 import { isRscIdentifier } from '@ainess/rsc/manifest'
@@ -92,6 +93,7 @@ function compileLayout(root: string, staging: string, layout: string, nodeEnv: s
     absWorkingDir: root, outfile: join(staging, 'layout.mjs'), entryPoints: [layout],
     bundle: true, packages: 'external', format: 'esm', platform: 'node', target: 'node22', jsx: 'automatic',
     define: { 'process.env.NODE_ENV': JSON.stringify(nodeEnv) },
+    plugins: [nodeExternalRequires()],
   })
 }
 

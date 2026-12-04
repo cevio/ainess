@@ -84,6 +84,69 @@ test('build registers imported controller JSX by file route without evaluating c
   assert.ok(!(await readdir(options.outputDir)).includes('.entries'))
 })
 
+test('shared Controller middleware publishes pages for static and lazy callers', async t => {
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import Home from '../Home.js'
+      export default () => ({ method: 'GET', middlewares: [request => renderPage(request, <Home />)] })`,
+    'src/controllers/eager.controller.ts': `import { page } from '../shared/middleware.js'
+      export default () => ({ method: 'GET', middlewares: [page] })`,
+    'src/controllers/(duplicate)/eager.controller.ts': `import { page } from '../../shared/middleware.js'
+      export default () => ({ method: 'POST', middlewares: [page] })`,
+    'src/controllers/lazy.controller.ts': `export default () => ({ method: 'GET', middlewares: [async (request, next) => {
+      const { page } = await import('../shared/middleware.js')
+      return page(request, next)
+    }] })`,
+    'src/controllers/computed.controller.ts': `export default () => ({ method: 'GET', middlewares: [async (request, next) => {
+      const { page } = await import('../shared/choices/' + request.query.name + '.js')
+      return page(request, next)
+    }] })`,
+    'src/controllers/health.controller.ts': `export default () => ({ method: 'GET', middlewares: [request => {
+      request.body = 'healthy'
+    }] })`,
+    'src/shared/middleware.ts': `export { page } from './renderer.js'`,
+    'src/shared/choices/main.js': `export { page } from '../renderer.js'`,
+    'src/shared/renderer.tsx': `import { defineController } from '@ainess/http'
+      import { renderPage } from '@ainess/rsc-client'
+      import Shared from '../Shared.js'
+      export const page = defineController(request => renderPage(request, <Shared route={request.path} />))`,
+    'src/shared/unrelated.tsx': `import { renderPage } from '@ainess/rsc-client'
+      export const unused = request => renderPage(request, <p />)`,
+    'src/Home.tsx': 'export default function Home() { return <h1>Home</h1> }',
+    'src/Shared.tsx': 'export default function Shared({ route }) { return <h1>{route}</h1> }',
+    'site/layout.tsx': 'export default function Layout({ children }) { return <main>{children}</main> }',
+  })
+  const manifest = await buildWeb(options)
+  const app = await defineApp({
+    plugins: { http: use(http), site: use(rscClient({ directory: options.outputDir })) },
+    entries: { listener: use(httpListener, { host: '127.0.0.1', port: 0 }) },
+  }).start()
+  t.after(() => app.stop())
+  const address = app.ctx.http.address()
+  assert.ok(address)
+  const paths = ['/', '/eager', '/lazy', '/health', '/computed?name=main']
+  const origin = `http://127.0.0.1:${address.port}`
+  const responses = await Promise.all([
+    ...paths.map(path => fetch(origin + path)), fetch(origin + '/eager', { method: 'POST' }),
+  ])
+  const bodies = await Promise.all(responses.map(response => response.text()))
+  assert.deepEqual(responses.map(response => response.status), [200, 200, 200, 200, 200, 200])
+  assert.match(bodies[0], /<h1>Home<\/h1>/)
+  assert.match(bodies[1], /<h1>\/eager<\/h1>/)
+  assert.match(bodies[2], /<h1>\/lazy<\/h1>/)
+  assert.equal(bodies[3], 'healthy')
+  assert.match(bodies[4], /<h1>\/computed<\/h1>/)
+  assert.match(bodies[5], /<h1>\/eager<\/h1>/)
+  const pages = new Map(manifest.pages.map(page => [page.path, page.entryId]))
+  assert.equal(manifest.pages.length, 4)
+  assert.deepEqual([...pages.keys()].sort(), ['/', '/computed', '/eager', '/lazy'])
+  assert.equal(pages.get('/eager'), pages.get('/lazy'))
+  assert.equal(pages.get('/eager'), pages.get('/computed'))
+  assert.notEqual(pages.get('/'), pages.get('/eager'))
+  const rebuilt = await buildWeb({ ...options, outputDir: join(options.root, 'rebuilt') })
+  assert.deepEqual(rebuilt.pages, manifest.pages)
+})
+
 test('the browser layout bundles dependencies outside the shared map using browser conditions', async t => {
   const options = await project(t, {
     'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
@@ -100,6 +163,39 @@ test('the browser layout bundles dependencies outside the shared map using brows
   const code = await Promise.all(manifest.clientAssets.map(path => readFile(join(options.outputDir, path), 'utf8')))
   assert.match(code.join('\n'), /react-dom-server\.browser\.(?:development|production)\.js/)
 })
+
+for (const target of ['layout', 'Controller']) {
+  test(`starts a published site with a local CommonJS ${target} dependency`, async t => {
+    const layout = target === 'layout'
+    const options = await project(t, {
+      'package.json': '{"type":"module"}',
+      'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+        import Home from '../Home.js'
+        ${layout ? 'const title = "catalog"' : 'import title from "../title.cjs"'}
+        if (title !== 'catalog') throw new Error('Controller helper resolved the wrong package entry')
+        export default () => ({ method: 'GET', middlewares: [request => renderPage(request, <Home title={title} />)] })`,
+      'src/Home.tsx': 'export default function Home({ title }) { return <h1>{title}</h1> }',
+      'src/title.cjs': `const { basename } = require('node:path')
+        module.exports = basename('/products/' + require('catalog-label'))`,
+      'node_modules/catalog-label/package.json': JSON.stringify({
+        name: 'catalog-label', exports: { require: './label.cjs', import: './label.mjs' },
+      }),
+      'node_modules/catalog-label/label.cjs': 'module.exports = "catalog"',
+      'node_modules/catalog-label/label.mjs': 'export default "wrong entry"',
+      'site/layout.tsx': layout
+        ? `import wrap from './wrap.cjs'; export default function Layout({ children }) { return wrap(children) }`
+        : 'export default function Layout({ children }) { return <main>{children}</main> }',
+      'site/wrap.cjs': `const { createElement } = require('react')
+        module.exports = children => createElement('main', null, children)`,
+    })
+    const manifest = await buildWeb(options)
+    assert.equal(manifest.pages.length, 1)
+    const app = await defineApp({
+      plugins: { http: use(http), site: use(rscClient({ directory: options.outputDir })) },
+    }).start()
+    await app.stop()
+  })
+}
 
 test('checks a shared page file once per Controller compilation', async t => {
   const options = await project(t, {

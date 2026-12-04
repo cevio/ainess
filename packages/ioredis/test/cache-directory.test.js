@@ -6,8 +6,10 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { caches, defineCache } from '@ainess/ioredis/cache'
+import { waitForSignal } from '@ainess/runtime/abort'
 import { Context } from '@deepseek-ai/cordis'
 import { Redis } from 'ioredis'
+import { copyInstallation } from '../../runtime/test/copy-installation.js'
 
 const cacheModule = JSON.stringify(import.meta.resolve('@ainess/ioredis/cache'))
 
@@ -53,15 +55,32 @@ async function createHarness(t) {
   return { app, directory, redis, get }
 }
 
-/** @param {string} name */
-function simpleDefinition(name) {
+/** @param {string} name @param {string} [from] */
+function simpleDefinition(name, from = cacheModule) {
   return `
-    import { defineCache } from ${cacheModule}
+    import { defineCache } from ${from}
     export default defineCache(${JSON.stringify(name)}, {
       key: id => id, ttlMs: 1000, load: id => id,
     })
   `
 }
+
+test('loads a cache defined by a separate installation', async t => {
+  const { app, directory } = await createHarness(t)
+  const copy = await copyInstallation(t, new URL('../', import.meta.url))
+  const entry = new URL('cache.js', copy).href
+  const { defineCache: copiedFactory } = await import(entry)
+  assert.notEqual(copiedFactory, defineCache)
+  const file = join(directory, 'copied.cache.mjs')
+  await writeFile(file, simpleDefinition('copied', JSON.stringify(entry)))
+  /** @type {{ default: import('@ainess/ioredis/cache').CacheDefinition<'copied', string, string> }} */
+  const { default: definition } = await import(pathToFileURL(file).href)
+  const owner = await app.plugin(caches, { directory }).await()
+  const handle = app.caches.resolve(definition)
+  assert.equal(await handle.read('ready'), 'ready')
+  await owner.dispose()
+  await assert.rejects(handle.read('stopped'), /inactive/)
+})
 
 test('discovers compiled cache files and activates entries as their own dependencies become ready', async (t) => {
   const { app, directory, redis, get } = await createHarness(t)
@@ -221,6 +240,51 @@ test('disposing a directory during import skips later modules', { timeout: 5000 
   } finally {
     gate.emit('continue')
     Reflect.deleteProperty(globalThis, gateKey)
+  }
+})
+
+test('updates the cache directory while the superseded definition still evaluates', {
+  timeout: 5_000,
+}, async (t) => {
+  const { app, directory } = await createHarness(t)
+  const before = join(directory, 'before')
+  const after = join(directory, 'after')
+  await Promise.all([mkdir(before), mkdir(after)])
+  const gate = new EventEmitter()
+  const key = `ainess-cache-directory:update:${directory}`
+  Reflect.set(globalThis, key, gate)
+  const later = t.mock.fn()
+  gate.on('later-import', later)
+  try {
+    await writeFile(join(before, 'a.cache.mjs'), `const gate = Reflect.get(globalThis, ${JSON.stringify(key)})
+      await new Promise(resolve => {
+        gate.once('continue', resolve)
+        gate.emit('importing')
+      })
+      ${simpleDefinition('original')}`)
+    await writeFile(join(before, 'b.cache.mjs'), `Reflect.get(globalThis, ${JSON.stringify(key)}).emit('later-import')
+      ${simpleDefinition('later')}`)
+    const file = join(after, 'new.cache.mjs')
+    await writeFile(file, simpleDefinition('replacement'))
+
+    const importing = once(gate, 'importing', { signal: t.signal })
+    const installed = app.plugin(caches, { directory: before })
+    await importing
+    const updating = Promise.resolve(installed.update({ directory: after }, true))
+    try {
+      await waitForSignal(updating.then(() => installed.await()), AbortSignal.timeout(1_000))
+      const { default: current } = await import(pathToFileURL(file).href)
+      assert.equal(await app.caches.resolve(current).read('ready'), 'ready')
+    } finally {
+      const evaluation = import(pathToFileURL(join(before, 'a.cache.mjs')).href)
+      gate.emit('continue')
+      await Promise.all([updating.catch(() => {}), evaluation])
+    }
+    assert.equal(later.mock.callCount(), 0)
+    assert.equal(app.get('caches.original', false), undefined)
+    assert.ok(app.get('caches.replacement', false))
+  } finally {
+    Reflect.deleteProperty(globalThis, key)
   }
 })
 

@@ -14,4 +14,6 @@
 - `caches` 依赖 `@ainess/loader` 扫描和导入缓存定义。批次先校验再注册，失败时回滚。每个条目独立等待业务依赖。消费者声明 `['caches', definition.serviceKey]` 并用 `ctx.caches.resolve(definition)` 取得句柄。条目失活时拒绝新操作、取消回源和租约重试等待，并等待已接收的操作结束。已提交的命令由共享客户端结算。目录 Fiber 托管注册与卸载。
 - 四个子入口共用传入的客户端。能力按 `lock:`、`rate-limit:`、`idempotency:` 和 `cache:` 区分逻辑键。宿主在创建 ioredis 实例时配置 `keyPrefix`，由原生客户端应用到命令与脚本的键。能力适配层解析 Lua 整数回包，兼容原生 `stringNumbers`。连接生命周期归提供者。
 - 缓存目录使用 `@ainess/runtime/cordis` 复用注入名单校验、类型推导和装配期作用域检查。
+- 同一 Node.js 运行环境中的同版本安装共用缓存定义协议。`resolve()` 按实际注册的定义对象确认句柄归属。
+- 启动中通过 `Fiber.update()` 切换缓存目录时，启动中断钩子取消旧装配。Loader 继续观察已开始的原生导入，新目录可独立就绪。
 - 根目录的 `pnpm test` 验证连接和能力契约。真实单节点用例需要支持 Unix socket 的 `redis-server`，集群用例还需要 `redis-cli`。集群用例启动三个主节点，检查跨槽路由、能力键前缀和关闭顺序。

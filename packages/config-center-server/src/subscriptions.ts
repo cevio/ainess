@@ -108,27 +108,38 @@ export class ConfigSubscriptions {
     const changed = operations.map(({ path }) => path
       ? path.slice(1).split('/').map(jsonPatch.unescapePathComponent)
       : [])
-    const batches = new Map<WatchQueue, ConfigChange[]>()
+    const changes: ConfigChange[] = []
+    const batches = new Map<WatchQueue, number[]>()
     for (const { path, queues } of selections.values()) {
       if (!changed.some((item) => isConfigPathPrefix(path, item) || isConfigPathPrefix(item, path))) continue
       const value = readConfigPath(current, path)
       if (isDeepStrictEqual(value, readConfigPath(previous, path))) continue
-      const change: ConfigChange = value === undefined ? { op: 'delete', path } : { op: 'set', path, value }
+      const index = changes.length
+      changes.push(value === undefined ? { op: 'delete', path } : { op: 'set', path, value })
       for (const queue of queues) {
         const batch = batches.get(queue)
-        if (batch) batch.push(change)
-        else batches.set(queue, [change])
+        if (batch) batch.push(index)
+        else batches.set(queue, [index])
       }
     }
-    for (const [queue, changes] of batches) {
-      try {
-        queue.push(encodeConfigMessage({
-          type: 'delta', epoch: this.#epoch, revision: this.#revision, namespace, changes,
-        }))
-      } catch {
-        // A fresh watch can either read the current projection or receive a size error.
-        queue.disconnect()
+    const messages = new Map<string, Uint8Array | null>()
+    for (const [queue, indices] of batches) {
+      const key = indices.join(',')
+      let message = messages.get(key)
+      if (message === undefined) {
+        try {
+          message = encodeConfigMessage({
+            type: 'delta', epoch: this.#epoch, revision: this.#revision, namespace,
+            changes: indices.map(index => changes[index]),
+          })
+        } catch {
+          // A fresh watch can either read the current projection or receive a size error.
+          message = null
+        }
+        messages.set(key, message)
       }
+      if (message) queue.push(message)
+      else queue.disconnect()
     }
   }
 

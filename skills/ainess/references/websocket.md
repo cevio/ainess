@@ -154,6 +154,10 @@ try {
 }
 ```
 
-Loader 使用静态路径段和 `index` 生成 URL 编码的路径，并省略分组目录。重复路径在导入前报错，工厂必须同步返回，注册失败撤回本批路由。`websocket` 等 `routes.inject` 所需服务及路由就绪后公开服务。按需独立挂载时可从 `@ainess/websocket/loader` 导入 `websocketRoutes()`，也可在当前 Cordis 作用域直接调用 `loadWebSocketRoutes(ctx, options)`。 [目录装配契约](https://github.com/cevio/ainess/blob/main/packages/websocket/README.md#按目录装配)
+Loader 使用静态路径段和 `index` 生成 URL 编码的路径，并省略分组目录。重复路径在导入前报错，工厂必须同步返回，注册失败撤回本批路由。`websocket` 等 `routes.inject` 所需服务及路由就绪后公开服务。按需独立挂载时可从 `@ainess/websocket/loader` 导入 `websocketRoutes()`，也可在当前 Cordis 作用域直接调用 `loadWebSocketRoutes(ctx, options)`。启动期间更新配置触发重启时，结束对旧模块导入的等待，跳过旧批次剩余导入和注册。 [目录装配契约](https://github.com/cevio/ainess/blob/main/packages/websocket/README.md#按目录装配)
+
+目录插件和手动装配共用 `ctx.websocket.route()`。同一 Node.js 运行环境中的同版本安装可组合服务、端点定义、目录插件以及独立和共享监听入口。
+
+方法和事件显式指定具体的 Schema 泛型时，都要传入对应的运行时 Schema。事件处理器接收校验后的数据，省略 Schema 时接收 `unknown` 类型的原始数据。
 
 中间件在本次执行完成前可调用一次 `next()`。分发器等待已启动的下游并传播未处理的异常。事件按接收顺序处理，中间件抛错时也会等待当前事件已启动的下游结束。中间件可以用 `await next()` 捕获下游异常，通过带非空字符串错误码的 `WebSocketEndpointError` 指定公开错误。命名帧与模式由公共包维护。 [公共协议](websocket-shared.md)

@@ -6,7 +6,9 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { http, httpListener } from '@ainess/http'
 import { httpControllers, loadHttpControllers } from '@ainess/http/controllers'
+import { waitForSignal } from '@ainess/runtime/abort'
 import { Context } from '@deepseek-ai/cordis'
+import { copyInstallation } from '../../runtime/test/copy-installation.js'
 
 const host = '127.0.0.1'
 const directory = new URL('./fixtures/controllers/', import.meta.url)
@@ -115,6 +117,28 @@ test('loads index, dynamic and catch-all controllers with the consumer’s injec
     assert.equal(missing.status, 404)
     await missing.text()
   }
+})
+
+test('assembles Controller routes and listener across separate HTTP installations', async t => {
+  const copy = await copyInstallation(t, new URL('../', import.meta.url))
+  /** @type {typeof import('@ainess/http/controllers')} */
+  const installed = await import(new URL('controllers.js', copy).href)
+  /** @type {typeof import('@ainess/http')} */
+  const listener = await import(new URL('index.js', copy).href)
+  assert.notEqual(installed.httpControllers, httpControllers)
+  assert.notEqual(listener.httpListener, httpListener)
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http).await()
+  await provideGreeting(app)
+  const routes = await app.plugin(installed.httpControllers({ directory, prefix: '/api', inject: ['greeting'] })).await()
+  await app.plugin(listener.httpListener, { host, port: 0 }).await()
+  const url = `${origin(app)}/api/files/docs/index`
+  assert.deepEqual(await (await fetch(url)).json(), { parts: 'docs/index', hasWildcard: false })
+  await routes.dispose()
+  const removed = await fetch(url)
+  assert.equal(removed.status, 404)
+  await removed.text()
 })
 
 test('maps grouped files to the same path and registers their independent methods', async (t) => {
@@ -371,6 +395,10 @@ for (const interruption of ['controller disposal', 'dependency disposal', 'contr
     const interrupt = interruption === 'controller update'
       ? routes.update({ directory: replacement, extensions: ['.mjs'] }, true)
       : (interruption === 'controller disposal' ? routes : dependency).dispose()
+    if (interruption === 'controller update') {
+      await waitForSignal(Promise.resolve(interrupt), AbortSignal.timeout(1_500))
+      assert.equal(await (await fetch(origin(app) + '/new')).text(), 'updated')
+    }
     gate.emit('continue')
     await interrupt
     await routes.await()
@@ -379,8 +407,5 @@ for (const interruption of ['controller disposal', 'dependency disposal', 'contr
     const missing = await fetch(origin(app))
     assert.equal(missing.status, 404)
     await missing.text()
-    if (interruption === 'controller update') {
-      assert.equal(await (await fetch(origin(app) + '/new')).text(), 'updated')
-    }
   })
 }

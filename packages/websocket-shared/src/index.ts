@@ -17,10 +17,20 @@ export type WebSocketFrame =
   | { type: 'cancel', id: string }
   | { type: 'error', id: string, error: { code: string, message: string } }
 
+const endpointErrorsKey = Symbol.for('@ainess/websocket-shared/endpoint-errors/v1')
+const globals = globalThis as typeof globalThis & { [endpointErrorsKey]?: WeakSet<object> }
+const endpointErrors = globals[endpointErrorsKey] ??= new WeakSet()
+
 export class WebSocketEndpointError extends Error {
   constructor(readonly code: string, message = code, options?: ErrorOptions) {
     super(message, options)
     this.name = 'WebSocketEndpointError'
+    endpointErrors.add(this)
+  }
+
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return Function.prototype[Symbol.hasInstance].call(this, value)
+      || (this === WebSocketEndpointError && typeof value === 'object' && value !== null && endpointErrors.has(value))
   }
 }
 

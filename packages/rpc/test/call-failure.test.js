@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { createServer } from 'node:net'
 import test from 'node:test'
-import { RpcError, RpcMode, RpcPeer, RpcServer } from '@ainess/rpc'
+import { RpcCallIdsExhaustedError, RpcError, RpcMode, RpcPeer, RpcServer } from '@ainess/rpc'
+import { copyInstallation } from '../../runtime/test/copy-installation.js'
 import { errorFrame, frame } from '../dist/messages.js'
-import { encodeHeader, encodeHello, FrameDecoder, FrameType, HEADER_SIZE, MAX_BODY } from '../dist/wire.js'
+import { encodeHeader, encodeHello, FrameDecoder, FrameType, HEADER_SIZE, MAX_BODY, MAX_CALL_ID } from '../dist/wire.js'
 
 /** @typedef {import('@ainess/rpc').RpcCallFailure} RpcCallFailure */
 
@@ -45,6 +46,129 @@ test('an ERROR frame reports the remote source and does not depend on the observ
   assert.ok(failures[0].sentAt !== undefined && failures[0].sentAt >= startedAt)
   assert.deepEqual(await peer.request('echo', Buffer.of(7)), Buffer.of(7))
 })
+
+test('preserves business errors thrown from another installation of RPC', async t => {
+  const installation = await copyInstallation(t, new URL('../', import.meta.url))
+  const other = /** @type {typeof import('@ainess/rpc')} */ (await import(new URL('index.js', installation).href))
+  assert.notEqual(other.RpcError, RpcError)
+  class OrderError extends RpcError {}
+  assert.ok(new OrderError('NOT_FOUND') instanceof OrderError)
+  assert.ok(!(new other.RpcError('NOT_FOUND') instanceof OrderError))
+
+  const { peer } = await connect(t, [
+    {
+      name: 'business-failure', mode: RpcMode.Unary,
+      handle() { throw new other.RpcError('NOT_FOUND', 'No matching order') },
+    },
+    {
+      name: 'ordinary-error', mode: RpcMode.Unary,
+      handle() { throw Object.assign(new Error('No matching order'), { name: 'RpcError', code: 'NOT_FOUND' }) },
+    },
+    {
+      name: 'invalid-code', mode: RpcMode.Unary,
+      handle() {
+        // @ts-expect-error JavaScript handlers can pass an unsupported RPC code.
+        throw new other.RpcError('ORDER_MISSING', 'Unsupported error code')
+      },
+    },
+    { name: 'echo', mode: RpcMode.Unary, handle: ({ data }) => data },
+  ])
+  await assert.rejects(peer.request('business-failure'), { code: 'NOT_FOUND', message: 'No matching order' })
+  await assert.rejects(peer.request('ordinary-error'), { code: 'INTERNAL', message: 'No matching order' })
+  await assert.rejects(peer.request('invalid-code'), { code: 'INTERNAL', message: 'Unsupported error code' })
+
+  const rejected = new other.RpcError('INVALID_ARGUMENT', 'Invalid order state')
+  await assert.rejects(peer.request('echo', { beforeResponse() { throw rejected } }), error => error === rejected)
+  assert.deepEqual(await peer.request('echo', Buffer.of(7)), Buffer.of(7))
+})
+
+test('recognizes local call ID exhaustion from another RPC installation without changing the wire error', async t => {
+  const installation = await copyInstallation(t, new URL('../', import.meta.url))
+  const other = /** @type {typeof import('@ainess/rpc')} */ (await import(new URL('index.js', installation).href))
+  const { MessageModem } = /** @type {typeof import('../dist/modem.js')} */ (
+    await import(new URL('modem.js', installation).href)
+  )
+  assert.notEqual(other.RpcCallIdsExhaustedError, RpcCallIdsExhaustedError)
+  const { server, peer } = await connect(t, [
+    { name: 'echo', mode: RpcMode.Unary, handle: ({ data }) => data },
+    { name: 'remote-capacity', mode: RpcMode.Unary, handle() { throw new other.RpcCallIdsExhaustedError() } },
+  ])
+  const copiedPeer = await other.RpcPeer.connect(server.address)
+  t.after(() => copiedPeer.close())
+  t.mock.getter(MessageModem.prototype, 'nextCallId', () => MAX_CALL_ID + 2)
+
+  await assert.rejects(copiedPeer.request('echo'), error =>
+    error instanceof other.RpcCallIdsExhaustedError && error instanceof RpcCallIdsExhaustedError &&
+    error instanceof RpcError && error.code === 'RESOURCE_EXHAUSTED')
+  await assert.rejects(peer.request('remote-capacity'), error =>
+    error instanceof RpcError && error.code === 'RESOURCE_EXHAUSTED' &&
+    !(error instanceof RpcCallIdsExhaustedError) && !(error instanceof other.RpcCallIdsExhaustedError))
+})
+
+test('discards a successful unary response at its deadline before running response checks', async t => {
+  let now = 1_000
+  const { peer } = await connect(t, [{
+    name: 'slow', mode: RpcMode.Unary,
+    handle() { now += 1_000; return Buffer.of(42) },
+  }, { name: 'echo', mode: RpcMode.Unary, handle: ({ data }) => data }])
+  t.mock.method(performance, 'now', () => now)
+  const failure = t.mock.fn((/** @type {RpcCallFailure} */ _failure) => {})
+  const beforeResponse = t.mock.fn()
+  const onResponse = t.mock.fn()
+  await assert.rejects(peer.request('slow', { timeoutMs: 1_000, beforeResponse, onResponse, onFailure: failure }), {
+    code: 'DEADLINE_EXCEEDED',
+  })
+  assert.equal(beforeResponse.mock.callCount(), 0)
+  assert.equal(onResponse.mock.callCount(), 0)
+  assert.equal(failure.mock.callCount(), 1)
+  assert.equal(failure.mock.calls[0].arguments[0].source, 'local')
+  assert.deepEqual(await peer.request('echo', Buffer.of(7)), Buffer.of(7))
+})
+
+for (const rejectResponse of [false, true]) {
+  test(`preserves the response-check outcome at the deadline (${rejectResponse ? 'rejects' : 'returns'})`, async t => {
+    let now = 1_000
+    const { peer } = await connect(t, [{
+      name: 'check', mode: RpcMode.Unary, handle: () => Buffer.of(1),
+    }])
+    t.mock.method(performance, 'now', () => now)
+    const invalid = new RpcError('INVALID_ARGUMENT', 'Response check failed')
+    await assert.rejects(peer.request('check', { timeoutMs: 1_000, beforeResponse() {
+      now += 1_000
+      if (rejectResponse) throw invalid
+    } }), error => rejectResponse ? error === invalid : error instanceof RpcError && error.code === 'DEADLINE_EXCEEDED')
+  })
+}
+
+for (const lastFrame of ['chunk', 'end', 'remote error']) {
+  test(`handles a stream ${lastFrame} that arrives after the response deadline`, async t => {
+    let now = 1_000
+    const events = new EventEmitter()
+    const { peer } = await connect(t, [{
+      name: 'feed', mode: RpcMode.ServerStream,
+      async *handle({ signal }) {
+        const released = once(events, 'next', { signal })
+        void released.catch(() => {})
+        yield Buffer.of(1)
+        await released
+        now += 1_000
+        if (lastFrame === 'remote error') throw new RpcError('NOT_FOUND', 'Feed ended early')
+        if (lastFrame === 'chunk') yield Buffer.of(2)
+      },
+    }])
+    t.mock.method(performance, 'now', () => now)
+    const failures = t.mock.fn((/** @type {RpcCallFailure} */ _failure) => {})
+    const response = peer.stream('feed', { timeoutMs: 1_000, onFailure: failures })
+    assert.deepEqual(await response.next(), { done: false, value: Buffer.of(1) })
+    events.emit('next')
+    await assert.rejects(response.next(), {
+      code: lastFrame === 'remote error' ? 'NOT_FOUND' : 'DEADLINE_EXCEEDED',
+    })
+    assert.equal(failures.mock.callCount(), 1)
+    assert.equal(failures.mock.calls[0].arguments[0].source, lastFrame === 'remote error' ? 'remote' : 'local')
+    assert.equal(failures.mock.calls[0].arguments[0].responseStarted, true)
+  })
+}
 
 test('an upload producer error remains local even when it rethrows a remote error', {
   timeout: 5_000,

@@ -7,7 +7,9 @@
 - 发布包明确列出当前运行文件和声明，避免重新构建后将旧编译器残留发布。变更运行文件时同步更新发布文件列表。
 - 编译后的 Controller 调用绑定模块、构建和入口。HTTP 路由、校验、Controller 工厂和依赖注入由 `@ainess/http` 拥有。网站插件负责按正确顺序装配 Controller 和资产。应用负责业务数据、权限、页面和共享布局。
 - `renderPage()` 在当前 HTTP 请求的装配作用域找到对应发布，委托 `@ainess/rsc-host` 写入首屏 HTML 或 Flight。公开资源来自网站清单和 RSC 清单。SSR 与浏览器共用布局源文件和对应 React 版本。
+- 同一个 Node.js 运行环境内的同版安装共享请求页面登记。登记按请求对象和构建标识隔离，中间件在正常完成或失败时释放本次登记。路由和 Worker 仍由各自的 Fiber 管理。
 - 公开资源的转义路径按清单精确匹配，传给 HTTP 路由处理 GET 和 HEAD。启动时用与 React 对齐的 `react-is` 校验布局的组件类型。
 - `rscClient()` 返回名为 `rsc-client` 的插件，通过 Cordis Fiber 管理注册的路由、静态资源和默认 Worker。传入的渲染器和函数调用器由调用者管理。不要把业务页面、固定路由或注入服务写入网站机制。
+- 网站 Fiber 卸载或 HTTP 请求断开会结束对 `context(request)` 的等待。传入的 `options.signal` 只管理启动。
 - 创建插件时复用 `@ainess/runtime/cordis` 校验 Controller 注入名单。准备发布时通过同一入口观察当前及上级 Fiber 的启动中断，也观察依赖撤除。上级配置替换、应用回滚或启动信号取消时结束旧装配的布局和 Controller 导入等待，由 Fiber 回收资源。依赖恢复后，未卸载的插件可以重新装配。
 - 包内 `node:test` 覆盖产物装配、迁移提示和插件边界。生产 Chromium 用真实首页和商品详情 Controller 验证 SSR、水合和公开资源。

@@ -106,6 +106,8 @@ await app.plugin(http, {
 
 `http.controllers`、独立目录插件和 `loadHttpControllers()` 共用 `directory`（路径或 `file:` URL）、`extensions`（默认 `['.js', '.mjs']`）和 `prefix`（默认空）。默认匹配 `*.controller.js` 和 `*.controller.mjs`。TypeScript 应用通常扫描编译目录，宿主可直接导入 TypeScript 时可显式配置 `extensions: ['.ts']`。
 
+同一 Node.js 运行环境中，Controller 目录插件和监听插件可从不同的同版本安装加载，仍使用当前 Context 的 HTTP 服务。路由撤销随装配插件执行。
+
 | 以 `/api` 为前缀的文件 | URL 与参数 |
 | --- | --- |
 | `index.controller.js` | `/api` |
@@ -114,22 +116,26 @@ await app.plugin(http, {
 
 如果更具体的文件通配路由没有剩余路径，继续按同一 HTTP 方法寻找匹配。例如同时声明 `files/[...parts]` 和 `files/images/[...images]` 时，`/api/files/images/` 由前者处理。相同方法和路由模式的显式通配与文件通配会报告注册冲突。
 
-装配先检查整批文件路径，再导入、调用同步工厂并注册。失败时报告来源文件，注册冲突回滚本批路由。路由归调用方 Fiber 所有。装配期间若作用域卸载、配置更新触发重启或必需服务被撤销，等待当前步骤结束并跳过后续模块导入、剩余工厂及本批注册。工厂负责同步组装路由，连接和资源初始化交给已有的业务插件。 [文件路由语法](../loader/README.md#文件路由)
+装配先检查整批文件路径，再导入、调用同步工厂并注册。失败时报告来源文件，注册冲突回滚本批路由。路由归调用方 Fiber 所有。装配期间若作用域卸载、配置更新触发重启或必需服务被撤销，结束对旧模块导入的等待，跳过后续导入、工厂及本批注册。已开始的模块顶层代码仍会完成。工厂负责同步组装路由，连接和资源初始化交给已有的业务插件。 [文件路由语法](../loader/README.md#文件路由)
 
 需要生成构建清单时，可从 `@ainess/http/controllers` 调用 `resolveHttpFileRoute(stem, { prefix?, source? }?)`。传入扫描得到的文件 stem，返回路由 `path` 及可选 `catchAllName`，校验和投影规则与运行时 Controller 装配共用。
 
 ## 监听与适配器
 
-每个 `http` 服务可挂载一个 `httpListener`。`Fiber.await()` 等待绑定成功，启动失败会清理已准备好的适配器。监听通过 `HttpListenerOptions` 配置。
+每个 `http` 服务可挂载一个 `httpListener`。`Fiber.await()` 等待绑定和适配器均就绪，启动失败会关闭监听器并清理已准备好的适配器。监听通过 `HttpListenerOptions` 配置。
 
 | 字段 | 契约 |
 | --- | --- |
 | `port` | 必填，传入 `0` 由系统分配空闲端口。 |
 | `host` | 可选，将监听地址传给 Node。省略时由 Node 选择默认绑定地址。 |
 | `shutdownTimeoutMs` | 默认 `30_000` 毫秒，接受 `0` 到 `2_147_483_647` 的整数。到期关闭剩余连接。 |
-| `prepare` | 可选 `HttpPrepare`，在监听前收到 Node `Server`、原生 `handleHttp` 和启动用 `AbortSignal`，可同步或异步返回 `PreparedHttp`。直接调用适配器时信号可省略。 |
+| `prepare` | 可选 `HttpPrepare`，收到 Node `Server`、原生 `handleHttp`、启动用 `AbortSignal` 和可选的 `bind()`，可同步或异步返回 `PreparedHttp`。直接调用适配器时信号和 `bind()` 可省略。 |
 
-`HttpHandler` 接收 Node 的 `IncomingMessage` 和 `ServerResponse`，返回 `void` 或 `Promise<void>`。`PreparedHttp` 必须提供 `handle`，可选 `onRouteMiss`、`onUpgrade` 和 `dispose`。调用这些方法时，`this` 指向 `prepare` 返回的对象。`handleHttp` 是 Ainess 的原生请求处理函数。使用 `onRouteMiss` 时由 `handleHttp` 进入 Koa，路由未匹配且 Koa 链执行完后，只有响应未被接管、请求流仍可用的请求才交给回退。需要托管 Next.js 时直接使用 `httpNext()`。 [Next.js 适配器](../http-next/README.md)
+默认在 `prepare()` 完成后绑定端口。需要在准备阶段读取实际 TCP 地址的适配器可调用并等待 `bind()`，尤其适用于端口 `0`。重复调用共享同一次绑定。提前绑定期间 HTTP 请求和 Upgrade 返回 `503`，业务处理器在适配器成功准备后启用。包装适配器时用 `(...args) => prepare(...args)` 转发启动信号和绑定能力。
+
+`HttpHandler` 接收 Node 的 `IncomingMessage` 和 `ServerResponse`，返回 `void` 或 `Promise<void>`。`PreparedHttp` 必须提供 `handle`，可选 `onRouteMiss`、`onUpgrade` 和 `dispose`。启动时只读取和绑定一次，已提供的成员必须是函数，可选成员可以省略或设为 `undefined`。调用这些方法时，`this` 指向 `prepare` 返回的对象。成员校验失败时，`Fiber.await()` 抛出标明成员的 `TypeError`，已绑定的端口和有效的 `dispose` 仍按关闭顺序清理。
+
+`handleHttp` 是 Ainess 的原生请求处理函数。使用 `onRouteMiss` 时由 `handleHttp` 进入 Koa，路由未匹配且 Koa 链执行完后，只有响应未被接管、请求流仍可用的请求才交给回退。已读完的空请求也由 Koa 响应。需要托管 Next.js 时直接使用 `httpNext()`。 [Next.js 适配器](../http-next/README.md)
 
 关闭时监听器停止接收新连接，通知协议处理方并排空在途响应，关闭剩余连接后执行 `dispose`。进入排空后到达监听回调的请求返回 `503`。监听器负责关闭连接，应用负责先等监听器清理，再释放路由和底层服务。程序使用 `listener.dispose()`，由 framework 装配的应用使用 `running.stop()`。
 

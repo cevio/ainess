@@ -4,6 +4,10 @@
 
 消费插件声明 `models`、领域和实际调用的方法三个服务键。在入口用方法的 `inputSchema` 校验，再将解析结果和 `{ caller, signal }` 传给方法。每个方法独立等待自己的 `inject`，由 `execute(input, call, dependencies)` 的第三个参数获取服务。卸载时停止接收新调用并等待已接收工作结束，依赖重新就绪后使用当前注入的方法引用。 [HTTP 入口与数据库依赖](http.md#运行-httpmodel-和-typeorm)
 
+目录装配期间更新配置触发重启时，结束对旧模块导入的等待，按新配置装配。已开始的顶层代码仍会完成，旧批次不再注册领域。
+
+同一 Node.js 运行环境中，定义方法、定义领域、注册器和目录装配可从不同的同版本安装加载。
+
 ## 按目录装配并调用
 
 宿主提供 `@ainess/model` 和 `@deepseek-ai/cordis`。将定义保存为 `models/greetings.model.mjs`。
@@ -65,7 +69,9 @@ TypeScript 应用可手动用 `InferModel<typeof definition>` 扩展 `ModelTypes
 }
 ```
 
-将 `*.model.ts` 或 `*.model.mts` 定义放到 `src/models/` 并保留默认导出。将 `src/models.generated.d.ts` 纳入应用的 `tsconfig.json`。在使用 NodeNext 编译到 `dist/` 的应用中，可将以下内容存为 `build.mjs`。
+将 `*.model.ts` 或 `*.model.mts` 定义放到 `src/models/` 并保留默认导出。将 `src/models.generated.d.ts` 纳入应用的 `tsconfig.json`。同仓库中的独立应用各用自己的 `tsconfig.json` 检查，只纳入该应用手写或生成的 Model 声明。同一编译单元共享 `ModelTypes`，跨应用合并时同名但类型不同的声明冲突属于编译边界限制。
+
+在使用 NodeNext 编译到 `dist/` 的应用中，可将以下内容存为 `build.mjs`。
 
 ```js
 import { execFileSync } from 'node:child_process'
@@ -77,7 +83,7 @@ execFileSync('pnpm', ['exec', 'tsc', '-p', 'tsconfig.json'], { cwd: root, stdio:
 await publish()
 ```
 
-运行 `node build.mjs`。编译成功后，发布函数核对清单所列 Model 产物和当前声明再写入清单。给 `models` 传入指向同一配置的 `{ config }`。例如入口位于 `dist/greeting.js` 时，用 `new URL('../ainess.models.json', import.meta.url)`。部署时带上配置、编译产物及 `dist/models/.ainess-models.json`，以便运行时直接加载清单所列文件。
+运行 `node build.mjs`。编译成功后，发布函数核对 Model 源文件清单、对应产物和当前声明再写入清单。准备后新增、删除或重命名 Model 文件时，重新准备和构建。给 `models` 传入指向同一配置的 `{ config }`。例如入口位于 `dist/greeting.js` 时，用 `new URL('../ainess.models.json', import.meta.url)`。部署时带上配置、编译产物及 `dist/models/.ainess-models.json`，以便运行时直接加载清单所列文件。
 
 开发流程可用 `watchModelTypes(config, reportError)` 更新声明和 `.ainess-models.dev.json`，并在开发应用使用 `use(models, { config, mode: 'development' })`。监听跟随源码根与 Model 源目录的符号链接，包括解析到真实目录时经过的中间链接。源码根切换后重绑扫描和根内声明输出，源码根暂时消失期间保留已有产物。Model 刷新时解析配置中的声明输出目录。建立或重绑监听后会补扫一次，检查接入期间可能遗漏的文件变动。退出时等待返回的关闭函数。错误回调失败时由 Node.js 发出警告，后续生成继续。应用的编译工具和进程管理器负责更新运行产物和重启。生产清单由 `prepareModelBuild()` 的返回函数校验并发布。 [完整 TypeScript 示例](https://github.com/cevio/ainess/blob/main/packages/model/README.md#快速开始)
 

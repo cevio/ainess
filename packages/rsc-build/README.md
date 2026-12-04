@@ -64,6 +64,25 @@ CLI 以调用目录解析配置文件或校验目录。配置中的 `root` 以�
 
 `options.stagingPrefix` 指定本次暂存目录的名称前缀。目标父目录由调用方准备，也可传入 `prepareParent(parent)` 创建。可选 `signal` 在建目录和原子切换前检查取消。失败时只删除本次暂存目录。已有目标的错误由 `outputExists(output)` 创建，清理也失败时由 `cleanupFailed(failure, cleanupError)` 创建包含两次失败的错误。独立 RSC 构建和网站构建通过该入口发布各自的清单。
 
+## 为构建器保留 Node 的 CommonJS 加载
+
+`@ainess/rsc-build/node-esm` 导出的 `nodeExternalRequires()` 返回 esbuild 插件。用于 `platform: 'node'`、`format: 'esm'` 的打包目标，把 CommonJS 中静态引用的外置模块交给产物所在位置的 `createRequire()`。外置范围由当前 esbuild 目标决定，包括 Node 内置模块和配置为外置的依赖。部署时保留这些依赖，Node 会按原生 `require` 条件解析。`buildRscModule()` 和 `buildWeb()` 已为各自的 Node 目标接入该插件。
+
+```js
+import { nodeExternalRequires } from '@ainess/rsc-build/node-esm'
+import { build } from 'esbuild'
+
+await build({
+  entryPoints: ['src/main.js'],
+  outfile: 'dist/main.mjs',
+  platform: 'node',
+  format: 'esm',
+  bundle: true,
+  packages: 'external',
+  plugins: [nodeExternalRequires()],
+})
+```
+
 ## 验证
 
 构建工作区后运行 `node --test 'packages/rsc-build/test/*.test.js'`。运行 `node --test packages/rsc-build/test/browser.integration.js` 验证真实浏览器接入。可以用 `AINESS_TEST_CHROMIUM_EXECUTABLE` 提供 Chromium 或 Chrome 的可执行文件路径。用 `NODE_ENV=production` 运行相同测试可以覆盖生产 Flight 编解码。

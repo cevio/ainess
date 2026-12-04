@@ -1,6 +1,6 @@
 import { addAbortListener, once } from 'node:events'
 import { createServer, STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import type { Socket } from 'node:net'
+import type { AddressInfo, Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { isPromise } from 'node:util/types'
 import { isTimerDelay, maximumTimerDelay } from '@ainess/runtime'
@@ -30,6 +30,7 @@ export interface PreparedHttp {
 
 export type HttpPrepare = (
   server: Server, handleHttp: HttpHandler, signal?: AbortSignal,
+  bind?: () => Promise<AddressInfo>,
 ) => PreparedHttp | Promise<PreparedHttp>
 
 export interface HttpListenerOptions {
@@ -39,9 +40,19 @@ export interface HttpListenerOptions {
   prepare?: HttpPrepare
 }
 
+function bindPreparedMethod<Key extends keyof PreparedHttp>(
+  adapter: PreparedHttp | undefined, name: Key,
+): PreparedHttp[Key] {
+  const method = adapter?.[name]
+  if (method === undefined ? name === 'handle' : typeof method !== 'function') {
+    throw new TypeError(`Prepared HTTP adapter ${name} must be a function`)
+  }
+  return method?.bind(adapter) as PreparedHttp[Key]
+}
+
 async function prepareListener(
   prepare: HttpPrepare, server: Server, handleHttp: HttpHandler, signal: AbortSignal,
-  reportError: (error: unknown) => void,
+  bind: () => Promise<AddressInfo>, reportError: (error: unknown) => void,
 ): Promise<PreparedHttp | undefined> {
   signal.throwIfAborted()
   let interrupted = false
@@ -52,9 +63,9 @@ async function prepareListener(
         interrupted = true
         resolve(undefined)
       })
-      const pending = new Promise<PreparedHttp>(resolve => resolve(prepare(server, handleHttp, signal)))
+      const pending = new Promise<PreparedHttp>(resolve => resolve(prepare(server, handleHttp, signal, bind)))
       void pending.then(async (adapter) => {
-        if (interrupted) await adapter.dispose?.()
+        if (interrupted) await bindPreparedMethod(adapter, 'dispose')?.()
         else resolve(adapter)
       }, (error) => {
         if (!interrupted) reject(error)
@@ -110,7 +121,7 @@ export function createListener(
 
   function dispatchUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer) {
     socket.on('error', reportError)
-    if (draining) return rejectUpgrade(socket, 503)
+    if (!ready || draining) return rejectUpgrade(socket, 503)
 
     const upgrade = { request, socket, head, signal: shutdown.signal }
     upgraded.add(socket)
@@ -121,7 +132,7 @@ export function createListener(
       }
       upgraded.delete(socket)
       const fallback = prepared?.onUpgrade
-      if (fallback && claimedUpgrade(fallback.call(prepared, upgrade))) return
+      if (fallback && claimedUpgrade(fallback(upgrade))) return
       rejectUpgrade(socket, 404)
     } catch (error) {
       reportError(error)
@@ -137,9 +148,9 @@ export function createListener(
     }
   })
 
-  function refreshUpgrade() {
-    if (!ready || draining) return
-    const enabled = upgrades.size > 0 || Boolean(prepared?.onUpgrade)
+  function refreshUpgrade(preparing = false) {
+    if ((!ready && !preparing) || draining) return
+    const enabled = preparing || upgrades.size > 0 || Boolean(prepared?.onUpgrade)
     if (enabled === upgradeListening) return
     if (!enabled) {
       upgradeListening = false
@@ -157,14 +168,8 @@ export function createListener(
   }
 
   async function open(handleHttp: HttpHandler, signal: AbortSignal) {
-    if (prepare) prepared = await prepareListener(prepare, server, handleHttp, signal, reportError)
-    if (signal.aborted) return
-    ready = true
-    refreshUpgrade()
-
-    const handle = prepared?.handle?.bind(prepared) ?? handleHttp
     server.on('request', async (request, response) => {
-      if (draining) {
+      if (!ready || draining) {
         response.writeHead(503, { connection: 'close' }).end()
         return
       }
@@ -180,6 +185,7 @@ export function createListener(
       response.once('finish', done)
       response.once('close', done)
       try {
+        const handle = prepared?.handle ?? handleHttp
         await requestSignalStorage.run(cancellation.signal, () => handle(request, response))
       } catch (error) {
         reportError(error)
@@ -193,9 +199,35 @@ export function createListener(
       }
     })
 
-    server.listen({ port, host, signal })
-    await once(server, 'listening', { signal })
-    server.on('error', reportError)
+    let listening: Promise<AddressInfo> | undefined
+    const bind = () => listening ??= Promise.resolve().then(async () => {
+      signal.throwIfAborted()
+      if (!ready) refreshUpgrade(true)
+      server.listen({ port, host, signal })
+      try {
+        await once(server, 'listening', { signal })
+      } catch (error) {
+        signal.throwIfAborted()
+        throw error
+      }
+      server.on('error', reportError)
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('Expected a bound HTTP TCP address')
+      return address
+    })
+    if (prepare) {
+      const adapter = await prepareListener(prepare, server, handleHttp, signal, bind, reportError)
+      // Own the disposer before examining the handlers so startup failure can drain and then dispose.
+      prepared = { handle: handleHttp, dispose: bindPreparedMethod(adapter, 'dispose') }
+      if (signal.aborted) return
+      prepared.handle = bindPreparedMethod(adapter, 'handle')
+      prepared.onRouteMiss = bindPreparedMethod(adapter, 'onRouteMiss')
+      prepared.onUpgrade = bindPreparedMethod(adapter, 'onUpgrade')
+    }
+    if (signal.aborted) return
+    ready = true
+    refreshUpgrade()
+    await bind()
   }
 
   async function drain() {
@@ -221,11 +253,11 @@ export function createListener(
   }
 
   return {
-    server,
+    address: () => ready ? server.address() : null,
     open,
     refreshUpgrade,
     get onRouteMiss() {
-      return prepared?.onRouteMiss?.bind(prepared)
+      return prepared?.onRouteMiss
     },
     close() {
       return closing ??= drain().finally(() => prepared?.dispose?.())

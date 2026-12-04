@@ -102,9 +102,13 @@ try {
 
 `options.signal` 中止整个调用，以 `CANCELLED` 报告并在错误的 `cause` 保留信号原因。`options.timeoutMs` 接受 1 至 2,147,483,647 的整数，省略时不限时。流式调用的时限从首次读取时开始。调用方提前结束响应迭代时也会取消整个调用。网络断开或调用失败时，单响应 Promise 拒绝，流在读到失败时抛出错误。调用方可从 `RpcError.code` 获取错误代码。处理函数可抛出 `new RpcError(code, message?, options?)` 指定错误码。应用自行决定是否重试，超时或断线时对端可能已经执行了方法。
 
+同一个 JavaScript 全局环境加载采用相同错误约定的多份 RPC 安装时，`instanceof RpcError` 可识别这些安装创建的错误。处理函数抛出的已知 RPC 错误码可随响应返回。普通 `Error` 或不支持的错误码会以 `INTERNAL` 报告。
+
 `options.openDeadline` 供已经持有调用时限的上层传入 `{ at, cause? }`。`at` 是本进程 `performance.now()` 时间基准上的绝对毫秒值，须为非负有限数。RPC 在提交 `OPEN` 到 socket 前检查该值和 `timeoutMs` 对应的时限，包括发送队列因背压或窗口额度恢复而继续写入时。先到的时限使未提交的 `OPEN` 被丢弃并返回本端 `DEADLINE_EXCEEDED`。若由 `openDeadline` 触发，错误会保留其中的 `cause`。等待队列期间的主动取消仍用 `signal` 或 `timeoutMs`。
 
 `options.beforeResponse` 在每个有效的 `DATA` 或成功 `END` 交给调用方前同步执行，适合上层检查响应时限。同步抛出 `RpcError` 会以本端失败结束该调用，其他异常以 `INTERNAL` 报告并保留 `cause`。返回值会被忽略。对端的 `ERROR` 帧沿用正常错误处理路径。
+
+RPC 在运行 `beforeResponse` 前以及检查正常返回后核对 `timeoutMs` 的单调时限。逾期的成功帧被丢弃，调用以本端 `DEADLINE_EXCEEDED` 结束。已开始的检查若抛出错误，沿用检查失败规则。流式调用的本地超时会释放尚未读取的分片。
 
 `options.onResponse` 在处理首个流响应数据或成功结束帧时同步调用一次。成功结束帧也包括单响应和正常空流。观察器按接收帧的顺序执行。
 
@@ -118,7 +122,7 @@ try {
 
 同一连接上的在途调用数可随负载增长。字节窗口和 TCP 背压控制数据发送。排队的请求、正在执行的调用和未读完的流都会占用内存。调用方可用截止时间或取消信号结束等待。
 
-调用开始并分配 ID 时消耗一个 ID，每个 ID 在当前连接上只分配一次。连接池可通过 `remainingOutgoingCallIds` 决定何时排空和替换连接。调用 ID 耗尽后，通过该连接发起新调用会收到 `RpcCallIdsExhaustedError`。该类从包主入口导出，继承 `RpcError`，其 `code` 为 `RESOURCE_EXHAUSTED`。对端报告的同一错误码按普通 `RpcError` 处理。
+调用开始并分配 ID 时消耗一个 ID，每个 ID 在当前连接上只分配一次。连接池可通过 `remainingOutgoingCallIds` 决定何时排空和替换连接。调用 ID 耗尽后，通过该连接发起新调用会收到 `RpcCallIdsExhaustedError`。该类从包主入口导出，继承 `RpcError`，其 `code` 为 `RESOURCE_EXHAUSTED`。本端可在采用相同错误约定的多份 RPC 安装之间用 `instanceof RpcCallIdsExhaustedError` 识别此状态。对端报告的同一错误码按普通 `RpcError` 处理。
 
 ### 连接保活和关闭通知
 

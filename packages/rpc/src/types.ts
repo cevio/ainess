@@ -73,10 +73,25 @@ export type RpcErrorCode =
   | 'UNAVAILABLE'
   | 'INTERNAL'
 
+type ErrorKind = 'rpc' | 'call-ids-exhausted'
+const rpcErrorsKey = Symbol.for('@ainess/rpc/errors/v1')
+const globals = globalThis as typeof globalThis & { [rpcErrorsKey]?: WeakMap<object, ErrorKind> }
+const rpcErrors = globals[rpcErrorsKey] ??= new WeakMap()
+
+function errorKind(value: unknown): ErrorKind | undefined {
+  return typeof value === 'object' && value !== null ? rpcErrors.get(value) : undefined
+}
+
 export class RpcError extends Error {
   constructor(readonly code: RpcErrorCode, message: string = code, options?: ErrorOptions) {
     super(message, options)
     this.name = 'RpcError'
+    rpcErrors.set(this, 'rpc')
+  }
+
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return Function.prototype[Symbol.hasInstance].call(this, value)
+      || (this === RpcError && errorKind(value) !== undefined)
   }
 }
 
@@ -84,5 +99,11 @@ export class RpcError extends Error {
 export class RpcCallIdsExhaustedError extends RpcError {
   constructor() {
     super('RESOURCE_EXHAUSTED', 'RPC connection exhausted its call IDs')
+    rpcErrors.set(this, 'call-ids-exhausted')
+  }
+
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return Function.prototype[Symbol.hasInstance].call(this, value)
+      || (this === RpcCallIdsExhaustedError && errorKind(value) === 'call-ids-exhausted')
   }
 }

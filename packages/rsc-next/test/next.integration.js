@@ -194,6 +194,10 @@ test('production Next serves versioned Ainess islands with native scripts after 
     const address = app.http.address()
     assert.ok(address)
     origin = `http://${host}:${address.port}`
+    const redirect = await fetch(`${origin}/api/request-origin`, { redirect: 'manual' })
+    assert.equal(redirect.status, 302)
+    assert.equal(redirect.headers.get('location'), `http://localhost:${address.port}/away`)
+    await redirect.text()
     await verifyNextStreaming(origin, releaseSlowBuild)
     if (!(await verifyRscNextBrowser(origin))) {
       t.diagnostic('Chromium is unavailable. Verified production HTML and script ordering over HTTP.')

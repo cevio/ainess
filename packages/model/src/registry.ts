@@ -4,7 +4,7 @@ import { loadModelDirectory, type ModelLoaderOptions } from './directory.js'
 import type { ModelTypes } from './index.js'
 import { mountOperation, type ModelOperationDefinition } from './operation.js'
 
-export const registerDefinition = Symbol('registerModelDefinition')
+export const registerDefinition = Symbol.for('@ainess/model/register-definition/v1')
 
 type ModelName = keyof ModelTypes & string
 

@@ -1,4 +1,4 @@
-import { captureFiberScope } from '@ainess/runtime/cordis'
+import { captureFiberScope, watchStartupInterruption } from '@ainess/runtime/cordis'
 import { importModules } from '@ainess/loader'
 import type { Context } from '@deepseek-ai/cordis'
 import { readModelConfig } from './config.js'
@@ -20,9 +20,7 @@ export async function loadModelDirectory(
   const isCancelled = () => signal.aborted || !scope.isCurrent()
   const stopPreparing = ctx.effect(function* () {
     yield () => loading.abort()
-    yield ctx.on('internal/plugin', (fiber) => {
-      if (fiber.uid === null && scope.owns(fiber)) loading.abort()
-    })
+    yield watchStartupInterruption(ctx, () => loading.abort())
     yield ctx.on('internal/service', (name) => {
       if ((name === 'models' || Object.hasOwn(ctx.fiber.inject, name)) && ctx.get(name) === undefined) {
         loading.abort()
@@ -45,7 +43,7 @@ export async function loadModelDirectory(
     const definitions = []
     for (const file of files) {
       if (isCancelled()) return []
-      const [definition] = await importModules([file], decode, signal)
+      const [definition] = await importModules([file], decode, signal, { stopWaitingOnAbort: true })
       definitions.push(definition)
     }
     if (isCancelled()) return []

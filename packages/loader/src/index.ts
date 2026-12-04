@@ -2,6 +2,7 @@ import { readdir } from 'node:fs'
 import { lstat, opendir, realpath } from 'node:fs/promises'
 import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { waitForSignal } from '@ainess/runtime/abort'
 import { glob } from 'glob'
 
 export { parseFileRoute, type FileRouteOptions, type FileRouteSegment } from './file-route.js'
@@ -130,16 +131,19 @@ export async function importModules<T>(
   files: readonly ModuleFile[],
   decode: (value: unknown, file: ModuleFile) => T | Promise<T>,
   signal?: AbortSignal,
+  { stopWaitingOnAbort = false }: { stopWaitingOnAbort?: boolean } = {},
 ): Promise<readonly { file: ModuleFile; value: T }[]> {
   signal?.throwIfAborted()
+  const wait = <Value>(work: Value | Promise<Value>) =>
+    stopWaitingOnAbort ? waitForSignal(Promise.resolve(work), signal) : work
   const modules: { file: ModuleFile; value: T }[] = []
   for (const file of files) {
     try {
       const importPath = scannedImportPaths.get(file) ?? file.absolutePath
-      const namespace: { default?: unknown } = await import(pathToFileURL(importPath).href)
+      const namespace: { default?: unknown } = await wait(import(pathToFileURL(importPath).href))
       signal?.throwIfAborted()
       if (!Object.hasOwn(namespace, 'default')) throw new TypeError('A default export is required')
-      modules.push({ file, value: await decode(namespace.default, file) })
+      modules.push({ file, value: await wait(decode(namespace.default, file)) })
     } catch (cause) {
       signal?.throwIfAborted()
       const detail = cause instanceof Error ? `: ${cause.message}` : ''

@@ -357,9 +357,9 @@ test('hands only unanswered route misses to the listener fallback after Koa unwi
 
   app.http.use(async (request, next) => {
     if (request.path === '/read') {
-      const consumed = once(request.req, 'end')
-      request.req.resume()
-      await consumed
+      for await (const _ of request.req) {
+        // Drain the body before continuing the Koa chain.
+      }
     }
     await next()
     request.set('x-koa', 'after-next')
@@ -397,10 +397,16 @@ test('hands only unanswered route misses to the listener fallback after Koa unwi
   assert.equal(explicit.status, 404)
   assert.equal(explicit.headers.get('x-handler'), null)
   await explicit.text()
-  const consumed = await fetch(`${url}/read`, { method: 'POST', body: 'already read by Koa' })
-  assert.equal(consumed.status, 404)
-  assert.equal(consumed.headers.get('x-handler'), null)
-  await consumed.text()
+  for (const body of ['', 'already read by Koa']) {
+    const consumed = await fetch(`${url}/read`, { method: 'POST', body })
+    const status = consumed.status
+    await consumed.text()
+    assert.equal(status, 404)
+    assert.equal(consumed.headers.get('x-handler'), null)
+  }
+  const untouched = await fetch(`${url}/page`, { method: 'POST', body: '' })
+  assert.equal(untouched.headers.get('x-handler'), 'fallback')
+  assert.equal(await untouched.text(), 'page')
 
   await listener.dispose()
   await app.plugin(httpListener, { host, port: 0 }).await()

@@ -34,7 +34,7 @@ Server Function 在发送首个 Flight 字节前报告参数错误时返回 400�
 
 `content` 是 `RscHostPageContent`，包含 `slots` 和可选的 `title`、`lang`、`nonce`。 `page` 是 `RscHostPageOptions`，包含 `path`、`clientEntry` 以及可选的 `importMap`、`layout`。例如参数化 Controller 可使用 `path: '/articles/:id'` 作为该页面的标识，实际参数从 `request.params` 读取。构建目标只接受宿主实际挂载的模块、构建和入口。请求断开会取消渲染。
 
-在 Cordis 的清理函数中等待 `host.close()`。它释放宿主注册的资源和 Server Functions 路由，并取消在途渲染和函数响应。HTTP Controller 的 URL 及应用注入的渲染器由对应装配管理。 [真实 Controller 示例](test/host.test.js)
+在 Cordis 的清理函数中等待 `host.close()`。它释放宿主注册的资源和 Server Functions 路由，并取消在途渲染和函数响应。仍在等待页面解析、函数授权、开流或首个 Flight 字节的请求随之结束，迟到的流由 HTTP 适配关闭。HTTP Controller 的 URL 及应用注入的渲染器由对应装配管理。 [真实 Controller 示例](test/host.test.js)
 
 ## 输出与生命周期
 
@@ -42,7 +42,7 @@ Server Function 在发送首个 Flight 字节前报告参数错误时返回 400�
 
 宿主先输出文档头和 SSR 正文，再在 `</body>` 前依次发送 import map、按原顺序排列的组件脚本、内联 Flight 数据和水合入口。组件脚本在正文留下 HTML 注释占位。水合前，浏览器将同一个已解析的脚本节点放回其组件位置，保留浏览器的执行状态。组件脚本执行时可以读取完整正文。依赖原父元素或解析位置的行为（例如 `document.write()`）应在客户端组件内通过 ref 初始化。嵌入模板或 SVG 等无法安全移动的脚本会令该页面渲染失败。宿主先发送文档头，各 slot 独立打开、解码，并使用独立的 Suspense 边界。React 的 `onShellReady` 发送已就绪的布局，后续区块的 HTML 在就绪时继续到达。浏览器先显示初始布局；React 发送的隐藏分段在页尾的 reveal 脚本执行后替换各自的占位。Flight 捕获受页面级字节预算约束，同一份 Flight 用于 SSR 和水合。Server Functions 的响应沿原有 Flight 流发送。 [React SSR 文档](https://react.dev/reference/react-dom/server/renderToPipeableStream)
 
-SSR 页面默认采用 `Cache-Control: no-store`，可由现有 HTTP 中间件预设。宿主为它生成的脚本添加 `nonce`。浏览器入口使用与服务端相同的 `layout(views)`，默认按 slot 顺序插入有 key 的 Suspense 边界。宿主和远程渲染器使用相同的开发或生产 Flight 模式。浏览器入口的 `signal` 可取消等待水合、页面更新和 Server Functions 调用。应用按自己的生命周期调用 `root.unmount()`。
+SSR 页面默认采用 `Cache-Control: no-store`，可由现有 HTTP 中间件预设。宿主为它生成的脚本添加 `nonce`。浏览器入口使用与服务端相同的 `layout(views)`，默认按 slot 顺序插入有 key 的 Suspense 边界。宿主和远程渲染器使用相同的开发或生产 Flight 模式。浏览器入口的 `signal` 可取消等待水合、页面更新和 Server Functions 调用。布局准备中收到取消时，水合以取消原因拒绝，React 根尚未创建。应用按自己的生命周期调用 `root.unmount()`。
 
 按目录挂载时，宿主扫描和校验该构建一次。传入已验证句柄时，宿主复用原清单并检查运行时兼容性。宿主按实际请求加载构建的 SSR 客户端模块。宿主关闭时撤销路由并通知正在执行的页面和函数停止，连接和 Worker 由创建它们的 Fiber 管理。重新部署可以为新产物分配新构建 ID，同时显式注册仍有客户端引用的旧构建。
 
@@ -65,6 +65,7 @@ SSR 页面默认采用 `Cache-Control: no-store`，可由现有 HTTP 中间件�
 - B 的第一个区块就绪并交给 React 后，可以立即刷新 B 的任一区块。其他区块继续接收整页数据。成功刷新的区块保留局部结果，即使该区块的整页数据随后才到达。
 - 局部刷新失败时，只恢复这个区块先前刷新成功的结果。如果这个区块还没有成功刷新过，就显示整页导航为它提供的最新视图。不同区块可以同时刷新，同一区块的后一次刷新取代前一次。
 - 如果 B 的导航在完成前失败、取消或被下一次导航取代，宿主撤回 B 已展示的内容，并取消 B 上仍在进行的局部刷新。
+- 布局选择或组合期间取消更新时，页面保留当前有效的内容、标题和样式。更新 Promise 以原始取消原因拒绝。
 
 导航和局部刷新各有自己的 Promise。各自的响应接收完整、对应的根视图已交给 React，即可完成，各自的传输失败或取消会拒绝相应的 Promise。React 自行调度 DOM 提交和区块内部的 Suspense。已卸载的组件重新挂载时遵循 React 的状态规则。
 

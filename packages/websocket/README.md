@@ -63,7 +63,7 @@ await app.plugin(websocketHttp).await()
 const listener = app.plugin(httpListener, { host: '127.0.0.1', port: 0 })
 ```
 
-共享监听器优先将命中的 WebSocket 握手交给业务路由。使用 `httpNext()` 时，剩余 Upgrade 交给 Next.js 的原生处理器，开发态 HMR 继续使用共享端口。普通 HTTP 请求仍按其 HTTP 路由处理，可以和 WebSocket 使用相同路径。 [Next.js 装配](../http-next/README.md)
+共享监听器优先将命中的 WebSocket 握手交给业务路由。使用 `httpNext()` 时，开发态 HMR 和应用显式交给 Next rewrite 的 Upgrade 由 Next.js 处理。其余无人接管的 Upgrade 由 HTTP 返回 `404`。普通 HTTP 请求仍按其 HTTP 路由处理，可以和 WebSocket 使用相同路径。 [Next.js 装配](../http-next/README.md)
 
 ## 公开接口
 
@@ -116,13 +116,14 @@ const listener = app.plugin(httpListener, { host: '127.0.0.1', port: 0 })
 
 - `WebSocketEndpointOptions` 可提供 `authorize`、`methods`、`events`、`middlewares`、`onOpen`、`onClose` 和 `onError`。`WebSocketEndpointContext` 提供鉴权后的 `connection.state` 和向当前连接发送事件的 `emit(name, data?)`。`onOpen` 和 `onClose` 异步通知连接状态，业务依赖的握手初始状态可以在 `authorize` 中准备。`onError` 异步观察业务和事件异常，后续事件可以继续处理。
 - 方法的 `schema` 校验启动数据，`inputSchema` 在消费时校验上行流块。Schema 使用 `StandardSchemaV1`，例如业务应用可传入 Zod Schema。`defineWebSocketMethod()` 根据传入的 Schema 推导 `handle(data, ctx)` 的入参类型。显式指定具体的 Schema 泛型时，需要同时传入对应的 Schema。方法上下文 `WebSocketMethodContext` 的 `signal` 属于本次调用。`ClientStream` 和 `Bidi` 的类型提供 `ctx.input` 和 `inputSchema`，`ServerStream` 和 `Bidi` 的 handler 返回 `AsyncIterable`。 [Standard Schema](https://standardschema.dev/)
+- 事件的 `schema` 校验事件数据，`handle(data, ctx)` 接收校验后的输出。显式为事件指定具体的 Schema 泛型时，须同时提供对应的运行时 `schema`。无 Schema 的事件处理器接收 `unknown` 类型的原始数据。
 - `middlewares` 是按声明顺序执行的 `WebSocketEndpointMiddleware` 数组，每项必须是函数。`WebSocketMiddlewareContext` 提供 `kind`、`name`、解析后的 `data` 和调用上下文。中间件应在本次执行完成前最多调用一次 `next()`。分发器等待已启动的下游工作并传播未处理的异常。中间件可用 `await next()` 捕获下游异常。执行完成前未调用 `next()` 会拦截事件，方法收到 `REQUEST_BLOCKED`。输出流全部发送完后，`next()` 才完成。连接鉴权在握手阶段执行，分片、结束和取消由帧分发器处理。
 - handler 和中间件可以抛出 `WebSocketEndpointError('FORBIDDEN')` 来指定公开错误，要求 `code` 是非空字符串、`message` 是字符串。其他异常通过 `INTERNAL_ERROR` 结束对应调用，原始异常交给 `onError`。
 - 方法按调用 ID 独立运行，帧分发可以同时推进。事件保持入站顺序，即使中间件抛出异常，下一个事件也会等待已启动的下游工作结束。调用完成时，服务端在写入终态帧之前释放上行队列，随后到达的上行分片会被丢弃。取消或断线时，调用停止等待异步 Schema 校验和流读写。如果异步处理器随后交出响应流，服务端尝试调用其迭代器的 `return()`，期间不拉取分片。连接关闭时清空尚未处理的事件。应用可以把方法或连接的取消信号传给下游。 [可运行的调用与事件示例](../../skills/ainess/references/websocket.md#按文件装配命名端点)
 
 ## 按目录装配
 
-把 `WebSocketRouteDirectoryOptions` 传给 `websocket` 的 `routes` 选项。`routes.inject` 声明工厂所需服务。插件等待这些服务和路由注册完成后才公开 `ctx.websocket`，装配错误通过 `Fiber.await()` 传播。直接使用 Cordis 时，把同一组选项传给 `ctx.plugin(websocket, options)`。启动期间调用 `Fiber.update()` 触发重启时，旧目录结束等待并按新配置启动。
+把 `WebSocketRouteDirectoryOptions` 传给 `websocket` 的 `routes` 选项。`routes.inject` 声明工厂所需服务。插件等待这些服务和路由注册完成后才公开 `ctx.websocket`，装配错误通过 `Fiber.await()` 传播。直接使用 Cordis 时，把同一组选项传给 `ctx.plugin(websocket, options)`。启动期间调用 `Fiber.update()` 触发重启时，结束对旧模块导入的等待，按新配置启动。旧模块的顶层代码可以继续完成，旧批次跳过剩余导入和路由注册。
 
 使用 `@ainess/framework` 时，将以下端点保存为 `ws/echo.ws.mjs`。
 
@@ -151,6 +152,8 @@ export default defineApp({
 ```
 
 对已安装的 WebSocket 服务，可以从 `@ainess/websocket/loader` 导入 `websocketRoutes({ directory, prefix?, extensions?, inject? })` 并独立挂载。插件自动注入 `websocket` 和 `inject` 指定的服务。`inject` 的每个位置须为非空服务名，包含空槽时抛出 `TypeError`，重复名称会合并。已有消费插件可直接 `await loadWebSocketRoutes(ctx, { directory, prefix?, extensions? })`，并在自己的 `inject` 声明所需服务。Loader 在传入的 Context 中解析服务、监听服务撤销并注册路由，支持 Cordis 隔离作用域。
+
+目录加载通过 `ctx.websocket.route()` 注册。同一 Node.js 运行环境中，可以从不同的同版本安装加载 WebSocket 服务、命名端点、目录插件和独立或共享监听入口。
 
 `directory` 为路径或文件 URL，默认扩展名是 `.js` 和 `.mjs`，文件后缀固定为 `.ws`。TypeScript 源码通常编译到对应的 `.ws.js`，原生环境可用 `extensions` 替换扩展名列表。模块默认导出同步 `WebSocketRouteModule<State>`，接收注册方 `ctx` 并返回一个路由。工厂返回 Promise 或其他带有可调用 `then` 的值时，Loader 报告启动错误。
 

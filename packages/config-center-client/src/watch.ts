@@ -1,5 +1,6 @@
 import { addAbortListener } from 'node:events'
 import { RpcError } from '@ainess/rpc'
+import { deadlineAfter, deadlineReached } from '@ainess/runtime'
 import type { ConfigSnapshot } from './protocol.js'
 import { equalParsedSnapshots, ownParsedSnapshot, type ParsedSnapshot } from './snapshot.js'
 import { retryable, type configWatchSource } from './watch-source.js'
@@ -42,7 +43,7 @@ export function startWatch<T>(
   options: WatchOptions<T>, lifecycle: AbortController, source: ReturnType<typeof configWatchSource>,
 ) {
   const { signal } = lifecycle
-  const listeners = new Set<(value: Readonly<T>) => void>()
+  const listeners = new Map<(value: Readonly<T>) => void, number>()
   let latest: ParsedSnapshot<T>
   let binding: WatchedConfig<T> | undefined
   let resolveReady!: (value: WatchedConfig<T>) => void
@@ -51,32 +52,47 @@ export function startWatch<T>(
     resolveReady = resolve
     rejectReady = reject
   })
-  const timeout = setTimeout(() => {
+  const initialDeadline = deadlineAfter(options.initialTimeoutMs)
+  const expireInitial = () => {
     lifecycle.abort(new RpcError('DEADLINE_EXCEEDED', 'Timed out waiting for the initial configuration snapshot'))
-  }, options.initialTimeoutMs).unref()
+  }
+  const timeout = setTimeout(expireInitial, options.initialTimeoutMs).unref()
+  const stopped = () => {
+    if (!signal.aborted && !binding && deadlineReached(initialDeadline)) expireInitial()
+    return signal.aborted
+  }
 
   const accept = (snapshot: ConfigSnapshot) => {
-    if (signal.aborted) return
+    if (stopped()) return
     let value: ParsedSnapshot<T>
     try {
       value = parseCandidate(options.parse, snapshot)
       if (binding && equalParsedSnapshots(value, latest)) return
     } catch (error) {
+      if (stopped()) return
       if (binding) options.report(error)
       else rejectReady(new TypeError('Invalid initial configuration snapshot', { cause: error }))
       return
     }
+    if (stopped()) return
     latest = value
     if (binding) {
-      for (const listener of Array.from(listeners)) notify(listener, value, options.report)
+      for (const listener of Array.from(listeners.keys())) notify(listener, value, options.report)
     } else {
       binding = Object.freeze({
         get initial() { return value.read() },
         latest: () => latest.read(),
         onChange(listener: (value: Readonly<T>) => void) {
           signal.throwIfAborted()
-          listeners.add(listener)
-          return () => { listeners.delete(listener) }
+          listeners.set(listener, (listeners.get(listener) ?? 0) + 1)
+          let active = true
+          return () => {
+            if (!active) return
+            active = false
+            const count = listeners.get(listener) ?? 0
+            if (count <= 1) listeners.delete(listener)
+            else listeners.set(listener, count - 1)
+          }
         },
       })
       clearTimeout(timeout)
@@ -89,11 +105,12 @@ export function startWatch<T>(
   const release = source.subscribe({
     snapshot: accept,
     error(error) {
-      if (signal.aborted) return
+      if (stopped()) return
       if (!binding && !retryable(error)) rejectReady(error)
       else options.report(error)
     },
   })
+  // addAbortListener also runs cleanup when a cached snapshot aborted during subscribe().
   addAbortListener(signal, () => {
     clearTimeout(timeout)
     listeners.clear()

@@ -5,6 +5,7 @@ import type { RscRenderRequest } from '@ainess/rsc'
 import { isRscDeferredScriptLimit } from '@ainess/rsc/html'
 import { createRscFunctionHandler, type RscFunctionHandlerOptions } from '@ainess/rsc/http'
 import { createRscSsrDecoder } from '@ainess/rsc/flight/ssr'
+import { waitForSignal } from '@ainess/runtime/abort'
 import { assertRscHostLiteralPath, prepareRscHostBuilds, type RscHostBuild } from './builds.js'
 import { openRscHostDocument, type RscHostDocumentOptions } from './document.js'
 import { rscNavigationMediaType, rscSlotHeader } from './navigation-shape.js'
@@ -205,8 +206,13 @@ async function mountHost(
       signal?.throwIfAborted()
       disposers.push(http.route('GET', page.path, async request => {
         const requestSignal = requestLifetime(lifetime.signal)
-        const content = await page.resolve(request, requestSignal)
-        render(request, content, page, requestSignal)
+        try {
+          requestSignal.throwIfAborted()
+          const content = await waitForSignal(Promise.resolve(page.resolve(request, requestSignal)), requestSignal)
+          render(request, content, page, requestSignal)
+        } catch (error) {
+          if (!requestSignal.aborted && !request.res.destroyed) throw error
+        }
       }))
     }
     signal?.throwIfAborted()

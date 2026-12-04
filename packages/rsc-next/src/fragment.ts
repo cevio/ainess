@@ -110,8 +110,11 @@ export async function prepareRscNextFragment<Input, Context>(
     cancellation.abort(error)
     throw error
   } finally {
-    if (failure) await stream?.close().catch(() => {})
-    else await stream?.close()
+    try {
+      await stream?.close()
+    } catch (error) {
+      if (!failure) throw error
+    }
   }
 }
 

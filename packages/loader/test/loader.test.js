@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { EventEmitter, once } from 'node:events'
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -78,6 +79,38 @@ test('cancelling module decoding rejects with the signal reason before the next 
     controller.abort(reason)
     return value
   }, controller.signal), (error) => error === reason)
+})
+
+test('a caller can stop waiting for a decoder while the decoder finishes independently', async (t) => {
+  const directory = await tempDirectory(t)
+  await writeFile(join(directory, 'a.handler.mjs'), 'export default "first"')
+  await writeFile(join(directory, 'b.handler.mjs'), 'throw new Error("unexpected next import")')
+  const files = await scanModules({ directory, suffix: 'handler' })
+  for (const stopWaitingOnAbort of [false, true]) {
+    const events = new EventEmitter()
+    const started = once(events, 'decoding')
+    let failDecoder = (/** @type {Error} */ _error) => {}
+    const decoder = new Promise((_, reject) => { failDecoder = reject })
+    const controller = new AbortController()
+    const reason = new Error('loader cancelled')
+    const decode = t.mock.fn(async (/** @type {unknown} */ value) => {
+      events.emit('decoding')
+      await decoder
+      return value
+    })
+    const result = importModules(files, decode, controller.signal, { stopWaitingOnAbort })
+    const cancelled = assert.rejects(result, (error) => error === reason).then(() => 'aborted')
+    try {
+      await started
+      controller.abort(reason)
+      const waiting = new Promise(resolve => setTimeout(resolve, 50, 'waiting'))
+      assert.equal(await Promise.race([cancelled, waiting]), stopWaitingOnAbort ? 'aborted' : 'waiting')
+    } finally {
+      failDecoder(new Error('decoder finished later'))
+      await cancelled
+    }
+    assert.equal(decode.mock.callCount(), 1)
+  }
 })
 
 test('imports matching modules in relative path order and reuses the same API for handlers', async (t) => {

@@ -1,5 +1,5 @@
 import { isAnyArrayBuffer, isUint8Array } from 'node:util/types'
-import { isTimerDelay } from '@ainess/runtime'
+import { deadlineAfter, deadlineReached, isTimerDelay } from '@ainess/runtime'
 import { observeAbort } from './abort.js'
 import { deferred } from './deferred.js'
 import type { Deferred } from './deferred.js'
@@ -17,6 +17,7 @@ interface Call {
   output?: IncomingStream
   upload?: AbortController
   uploadEnded: boolean
+  deadlineAt: number
   // Observed calls retain the send time. Other sent calls retain just the flag.
   opened: true | number | undefined
   beforeResponse?: RpcCallOptions['beforeResponse']
@@ -29,6 +30,10 @@ interface Call {
 
 function cancelled(signal?: AbortSignal): RpcError {
   return new RpcError('CANCELLED', 'RPC call cancelled', signal && { cause: signal.reason })
+}
+
+function timedOut(): RpcError {
+  return new RpcError('DEADLINE_EXCEEDED', 'RPC call timed out')
 }
 
 function isError<T extends Error>(value: unknown, type: new (...args: never[]) => T): value is T {
@@ -166,6 +171,7 @@ export class OutgoingCalls {
         id,
         upload: input ? new AbortController() : undefined,
         uploadEnded: false,
+        deadlineAt: deadlineAfter(timeoutMs),
         opened: undefined,
         beforeResponse,
         onFailure,
@@ -178,16 +184,14 @@ export class OutgoingCalls {
       throw error
     }
     const started = call
-    const timeoutAt = timeoutMs === undefined ? Infinity : performance.now() + timeoutMs
+    const { deadlineAt: timeoutAt } = started
     if (timeoutMs !== undefined) {
-      started.timeout = setTimeout(() => {
-        this.#cancel(started, new RpcError('DEADLINE_EXCEEDED', 'RPC call timed out'))
-      }, timeoutMs).unref()
+      started.timeout = setTimeout(() => this.#cancel(started, timedOut()), timeoutMs).unref()
     }
     const sendBy = Math.min(openAt ?? Infinity, timeoutAt)
     let openExpiry: RpcError | undefined
     const beforeOpen = sendBy === Infinity ? undefined : () => {
-      if (performance.now() >= sendBy) {
+      if (deadlineReached(sendBy)) {
         const details = openAt !== undefined && openAt < timeoutAt ? { cause: openCause } : undefined
         openExpiry = new RpcError('DEADLINE_EXCEEDED', 'RPC call timed out before sending OPEN', details)
         return openExpiry
@@ -250,7 +254,7 @@ export class OutgoingCalls {
     const { output, beforeResponse } = call
     if (type === FrameType.Data && !output) invalidProtocol('Streaming response for a unary result')
     if (type === FrameType.End && output && body.length !== 0) invalidProtocol('Streaming END contains a response body')
-    if (beforeResponse && !this.#acceptResponse(call, beforeResponse, release)) return
+    if ((beforeResponse || call.deadlineAt !== Infinity) && !this.#acceptResponse(call, release)) return
     if (type === FrameType.Data) {
       if (call.onFailure) call.responseStarted = true
       output!.push(body, release)
@@ -266,13 +270,19 @@ export class OutgoingCalls {
     if (!call.uploadEnded) call.upload?.abort()
   }
 
-  #acceptResponse(call: Call, check: () => void, release: () => void): boolean {
-    try {
-      const pending = check()
-      if (pending !== undefined) void Promise.resolve(pending).catch(() => {})
-    } catch (cause) {
-      const error = isError(cause, RpcError) ? cause : new RpcError('INTERNAL', 'RPC response check failed', { cause })
-      this.#fail(call, error, 'local', true)
+  #acceptResponse(call: Call, release: () => void): boolean {
+    if (deadlineReached(call.deadlineAt)) {
+      this.#cancel(call, timedOut())
+    } else if (call.beforeResponse) {
+      try {
+        const check = call.beforeResponse
+        const pending = check()
+        if (pending !== undefined) void Promise.resolve(pending).catch(() => {})
+        if (deadlineReached(call.deadlineAt)) this.#cancel(call, timedOut())
+      } catch (cause) {
+        const error = isError(cause, RpcError) ? cause : new RpcError('INTERNAL', 'RPC response check failed', { cause })
+        this.#fail(call, error, 'local', true)
+      }
     }
     // The check can synchronously retire this call via cancellation or closing its peer.
     if (this.#calls.has(call.id)) return true

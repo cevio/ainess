@@ -1,10 +1,11 @@
 {
   "name": "@ainess/rsc-build",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "type": "module",
   "files": ["dist"],
   "exports": {
     ".": "./dist/index.js",
+    "./node-esm": "./dist/node-esm.js",
     "./publish": "./dist/publish-directory.js"
   },
   "bin": {

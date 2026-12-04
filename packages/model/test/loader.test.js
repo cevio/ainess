@@ -9,7 +9,9 @@ import { pathToFileURL } from 'node:url'
 import { models } from '@ainess/model'
 import { loadModels } from '@ainess/model/loader'
 import { prepareModelBuild } from '@ainess/model/typegen'
+import { waitForSignal } from '@ainess/runtime/abort'
 import { Context } from '@deepseek-ai/cordis'
+import { copyInstallation } from '../../runtime/test/copy-installation.js'
 import { ordersModel } from './fixtures/orders.js'
 
 const fixture = JSON.stringify(import.meta.resolve('./fixtures/orders.js'))
@@ -25,6 +27,30 @@ async function createHarness(t) {
   const registry = await app.plugin(models).await()
   return { app, directory, registry }
 }
+
+test('registers Models and operations composed from separate installations', async t => {
+  const { app, directory } = await createHarness(t)
+  const copy = await copyInstallation(t, new URL('../', import.meta.url))
+  const copiedEntry = JSON.stringify(new URL('index.js', copy).href)
+  /** @type {typeof import('@ainess/model/loader')} */
+  const copiedLoader = await import(new URL('loader.js', copy).href)
+  assert.notEqual(copiedLoader.loadModels, loadModels)
+  await writeFile(join(directory, 'orders.model.mjs'), `
+    import { defineModel } from ${copiedEntry}
+    import { ordersModel } from ${fixture}
+    export default defineModel('orders', ordersModel.methods)
+  `)
+
+  for (const load of [loadModels, copiedLoader.loadModels]) {
+    const owner = await app.plugin({ inject: ['models'], apply() {} }).await()
+    await load(owner.ctx, { directory })
+    assert.deepEqual(await app.models.orders.cancellationPolicy({ status: 'paid' }, { caller: undefined }), {
+      canCancel: false,
+    })
+    await owner.dispose()
+    assert.equal(app.get('models.orders'), undefined)
+  }
+})
 
 test('Model build and configured loading only inspect the selected artifacts', {
   skip: process.platform === 'win32' || process.getuid?.() === 0,
@@ -231,6 +257,10 @@ for (const change of ['update', 'restart', 'parent restart']) {
       options = { directory: replacement }
       if (change === 'restart') owner.rawConfig = options
       const updating = change === 'update' ? owner.update(options) : owner.restart()
+      if (change === 'update') {
+        await waitForSignal(Promise.resolve(updating), AbortSignal.timeout(1_500))
+        assert.ok(app.get('models.resource'))
+      }
       gate.emit('continue')
       await updating
 

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import fs, { type BigIntStats, type NoParamCallback, type TimeLike } from 'node:fs'
 import { lstat, mkdir, realpath, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import lockfile from 'proper-lockfile'
 import { readModelConfig, resolveModelSourcePaths, type ModelDirectoryConfig } from './config.js'
 import { writeModelDeclaration } from './declaration.js'
@@ -157,7 +158,7 @@ export async function prepareModelBuild(location: string | URL): Promise<() => P
   }
   await assertCurrentSource()
   const file = await resolveGeneratedFile(output)
-  const { paths, declaration } = await withDeclarationLock(file, async assertLocked => {
+  const { sources, paths, declaration } = await withDeclarationLock(file, async assertLocked => {
     await assertCurrentSource()
     const { sources, paths } = await readModelSelection(config, modelDirectory?.path)
     const declaration = await writeModelDeclaration(file, dirname(lexicalOutput), sources, paths, {
@@ -167,7 +168,7 @@ export async function prepareModelBuild(location: string | URL): Promise<() => P
         await assertLocked()
       },
     })
-    return { paths, declaration }
+    return { sources, paths, declaration }
   })
   return async () => {
     await assertCurrentSource()
@@ -190,6 +191,11 @@ export async function prepareModelBuild(location: string | URL): Promise<() => P
       }
       await assertRuntime()
       await writeModelManifest(selected.path, 'production', paths, async () => {
+        await assertCurrentSource()
+        const currentSelection = await readModelSelection(config, modelDirectory?.path)
+        if (!isDeepStrictEqual(currentSelection.sources, sources)) {
+          throw new Error('Model source files changed after preparing the build. Prepare and build again.')
+        }
         await assertCurrentSource()
         await assertRuntime()
         await assertLocked()

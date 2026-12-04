@@ -1,4 +1,4 @@
-import { backoffDelay, isTimerDelay } from '@ainess/runtime'
+import { backoffDelay, deadlineAfter, deadlineReached, isTimerDelay } from '@ainess/runtime'
 
 export type WebSocketClientMessage = string | Uint8Array
 
@@ -144,12 +144,16 @@ export function connectWebSocketTransport(
     if (onClose) void notify(() => onClose(close, client))
   }
 
+  function failHandshake(current: WebSocket) {
+    if (socket !== current) return
+    if (current.readyState === WebSocket.CONNECTING || current.readyState === WebSocket.OPEN) current.close()
+    finish(current, { code: 1006, reason: '', wasClean: false })
+  }
+
   function settleHandshakeFailure(current: WebSocket) {
     // Older native implementations sometimes emit only error during the handshake.
     queueMicrotask(() => {
-      if (socket !== current || current.readyState === WebSocket.OPEN) return
-      if (current.readyState === WebSocket.CONNECTING) current.close()
-      finish(current, { code: 1006, reason: '', wasClean: false })
+      if (current.readyState !== WebSocket.OPEN) failHandshake(current)
     })
   }
 
@@ -157,11 +161,13 @@ export function connectWebSocketTransport(
     signal?.throwIfAborted()
     const current = socket = new WebSocket(address, protocols)
     current.binaryType = 'arraybuffer'
+    const deadline = deadlineAfter(connectTimeout)
     connectTimer = setTimeout(() => settleHandshakeFailure(current), connectTimeout)
     let opened = false
 
     current.addEventListener('open', () => {
       if (socket !== current || stopped) return
+      if (deadlineReached(deadline)) return failHandshake(current)
       clearTimeout(connectTimer)
       opened = true
       attempts = 0

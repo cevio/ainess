@@ -1,9 +1,9 @@
 import type { NamedEndpointLimits } from './options.js'
 import type { WebSocketConnection, WebSocketRouteOptions } from './types.js'
 
-export const namedEndpoint = Symbol('namedEndpoint')
-export const namedEndpointLimits = Symbol('namedEndpointLimits')
-export const registerRoute = Symbol('registerRoute')
+// A route module and the service that hosts it can resolve separate installations.
+export const namedEndpoint = Symbol.for('@ainess/websocket/named-endpoint/v1')
+export const namedEndpointLimits = Symbol.for('@ainess/websocket/named-endpoint-limits/v1')
 
 export type TransportRoute<State> = WebSocketRouteOptions<State> & { readonly [namedEndpoint]?: true }
 export type TransportConnection<State> = WebSocketConnection<State> & {

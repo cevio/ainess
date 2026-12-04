@@ -4,6 +4,7 @@ import { extname, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import type { HttpRouteMiddleware } from '@ainess/http'
 import { getHttpRequestSignal } from '@ainess/http/request-signal'
+import { waitForSignal } from '@ainess/runtime/abort'
 import { mediaType, rscFlightMediaType, rscFunctionReferenceHeader } from './flight/function-request.js'
 import { isRscFunctionError, parseRscFunctionReference } from './functions.js'
 import type { RscFunctionInvoker, RscFunctionTarget } from './functions.js'
@@ -18,11 +19,18 @@ export function createRscFlightHandler<Input, RequestContext>(
     RscRenderRequest<Input, RequestContext> | Promise<RscRenderRequest<Input, RequestContext>>,
 ): HttpRouteMiddleware {
   return async (request) => {
-    const input = await resolveRequest(request)
     const httpSignal = getHttpRequestSignal()
-    const signal = httpSignal && input.signal ? AbortSignal.any([httpSignal, input.signal]) : httpSignal ?? input.signal
-    const rendered = await renderer.render({ ...input, signal })
-    attachFlight(request, rendered, signal).send()
+    let signal = httpSignal
+    try {
+      signal?.throwIfAborted()
+      const input = await waitForSignal(Promise.resolve(resolveRequest(request)), httpSignal)
+      signal = httpSignal && input.signal ? AbortSignal.any([httpSignal, input.signal]) : httpSignal ?? input.signal
+      signal?.throwIfAborted()
+      const { response } = await openHttpFlight(request, renderer.render({ ...input, signal }), signal)
+      response.send()
+    } catch (error) {
+      if (!signal?.aborted && !request.res.destroyed) throw error
+    }
   }
 }
 
@@ -55,8 +63,14 @@ export function createRscFunctionHandler<RequestContext>(
     }
     const caller = getHttpRequestSignal()
     const signal = caller && owner ? AbortSignal.any([caller, owner]) : caller ?? owner
-    signal?.throwIfAborted()
-    const context = await authorize(request, target)
+    let context: RequestContext
+    try {
+      signal?.throwIfAborted()
+      context = await waitForSignal(Promise.resolve(authorize(request, target)), signal)
+    } catch (error) {
+      if (signal?.aborted || request.res.destroyed) return
+      throw error
+    }
     if (signal?.aborted || request.res.destroyed) return
 
     const contentType = request.get('Content-Type')
@@ -93,14 +107,15 @@ export function createRscFunctionHandler<RequestContext>(
 
     let response: ReturnType<typeof attachFlight> | undefined
     try {
-      const rendered = await invoker.invoke({ target, contentType, body, context, signal })
-      response = attachFlight(request, rendered, signal)
+      const opening = invoker.invoke({ target, contentType, body, context, signal })
+      const { rendered, response: attached } = await openHttpFlight(request, opening, signal)
+      response = attached
       if (signal?.aborted || request.res.destroyed) return
       const iterator = rendered.flight[Symbol.asyncIterator]()
       // Wait for a byte or EOF before losing the ability to map a dispatch error to HTTP status.
       let first: IteratorResult<Uint8Array>
       do {
-        first = await iterator.next()
+        first = await waitForSignal(iterator.next(), signal)
         if (signal?.aborted || request.res.destroyed) return
       } while (!first.done && first.value.byteLength === 0)
       request.set('Cache-Control', 'no-store')
@@ -121,6 +136,12 @@ export function createRscFunctionHandler<RequestContext>(
 
 async function* forwardFlight(first: IteratorResult<Uint8Array>, source: AsyncIterator<Uint8Array>) {
   for (let item = first; !item.done; item = await source.next()) yield item.value
+}
+
+function openHttpFlight(request: HttpRscRequest, opening: Promise<RscRenderStream>, signal?: AbortSignal) {
+  // Register cleanup even if the HTTP request stops waiting before the provider returns a stream.
+  const attached = opening.then(rendered => ({ rendered, response: attachFlight(request, rendered, signal) }))
+  return waitForSignal(attached, signal)
 }
 
 function attachFlight(request: HttpRscRequest, rendered: RscRenderStream, signal?: AbortSignal) {

@@ -87,6 +87,33 @@ defineWebSocketMethod<typeof stringSchema>({ handle: data => data.toUpperCase() 
 // @ts-expect-error Declaring a typed chunk schema requires its runtime validator.
 defineWebSocketMethod<undefined, typeof numberSchema>({ mode: WebSocketMethodMode.ClientStream, handle: () => 1 })
 
+defineWebSocketEndpoint<{ changed: typeof numberSchema, notice: undefined }>({
+  events: {
+    changed: { schema: numberSchema, handle: (value, { emit }) => emit('output', value.toFixed(2)) },
+    notice: {
+      handle(value) {
+        // @ts-expect-error An event without a validator receives unknown data.
+        value.toFixed(2)
+      },
+    },
+  },
+})
+
+defineWebSocketEndpoint<{ changed: typeof numberSchema }>({
+  events: {
+    // @ts-expect-error Declaring a typed event schema requires its runtime validator.
+    changed: { handle: (value, { emit }) => emit('output', value.toFixed(2)) },
+  },
+})
+
+defineWebSocketEndpoint<{ user: string }, { changed: typeof numberSchema }>({
+  authorize: () => ({ accept: true, state: { user: 'demo' } }),
+  events: {
+    // @ts-expect-error Authorization does not supply the event's runtime validator.
+    changed: { handle: (value, { connection, emit }) => emit(connection.state.user, value.toFixed(2)) },
+  },
+})
+
 // @ts-expect-error The loader exposes its service dependencies by name.
 const numericService: number = websocketRoutes({ directory: '.' }).inject[0]
 void numericService

@@ -114,10 +114,12 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
   let current = initial
   let title = initial.title
   let lang = initial.lang
+  let renderRevision = 0
 
   // The page retains the latest underlying slot values while incomplete refreshes are shown on top.
   function render() {
     if (lifetime.signal.aborted) return
+    const revision = ++renderRevision
     const views = [...current.views]
     const styles = new Set<string>()
     for (let index = 0; index < views.length; index++) {
@@ -126,6 +128,8 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
       for (const path of preview?.styles ?? current.slotStyles[index]) styles.add(path)
     }
     const content = composePage(views, current.layout)
+    // The layout can cancel an update and synchronously render the restored page.
+    if (revision !== renderRevision || lifetime.signal.aborted) return
     stylesheets.sync(styles)
     if (current.title !== title) {
       title = current.title
@@ -208,8 +212,10 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
     signal.addEventListener('abort', rollback, { once: true })
     try {
       await receive(url, 'page', before, signal, metadata => {
+        const layout = options.layout({ path: metadata.page, url, clientEntry: metadata.clientEntry })
+        signal.throwIfAborted()
         const page: BrowserPage = {
-          url, path: metadata.page, layout: options.layout({ path: metadata.page, url, clientEntry: metadata.clientEntry }),
+          url, path: metadata.page, layout,
           views: Array.from({ length: metadata.totalSlots }, () => null), slotStyles: metadata.slotStyles,
           title: metadata.title ?? '', lang: metadata.lang ?? null,
         }

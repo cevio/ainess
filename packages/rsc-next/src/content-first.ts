@@ -203,8 +203,8 @@ export function withRscNextContentFirst(prepare: HttpPrepare, options: RscNextCo
   if (!isRscDeferredScriptLimit(maxDeferredScriptBytes)) {
     throw new TypeError('The Next HTML deferred script limit must be a positive safe integer')
   }
-  return async (server, handleHttp, signal) => {
-    const prepared = await prepare(server, handleHttp, signal)
+  return async (...args) => {
+    const prepared = await prepare(...args)
     const installed = new WeakSet<ServerResponse>()
     const wrap = (handle: HttpHandler): HttpHandler => (request, response) => {
       if (!installed.has(response)) {

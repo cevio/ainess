@@ -10,7 +10,7 @@
 | `isWebSocketMethodMode(value)` | 检查未知值是否为枚举的四个模式之一。 |
 | `hasStreamingInput(mode)`、`hasStreamingOutput(mode)` | 判断调用的输入和输出方向是否为流。 |
 | `WebSocketFrame`、`encodeWebSocketFrame(frame)`、`decodeWebSocketFrame(message)` | 编码器按 JavaScript JSON 规则生成文本。解码器验证消息类型与信封，非法消息抛出 `WebSocketEndpointError('PROTOCOL_ERROR')`。业务数据可省略。 |
-| `WebSocketEndpointError` | 暴露错误 `code`、`message` 和可选 `cause`。线协议只发送应用公开的 `code` 和 `message`。 |
+| `WebSocketEndpointError` | 暴露错误 `code`、`message` 和可选 `cause`。同一 JavaScript 运行环境中的同版本安装可用 `instanceof WebSocketEndpointError` 识别彼此创建的实例。线协议只发送应用公开的 `code` 和 `message`。 |
 | `WebSocketBufferBudget(maxBytes, maxMessages)` | 多个队列可以共享同一容量。`reserve(bytes)` 尝试占用一个分片及对应字节，返回布尔值。调用方用 `release(bytes, messages = 1)` 归还已成功预订的容量。 |
 | `WebSocketStreamQueue<Value>(budget?)` | `push(value)` 按零字节入队，达到分片上限时抛出 `RangeError`。需要按帧计费时，用 `tryPush(value, bytes)` 判断是否接收。有等待读者时直接交付。`next()` 和 `for await` 按顺序读取并归还容量。`end()` 让已入队数据读完。`discard()` 清空队列并结束读取。`fail(reason, { drain? })` 拒绝读取，`drain: true` 会先交付已入队分片。 |
 | `waitWithAbort(work, signal)` | 等待一个已开始的异步操作。信号取消时以 `signal.reason` 拒绝等待。等待结束时清理信号监听，并继续观察原任务的结果。 |

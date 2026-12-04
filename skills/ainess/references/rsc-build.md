@@ -62,6 +62,8 @@ SSR 和浏览器继续使用同一 CSS Modules 局部名称。SSR 默认保留 J
 
 自定义构建器可从 `@ainess/rsc-build/publish` 导入 `publishDirectory(output, prepare, options)` 用同一原子发布机制。调用方在 `prepare(staging)` 中生成完整非空产物，提供暂存前缀、冲突与清理错误工厂，并可指定父目录准备函数和取消信号。 [发布入口契约](https://github.com/cevio/ainess/blob/main/packages/rsc-build/README.md#为构建器发布目录)
 
+组合构建器可使用 `@ainess/rsc-build/node-esm` 导出的 `nodeExternalRequires()`。该 esbuild 插件把 Node ESM 目标中 CommonJS 静态 `require()` 的外置依赖交给 Node，按产物所在位置和原生 `require` 条件解析。独立 RSC 构建与网站构建已接入。 [组合构建示例](https://github.com/cevio/ainess/blob/main/packages/rsc-build/README.md#为构建器保留-node-的-commonjs-加载)
+
 ## 从组件传递 Server Functions
 
 在 `actions.js` 声明模块级 `'use server'`。下面的动作返回表单结果。写入业务数据时，应在 Model 或业务服务中校验字段和用户权限。

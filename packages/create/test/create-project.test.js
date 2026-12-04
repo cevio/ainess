@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { createProject } from '../dist/create-project.js'
 
@@ -100,7 +100,8 @@ for (let mask = 1; mask < (1 << features.length); mask += 1) {
       .map(entry => join(entry.parentPath, entry.name))
     assert.deepEqual(files.sort(), [
       '.gitignore', 'README.md', 'package.json', 'tsconfig.json',
-      'scripts/build.mjs', 'scripts/build-server.mjs', 'src/ainess.config.ts', 'src/models/app.model.ts',
+      'scripts/build.mjs', 'scripts/build-server.mjs', 'scripts/build-components.mjs',
+      'src/ainess.config.ts', 'src/models/app.model.ts',
       ...templates.flatMap(template => sampleFiles[/** @type {keyof typeof sampleFiles} */ (template)]),
     ].map(file => join(directory, file)).sort())
 
@@ -138,14 +139,15 @@ for (let mask = 1; mask < (1 << features.length); mask += 1) {
     for (const version of Object.values({ ...manifest.dependencies, ...manifest.devDependencies })) {
       assert.match(String(version), /^\d+\.\d+\.\d+$/)
     }
-    assert.deepEqual(manifest.scripts.build.split(' '), [
-      'node', 'scripts/build.mjs', ...(next ? ['--next'] : []), ...(rsc ? ['--rsc'] : []),
-    ])
+    const components = await import(pathToFileURL(join(directory, 'scripts/build-components.mjs')).href)
+    assert.deepEqual({ next: components.next, rsc: components.rsc }, { next, rsc })
+    assert.equal(manifest.scripts.build, 'node scripts/build.mjs')
     assert.equal(manifest.scripts['build:server'], rsc || next ? 'node scripts/build-server.mjs' : 'node scripts/build.mjs')
     assert.equal(tsconfig.compilerOptions.outDir, 'dist/local')
     if (rsc) {
       const script = await readFile(join(directory, 'scripts/build-rsc.mjs'), 'utf8')
       assert.equal(manifest.devDependencies['@ainess/rsc-site-build'], latest['@ainess/rsc-site-build'].version)
+      assert.equal(manifest.scripts['build:rsc'], 'node scripts/build-rsc.mjs')
       assert.match(script, /import \{ buildWeb \} from '@ainess\/rsc-site-build'/)
       assert.match(script, /layout: 'src\/view\/layout\.tsx'/)
       assert.match(config, /new URL\('\.\.\/rsc\//)
@@ -158,10 +160,7 @@ for (let mask = 1; mask < (1 << features.length); mask += 1) {
       assert.match(nextConfig, /distDir \? join\(dirname\(distDir\), 'tsconfig\.next\.json'\)/)
     }
     assert.match(manifest.scripts.start, /ainess-start --config-file \.\/dist\/ainess\.config\.js$/)
-    assert.equal(Boolean(manifest.scripts.dev), next || rsc)
-    if (manifest.scripts.dev) {
-      assert.match(manifest.scripts.dev, /^node scripts\/build\.mjs --dev.* --$/)
-    }
+    assert.equal(manifest.scripts.dev, next || rsc ? 'node scripts/build.mjs --dev --' : undefined)
     assert.equal(Boolean(manifest.scripts['check:rpc']), micro)
     assert.equal(manifest.imports?.['#micro-service'], micro ? './micro-service.json' : undefined)
     if (micro) {
@@ -180,7 +179,7 @@ for (let mask = 1; mask < (1 << features.length); mask += 1) {
     assert.equal(config.includes('use(websocketHttp)'), httpHost && websocket)
     assert.equal(config.includes('use(websocketListener,'), !httpHost && websocket)
     assert.equal(config.includes('use(http, { controllers:'), http && !rsc)
-    assert.equal(config.includes('models.app.status'), http)
+    assert.doesNotMatch(config, /models\.app(?:\.status)?/)
   })
 }
 

@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { RpcError, RpcPeer, type RpcAddress } from '@ainess/rpc'
+import { RpcCallIdsExhaustedError, RpcError, RpcPeer, type RpcAddress } from '@ainess/rpc'
 import { backoffDelay } from '@ainess/runtime'
 import { applyConfigDelta, configSelections, initialSnapshot } from './projection.js'
 import {
@@ -74,8 +74,8 @@ async function receive(
 }
 
 export function retryable(error: unknown): boolean {
-  return error instanceof RpcError
-    && (error.code === 'UNAVAILABLE' || error.code === 'DEADLINE_EXCEEDED' || error.code === 'CANCELLED')
+  return error instanceof RpcCallIdsExhaustedError || (error instanceof RpcError
+    && (error.code === 'UNAVAILABLE' || error.code === 'DEADLINE_EXCEEDED' || error.code === 'CANCELLED'))
 }
 
 const pools = new WeakMap<object, Map<object | string, Map<string, ConfigWatchSource>>>()

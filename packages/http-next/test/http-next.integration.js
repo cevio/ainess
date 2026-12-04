@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { get } from 'node:http'
+import { get, IncomingMessage } from 'node:http'
+import { Socket } from 'node:net'
 import test from 'node:test'
 import { http, httpListener } from '@ainess/http'
 import { loadHttpControllers } from '@ainess/http/controllers'
 import { httpNext } from '@ainess/http-next'
-import { websocket } from '@ainess/websocket'
+import { websocket, websocketListener } from '@ainess/websocket'
 import { websocketHttp } from '@ainess/websocket/http'
 import { Context } from '@deepseek-ai/cordis'
 import { dir, dev, submitServerAction } from './fixtures/next.js'
@@ -31,7 +32,30 @@ test('Next and Ainess serve API, RSC, a Server Action, and assets on one port', 
       return loadHttpControllers(ctx, { directory, prefix: '/-' })
     },
   }).await()
-  const options = { host: '127.0.0.1', port: 0, prepare: httpNext({ dir, dev, apiPrefix: '/-' }) }
+  if (dev) {
+    const upstream = new Context()
+    t.after(() => upstream.fiber.dispose())
+    await upstream.plugin(websocket).await()
+    upstream.websocket.route('/echo', {
+      onMessage: (connection, message) => connection.send(message),
+    })
+    await upstream.plugin(websocketListener, { host: '127.0.0.1', port: 0 }).await()
+    const address = upstream.websocket.address()
+    assert.ok(address)
+    const previous = process.env.AINESS_TEST_NEXT_WEBSOCKET_UPSTREAM
+    process.env.AINESS_TEST_NEXT_WEBSOCKET_UPSTREAM = `http://127.0.0.1:${address.port}`
+    t.after(() => {
+      if (previous === undefined) delete process.env.AINESS_TEST_NEXT_WEBSOCKET_UPSTREAM
+      else process.env.AINESS_TEST_NEXT_WEBSOCKET_UPSTREAM = previous
+    })
+  }
+  const shouldForwardUpgrade = t.mock.fn((/** @type {IncomingMessage} */ request) => request.url === '/proxy-echo')
+  /** @type {import('@ainess/http').PreparedHttp | undefined} */
+  let prepared
+  const prepareNext = httpNext({ dir, dev, apiPrefix: '/-', shouldForwardUpgrade })
+  /** @type {import('@ainess/http').HttpPrepare} */
+  const prepare = async (...args) => prepared = await prepareNext(...args)
+  const options = { host: '127.0.0.1', port: 0, prepare }
   const listener = await app.plugin(httpListener, options).await()
   const address = app.http.address()
   assert.ok(address)
@@ -89,6 +113,20 @@ test('Next and Ainess serve API, RSC, a Server Action, and assets on one port', 
 
   await submitServerAction(origin, html)
 
+  // Next has installed its native listener after the page request. An
+  // in-memory connection checks the adapter's ownership result directly.
+  const unowned = new Socket()
+  const request = new IncomingMessage(unowned)
+  request.url = '/unowned-websocket'
+  request.headers.upgrade = 'websocket'
+  try {
+    assert.equal(prepared?.onUpgrade?.({
+      request, socket: unowned, head: Buffer.alloc(0), signal: new AbortController().signal,
+    }), false)
+  } finally {
+    unowned.destroy()
+  }
+
   const client = new AbortController()
   const signalEndpoint = `${origin}/api/request-signal`
   try {
@@ -106,12 +144,23 @@ test('Next and Ainess serve API, RSC, a Server Action, and assets on one port', 
     t.after(() => hmr.close())
     await once(hmr, 'open', { signal: AbortSignal.timeout(10_000) })
   }
+  const beforeBusinessUpgrade = shouldForwardUpgrade.mock.callCount()
   const socket = new WebSocket(`${wsOrigin}/api/echo`)
   t.after(() => socket.close())
   await once(socket, 'open', { signal: AbortSignal.timeout(10_000) })
   const message = once(socket, 'message', { signal: AbortSignal.timeout(10_000) })
   socket.send('WebSocket echo on a Next route')
   assert.equal((await message)[0].data, 'WebSocket echo on a Next route')
+  assert.equal(shouldForwardUpgrade.mock.callCount(), beforeBusinessUpgrade)
+  if (dev) {
+    const proxy = new WebSocket(`${wsOrigin}/proxy-echo`)
+    t.after(() => proxy.close())
+    await once(proxy, 'open', { signal: AbortSignal.timeout(10_000) })
+    const echoed = once(proxy, 'message', { signal: AbortSignal.timeout(10_000) })
+    proxy.send('WebSocket echo via an explicit Next rewrite')
+    assert.equal((await echoed)[0].data, 'WebSocket echo via an explicit Next rewrite')
+    proxy.close()
+  }
   const closed = once(socket, 'close', { signal: AbortSignal.timeout(10_000) })
   const hmrClosed = hmr && once(hmr, 'close', { signal: AbortSignal.timeout(10_000) })
   const [, [event]] = await Promise.all([listener.dispose(), closed, hmrClosed])

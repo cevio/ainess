@@ -30,14 +30,12 @@ export function renderAppConfig(selected: Selection): string {
   if ((http && !rsc) || micro || websocket) {
     setup.push("const controllers = new URL('./controllers/', import.meta.url)")
   }
-  if (http) setup.push("const modelDependencies = ['models', 'models.app', 'models.app.status']")
-
   const plugins = ["models: use(models, { directory: new URL('./models/', import.meta.url) }),"]
   const entries: string[] = []
   if (httpHost) {
     imports.push("import { http, httpListener } from '@ainess/http'")
     plugins.push(http && !rsc
-      ? 'http: use(http, { controllers: { directory: controllers, inject: modelDependencies } }),'
+      ? 'http: use(http, { controllers: { directory: controllers } }),'
       : 'http: use(http),')
     const options = [
       "  host: process.env.HTTP_HOST ?? '127.0.0.1',",
@@ -51,8 +49,7 @@ export function renderAppConfig(selected: Selection): string {
   }
   if (rsc) {
     imports.push("import { rscClient } from '@ainess/rsc-client'")
-    const inject = http ? ', inject: modelDependencies' : ''
-    plugins.push(`rsc: use(rscClient({ directory: publication${inject} })),`)
+    plugins.push('rsc: use(rscClient({ directory: publication })),')
   }
   if (micro) {
     imports.push("import { micro, microListener } from '@ainess/micro'",

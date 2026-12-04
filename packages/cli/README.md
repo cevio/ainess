@@ -59,7 +59,7 @@ pnpm exec ainess config-center --registry-port 9900 --directory ./configs
 ## 等待、失败与退出
 
 - `ainess start` 先解析参数、加载指定的环境文件，再导入配置并调用应用的 `start({ signal })`。等待插件和入口就绪时，CLI 保持进程运行。启动期限由应用配置中的 `startupTimeoutMs` 控制，省略时持续等待就绪。 [应用装配与启动配置](../framework/README.md)
-- 收到 `SIGINT` 或 `SIGTERM` 时，CLI 结束配置加载的等待或取消正在进行的启动。应用就绪后收到信号时，CLI 等待 `running.stop()` 完成。成功处理信号后，CLI 等待标准输出和标准错误写完，使用应用设置的 `process.exitCode` 退出，默认状态码为 `0`。开发态 Next.js 在新进程中重新启动。 [Next.js 重启](../http-next/README.md#开发与生产)
+- 收到 `SIGINT` 或 `SIGTERM` 时，CLI 结束配置加载的等待或取消正在进行的启动。应用就绪后收到信号或事件循环空闲时，CLI 保持进程存活直到 `running.stop()` 完成。成功停止后，CLI 等待标准输出和标准错误写完，使用应用设置的 `process.exitCode` 退出，默认状态码为 `0`。开发态 Next.js 在新进程中重新启动。 [Next.js 重启](../http-next/README.md#开发与生产)
 - 未知命令、未知选项和缺失的选项值会报错。配置模块在进程空闲时仍未完成求值，CLI 会报告加载失败。配置加载、`start()` 或 `stop()` 将错误传给 CLI 时，CLI 输出错误并以非零状态退出。
 
 ## 验证

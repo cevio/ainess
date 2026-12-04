@@ -133,7 +133,7 @@ async function bindMicro(
       await server.close()
     }
   }
-  const close = () => closing ??= shutdown()
+  const close = () => closing ??= Promise.resolve().then(shutdown)
   return { address, close, setServices }
 }
 

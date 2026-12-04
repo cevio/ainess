@@ -101,16 +101,16 @@ export default defineApp(async ({ signal }) => {
 | --- | --- |
 | `plugins` | 按名称声明前置插件。整组挂载后等待该组全部激活。 |
 | `entries` | 按名称声明入口插件。前置插件就绪后挂载，所有入口就绪后 `start()` 返回。 |
-| `startupTimeoutMs` | 可选的启动期限，单位毫秒，接受 `1` 到 `2_147_483_647` 的整数，覆盖两个装配阶段。省略时持续等待就绪。 |
+| `startupTimeoutMs` | 可选的启动期限，单位毫秒，接受 `1` 到 `2_147_483_647` 的整数，按单调时钟覆盖两个装配阶段。省略时持续等待就绪。 |
 
 两组都接受普通对象，省略时为空组。单项值为 `use(...)` 的返回值或 `false`。名称用于启动诊断，服务键由提供者定义。用 Cordis 的 `inject` 表达依赖，同组插件可以先于其依赖的提供者出现在配置中。`plugins` 所需的服务在 `plugins` 组内完成装配，`entries` 可消费这些服务。
 
 ## 就绪、失败与停止
 
 - 每次 `start()` 都创建独立根 Context，同一份定义可以重新启动。固定端口和外部资源由对应插件管理，重复启动前需处理这些资源的占用。
-- 应用同时检查 Cordis 的启动任务和 Fiber 的激活状态。等待期间出现插件错误会带上 `plugins.<name>` 或 `entries.<name>`，超时会列出仍在等待的安装项和可识别的缺失服务。`start({ signal })` 使用信号原因拒绝已取消的启动，启动成功后的关闭用 `stop()`。
+- 应用同时检查 Cordis 的启动任务和 Fiber 的激活状态。等待期间出现插件错误会带上 `plugins.<name>` 或 `entries.<name>`，超时会列出仍在等待的安装项和可识别的缺失服务。同步插件返回控制权后，框架会在继续挂载入口或报告就绪前检查期限。`start({ signal })` 使用信号原因拒绝已取消的启动，启动成功后的关闭用 `stop()`。
 - 入口共享一个清理作用域，入口插件拥有接收及排空工作的逻辑。停止或启动失败时，应用先等待入口清理，再释放根 Context。启动超时开始回收，最终返回仍需等待清理。启动错误与 Fiber 卸载传出的错误同时出现时，`start()` 返回包含两者的 `AggregateError`。Cordis 在卸载内部捕获的清理错误通过日志服务记录，程序入口可查看 `running.ctx.logger.buffer`。
-- 对同一 `RunningApp` 重复调用 `stop()` 会等待同一次清理。把连接、定时器和其他外部资源归还给创建它们的插件，用 `ctx.effect()` 注册清理。入口的排空过程可继续使用前置插件提供的数据库等服务。 [Cordis 生命周期](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cordis-tutorial/02-lifecycle-and-effects.md)
+- 同一 `RunningApp` 的每次 `stop()` 调用都返回同一个清理 Promise，包括在 Cordis 卸载通知中发起的调用。把连接、定时器和其他外部资源归还给创建它们的插件，用 `ctx.effect()` 注册清理。入口的排空过程可继续使用前置插件提供的数据库等服务。 [Cordis 生命周期](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cordis-tutorial/02-lifecycle-and-effects.md)
 
 ## 验证
 

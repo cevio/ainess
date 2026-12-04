@@ -1,7 +1,10 @@
 import { Service } from '@deepseek-ai/cordis'
 import { mountOperation, type ModelOperationDefinition } from './operation.js'
 
-const definitions = new WeakSet<object>()
+// A registered directory can import definitions created by another installation.
+const definitionsKey = Symbol.for('@ainess/model/definitions/v1')
+const globals = globalThis as typeof globalThis & { [definitionsKey]?: WeakSet<object> }
+const definitions = globals[definitionsKey] ??= new WeakSet()
 declare const modelDefinition: unique symbol
 
 export type ModelMethods = Readonly<Record<string, ModelOperationDefinition>>

@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { RSC_FLIGHT_RUNTIME, assertRscCompatibility, isRscIdentifier } from '@ainess/rsc/manifest'
 import { build, type BuildOptions, type Metafile, type Plugin } from 'esbuild'
+import { nodeExternalRequires } from './node-esm.js'
 import { publishRscArtifact } from './publish.js'
 import { createSources } from './sources.js'
 import { rscStyles } from './styles.js'
@@ -170,7 +171,7 @@ async function compileClients(
     write: !pruneSsrCss,
     metafile: true,
     external: platform === 'node' ? serverExternal : browserExternal,
-    plugins,
+    plugins: platform === 'node' ? [nodeExternalRequires(), ...plugins] : plugins,
   })
   // esbuild must process CSS modules in both targets to produce identical class names.
   const excluded = pruneSsrCss ? omitSsrCssOutputs(result.metafile.outputs) : new Set<string>()
@@ -214,6 +215,7 @@ export async function buildRscModule(options: BuildRscModuleOptions) {
   }, RSC_FLIGHT_RUNTIME)
 
   const sources = createSources(options.signal, options.browserSharedModules)
+  const nodeRequires = nodeExternalRequires()
   return publishRscArtifact({
     ...options,
     outputDir: resolve(sourceRoot, options.outputDir),
@@ -253,7 +255,7 @@ export async function buildRscModule(options: BuildRscModuleOptions) {
       ...base,
       write: false,
       metafile: true,
-      plugins: [sources({
+      plugins: [nodeRequires, sources({
         client(file) {
           const ref = createHash('sha256').update(fromRoot(root, file)).digest('hex').slice(0, 32)
           clients.set(file, { file, id: ref })
@@ -285,7 +287,7 @@ export async function buildRscModule(options: BuildRscModuleOptions) {
       stdin: { ...stdin, contents: `${source}\n${serverFunctionEntry(options, functions)}` },
     }
     if (clients.size === 0) {
-      await build({ ...final, plugins: [sources({
+      await build({ ...final, plugins: [nodeRequires, sources({
         client(file) { throw new Error(`Unexpected RSC client boundary after discovery: ${file}`) },
         serverFunction: replaceServerFunction,
       })] })
@@ -313,7 +315,7 @@ export async function buildRscModule(options: BuildRscModuleOptions) {
       }
       return [entry.file, clientProxy(entry.id, names)]
     }))
-    await build({ ...final, plugins: [sources({
+    await build({ ...final, plugins: [nodeRequires, sources({
       client(path) {
         const proxy = proxies.get(path)
         if (proxy === undefined) throw new Error(`RSC client boundary was not found during discovery: ${path}`)

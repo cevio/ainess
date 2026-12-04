@@ -10,7 +10,11 @@
 
 已有调用时限的上层可以通过 `openDeadline: { at, cause? }` 传入基于本进程 `performance.now()` 的绝对发送时限。RPC 在提交 `OPEN` 前检查此时限和 `timeoutMs`，过期帧直接丢弃。等待队列期间用 `timeoutMs` 或 `signal` 管理主动取消。 [RPC 调用选项](https://github.com/cevio/ainess/blob/main/packages/rpc/README.md#发起调用)
 
+成功响应须在 `timeoutMs` 的单调时限内被接纳，包括同步 `beforeResponse` 检查耗时。检查抛错时按检查失败处理。`openDeadline` 只约束初始请求的发送。
+
 用 `beforeResponse` 在接纳每个有效的 `DATA` 或成功 `END` 前同步检查响应时限。抛出的 `RpcError` 作为本端调用失败报告，其他异常以带 `cause` 的 `INTERNAL` 报告。对端 `ERROR` 帧沿用远端错误处理。 [RPC 调用选项](https://github.com/cevio/ainess/blob/main/packages/rpc/README.md#发起调用)
+
+在同一个 JavaScript 全局环境加载采用相同错误约定的多份 RPC 安装时，`instanceof RpcError` 和 `instanceof RpcCallIdsExhaustedError` 可以识别各安装创建的对应错误。处理函数抛出的已知错误码可以传给调用方，对端错误由本端重建为 `RpcError`。
 
 按大小分批编码时使用 `rpcPayloadLimit(method?)` 取得当前协议的载荷上限。传方法名计算初始请求的可用字节数，省略时计算单个流元素或单响应的上限。 [RPC 接口](https://github.com/cevio/ainess/blob/main/packages/rpc/README.md#接口)
 

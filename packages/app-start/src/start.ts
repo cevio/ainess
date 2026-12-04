@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { AppDefinition, RunningApp } from '@ainess/framework'
+import type { AppDefinition } from '@ainess/framework'
 import { watchShutdown } from './shutdown.js'
 
 async function loadApp(location: string): Promise<AppDefinition> {
@@ -10,6 +10,16 @@ async function loadApp(location: string): Promise<AppDefinition> {
     return app
   } catch (cause) {
     throw new Error(`Failed to load app config ${location}`, { cause })
+  }
+}
+
+async function holdProcessWhile<T>(work: () => Promise<T>): Promise<T> {
+  // Injections and cleanup may be pending without any referenced handles.
+  const keepAlive = setInterval(() => {}, 2_147_483_647)
+  try {
+    return await work()
+  } finally {
+    clearInterval(keepAlive)
   }
 }
 
@@ -30,16 +40,9 @@ export async function startApplication({ configFile, envFile }: { configFile: st
     ])
     loading = false
     startup.signal.throwIfAborted()
-    // Pending injections may leave the event loop idle before any entry starts.
-    const keepAlive = setInterval(() => {}, 2_147_483_647)
-    let running: RunningApp
-    try {
-      running = await app.start({ signal: startup.signal })
-    } finally {
-      clearInterval(keepAlive)
-    }
+    const running = await holdProcessWhile(() => app.start({ signal: startup.signal }))
     await startup.shutdown
-    await running.stop()
+    await holdProcessWhile(() => running.stop())
   } catch (error) {
     if (error !== interrupted) throw error
   } finally {

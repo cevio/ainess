@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { defineController, http, httpListener } from '@ainess/http'
 import { Context } from '@deepseek-ai/cordis'
 import { RSC_FLIGHT_RUNTIME } from '@ainess/rsc/manifest'
@@ -144,6 +145,43 @@ test('disconnecting from a Controller response cancels its render and releases t
   }
   await reader.cancel()
   assert.equal((await closed).aborted, true)
+})
+
+test('closing the Host ends a page request while its resolver is pending', { timeout: 5_000 }, async t => {
+  const fixture = await build(t)
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http).await()
+  let markEntered = (/** @type {AbortSignal} */ _signal) => {}
+  let resume = () => {}
+  /** @type {Promise<AbortSignal>} */
+  const entered = new Promise(resolve => { markEntered = resolve })
+  const pending = new Promise(resolve => { resume = () => resolve(undefined) })
+  const host = await mountRscHost(app.http, {
+    builds: [fixture], assetsPath: '/assets',
+    pages: [{ ...page, async resolve(_request, signal) {
+      markEntered(signal)
+      await pending
+      return { slots: [] }
+    } }],
+  })
+  await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+  const address = app.http.address()
+  assert.ok(address)
+  const response = fetch(`http://127.0.0.1:${address.port}/`).then(async response => {
+    await response.text()
+    return response.status
+  })
+  try {
+    const signal = await entered
+    await host.close()
+    assert.equal(signal.aborted, true)
+    assert.equal(await Promise.race([response, delay(500, 'pending', { ref: false })]), 404)
+  } finally {
+    resume()
+    await host.close()
+    await response
+  }
 })
 
 test('one negotiated request renders only the requested slot from the server-resolved page', async t => {

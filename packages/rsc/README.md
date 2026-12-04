@@ -70,7 +70,7 @@ Worker 启动默认使用 `--conditions=react-server`。`workerData`、渲染输
 
 ## HTTP 和远程部署
 
-- 使用 `ctx.http.route()` 装配两个 HTTP 处理器。由 `resolveRequest` 把 URL、应用输入和已处理的身份数据映射到渲染调用。Flight 处理器复用监听器的断开信号。资源处理器适用于路径包含构建身份且以 `/*` 结尾的路由，仅服务清单声明为公开的文件。缓存策略默认为一年不可变，可由宿主预先设置 `Cache-Control`。
+- 使用 `ctx.http.route()` 装配两个 HTTP 处理器。由 `resolveRequest` 把 URL、应用输入和已处理的身份数据映射到渲染调用。HTTP 请求断开会结束对 `resolveRequest` 的等待，渲染请求提供的信号也可结束开流等待。资源处理器适用于路径包含构建身份且以 `/*` 结尾的路由，仅服务清单声明为公开的文件。缓存策略默认为一年不可变，可由宿主预先设置 `Cache-Control`。
 - 在提供方用 `createRscRpcMethod()` 注册渲染器，等 RPC 就绪后对应用使用的服务名登记。在调用方将服务名传给 `createMicroRscRenderer()`。两端的方法名默认 `rsc.render`。可以配置 Micro 的总时限、首响应时限和读空闲时限。传输沿用既有的流控、连接复用和取消语义。
 - Micro 请求中的 `input` 和 `context` 使用有帧大小上限的 UTF-8 JSON。Flight 字节直接使用 RPC 流，大块数据会分帧。宿主负责认证和数据投影，提供方负责入口参数的业务校验。RPC 方法、登记和连接由装配它们的 Fiber 管理。
 - `RscRenderStream.flight` 只接受一个消费者，重复获取迭代器会抛错。本地渲染在调用方取消后释放暂停的迭代器。准备阶段收到取消时，框架先释放随后到达的迭代器，再向调用方报告取消。调用方主动放弃读取时等待 `close()`，以确认清理完成。应用停止时先停入口并排空，再释放渲染器和连接。打开渲染或读取 Flight 时发生的构建不匹配和入口缺失错误，Micro 适配均映射为 RPC `NOT_FOUND`。
@@ -110,7 +110,7 @@ const html = await pipeline(Readable.from(['<p>hello</p><script src="/boot.js"><
 应用用 [`'use server'` 源文件](https://github.com/cevio/ainess/blob/main/packages/rsc-build/README.md#server-functions) 声明函数，经服务端组件属性把引用传给客户端组件。函数调用目标由 `{ moduleId, buildId, functionId }` 确定。调用器接受 React 原生编码的参数流、媒体类型、宿主授权后的 `context` 和可选 `signal`，返回与渲染共用的 `RscRenderStream`。业务执行中的异常按 React Flight 错误语义交给调用方。构建过期、函数不在清单中以及参数编码错误有单独的传输错误。
 
 - HTTP 宿主选择 POST 路径，用 `authorize(request, target)` 认证用户、校验来源或 CSRF 凭据、判断该用户能否访问目标，并返回需要传到服务端的上下文。回调在读取参数前执行，拒绝时抛出 HTTP 错误。`maxRequestBytes` 默认 64 KiB，限制普通文本和 multipart 两种入参，包括文件内容。React 解码参数需要在服务端读取完整的有限大小请求。结果按收到的 Flight 字节持续输出。可选 `signal` 与客户端断开信号共同控制调用及结果流。取消时会清理已取得的结果，并结束正在读取的未完成 HTTP 上传。
-- HTTP 处理器跳过首字节前的空块，在开始发送 Flight 前将 `RscFunctionError` 映射为状态码。参数错误为 400，构建或函数不可用为 404。独立安装的函数提供方抛出已定义的错误时也沿用这组状态码。空流正常结束时返回 200。读取失败后的清理错误通过宿主错误事件报告，响应仍按读取错误处理。
+- 取消会结束 HTTP 对授权、提供方开流和首个有效 Flight 字节的等待。提供方可以按调用信号停止自己的工作，HTTP 适配会关闭迟到的流。处理器跳过首字节前的空块，在开始发送 Flight 前将 `RscFunctionError` 映射为状态码。参数错误为 400，构建或函数不可用为 404。独立安装的函数提供方抛出已定义的错误时也沿用这组状态码。空流正常结束时返回 200。读取失败后的清理错误通过宿主错误事件报告，响应仍按读取错误处理。
 - Worker 通过 `serveRscWorker(renderer, { functions: renderer.functions })` 暴露对应产物的函数。HTTP 宿主可直接使用就绪 Worker 返回的 `functions`。远程部署使用 `createRscFunctionRpcMethod(invoker, { method }?)` 注册方法，在调用端用 `createMicroRscFunctionInvoker(client, { service, method?, timeoutMs?, firstResponseTimeoutMs?, readIdleTimeoutMs? })` 接入。默认方法 `rsc.invoke` 使用双向 RPC 流，OPEN 帧只携带调用目标、媒体类型和有界 JSON 上下文，参数和 Flight 结果分别按字节分帧。宿主负责受信服务之间的连接权限和上下文来源。
 - Worker 可在 `invoke()` 阶段读取参数、校验目标。首次读取响应时，宿主发送一次开始消费的通知，随后通过可传输的二进制流按需传输。`createRscFlightFunctionInvoker()` 在这次读取时启动业务函数，提前关闭未读响应会释放本次调用。在流读取期间抛出的 `RscFunctionError` 和 `RscRenderError` 在宿主保留其类型和错误码，HTTP 可将首读的参数错误映射为 400。
 - 提供方与 Worker 或 Micro 派发适配器解析到不同的 `@ainess/rsc` 安装时，已定义的渲染和函数错误也遵循各自原有的传输映射。

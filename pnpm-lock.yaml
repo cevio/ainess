@@ -428,6 +428,9 @@ importers:
 
   packages/loader:
     dependencies:
+      '@ainess/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       glob:
         specifier: 14.0.6
         version: 14.0.6

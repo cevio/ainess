@@ -5,7 +5,7 @@ import { WebSocketServer } from 'ws'
 import { closePeers, openPeer, type Peer } from './connection.js'
 import { createListener, type Ingress } from './listener.js'
 import { resolveOptions, type WebSocketTransportOptions } from './options.js'
-import { assertRoutePath, namedEndpoint, registerRoute, type TransportRoute } from './route.js'
+import { assertRoutePath, namedEndpoint, type TransportRoute } from './route.js'
 import { mountRouteDirectory } from './startup.js'
 import type {
   WebSocketAuthorize,
@@ -15,8 +15,8 @@ import type {
   WebSocketRouteOptions,
 } from './types.js'
 
-export const createIngress = Symbol('createIngress')
-const startListener = Symbol('startListener')
+export const createIngress = Symbol.for('@ainess/websocket/create-ingress/v1')
+const startListener = Symbol.for('@ainess/websocket/start-listener/v1')
 
 interface Route {
   readonly endpoint: TransportRoute<unknown>
@@ -69,12 +69,8 @@ export class Websocket extends Service {
     endpoint: WebSocketRouteOptions<State> & { authorize: WebSocketAuthorize<State> },
   ): Disposable<Promise<void>>
   route(path: string, endpoint: WebSocketRoute): Disposable<Promise<void>>
-  route(path: string, endpoint: TransportRoute<unknown>): Disposable<Promise<void>> {
+  route(path: string, endpoint: unknown): Disposable<Promise<void>> {
     assertRoutePath(path)
-    return this[registerRoute](path, endpoint)
-  }
-
-  [registerRoute](path: string, endpoint: unknown): Disposable<Promise<void>> {
     if (!endpoint || typeof endpoint !== 'object' || Array.isArray(endpoint)) {
       throw new TypeError('A WebSocket endpoint must be an object')
     }

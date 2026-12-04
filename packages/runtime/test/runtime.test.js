@@ -41,6 +41,20 @@ test('timer delays share the platform upper bound and the caller minimum', async
   assert.equal(isTimerDelay(2, 3), false)
 })
 
+test('monotonic deadlines expire at their boundary and can be unbounded', async (t) => {
+  const { deadlineAfter, deadlineReached } = await import('@ainess/runtime')
+  let now = 100.5
+  t.mock.method(performance, 'now', () => now)
+  const deadline = deadlineAfter(20)
+  assert.equal(deadline, 120.5)
+  now = 120.49
+  assert.equal(deadlineReached(deadline), false)
+  now = 120.5
+  assert.equal(deadlineReached(deadline), true)
+  assert.equal(deadlineAfter(), Infinity)
+  assert.equal(deadlineReached(Infinity), false)
+})
+
 for (const entry of ['@ainess/runtime', '@ainess/runtime/abort']) {
   test(`${entry} stops waiting on abort and observes the task's late rejection`, async () => {
     /** @type {typeof import('@ainess/runtime')} */

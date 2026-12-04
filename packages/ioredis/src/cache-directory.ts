@@ -1,5 +1,5 @@
 import {
-  captureFiberScope, normalizeInject, type DependencyName as Dependency, type InjectedServices,
+  captureFiberScope, normalizeInject, watchStartupInterruption, type DependencyName as Dependency, type InjectedServices,
 } from '@ainess/runtime/cordis'
 import { importModules, scanModules, type LoadModulesOptions } from '@ainess/loader'
 import type { Context, Fiber, FiberState } from '@deepseek-ai/cordis'
@@ -39,7 +39,12 @@ interface MountedCache {
   readonly handle: RedisCache<never, unknown>
 }
 
-const definitions = new WeakMap<AnyCacheDefinition, PreparedCacheDefinition>()
+// The directory and its cache modules can load separate installations.
+const definitionsKey = Symbol.for('@ainess/ioredis/cache-definitions/v1')
+const globals = globalThis as typeof globalThis & {
+  [definitionsKey]?: WeakMap<AnyCacheDefinition, PreparedCacheDefinition>
+}
+const definitions = globals[definitionsKey] ??= new WeakMap()
 const active: FiberState.ACTIVE = 2
 
 export function defineCache<const Name extends string, Params, Value, const Inject extends readonly Dependency[] = []>(
@@ -83,18 +88,19 @@ function directoryLifetime(ctx: Context) {
   const scope = captureFiberScope(ctx)
   const redis = ctx.ioredis
   const stop = () => abort.abort()
-  ctx.on('internal/plugin', (fiber) => {
-    if (scope.owns(fiber) && fiber.uid === null) stop()
-  })
+  const stopWatchingStartup = watchStartupInterruption(ctx, stop)
   ctx.on('internal/status', (fiber, previous) => {
     if (scope.owns(fiber) && previous === active) stop()
   })
   ctx.on('internal/service', (name) => {
     if (name === 'ioredis' && ctx.get(name) !== redis) stop()
   })
-  ctx.effect(() => stop, 'cache directory lifetime')
+  ctx.effect(() => () => {
+    stopWatchingStartup()
+    stop()
+  }, 'cache directory lifetime')
 
-  // A replaced activation may still be waiting for its current ESM import to finish.
+  // Directory scanning or registration may settle after Cordis replaces this activation.
   const isCancelled = () => signal.aborted || !scope.isCurrent()
   return { signal, isCancelled, stop }
 }
@@ -148,7 +154,7 @@ export const caches = {
       const sources = new Map<string, string>()
       for (const file of files) {
         if (isCancelled()) return
-        const [module] = await importModules([file], decodeDefinition, signal)
+        const [module] = await importModules([file], decodeDefinition, signal, { stopWaitingOnAbort: true })
         const { value: { definition } } = module
         const prior = sources.get(definition.name)
         if (prior !== undefined) {

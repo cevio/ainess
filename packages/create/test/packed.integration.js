@@ -19,7 +19,7 @@ const workspace = fileURLToPath(new URL('../../../', import.meta.url))
 const host = '127.0.0.1'
 const env = { ...process.env, NEXT_TELEMETRY_DISABLED: '1' }
 const cases = [
-  ['http'], ['rsc'], ['next'], ['micro'], ['websocket'], ['rsc', 'next'],
+  ['http'], ['http', 'rsc'], ['rsc'], ['next'], ['micro'], ['websocket'], ['rsc', 'next'],
   ['http', 'rsc', 'next', 'micro'], ['http', 'rsc', 'next', 'micro', 'websocket'],
 ]
 
@@ -186,10 +186,11 @@ async function nextDeclarations(project) {
  * @param {string[]} templates
  * @param {string} preload
  * @param {string} command
- * @param {{ revision?: number, whileRunning?: (base: string) => Promise<void> }} [options]
+ * @param {{ revision?: number, healthStatus?: 404 | 503, whileRunning?: (base: string) => Promise<void> }} [options]
  */
-async function checkApp(cwd, templates, preload, command, { revision, whileRunning } = {}) {
+async function checkApp(cwd, templates, preload, command, { revision, healthStatus, whileRunning } = {}) {
   const [httpPort, microPort, registryPort, websocketPort] = await freePorts(4)
+  const base = `http://${host}:${httpPort}`
   const hasHttp = templates.some(template => ['http', 'rsc', 'next'].includes(template))
   const hasMicro = templates.includes('micro')
   const hasWebsocket = templates.includes('websocket')
@@ -237,12 +238,24 @@ async function checkApp(cwd, templates, preload, command, { revision, whileRunni
       const info = JSON.parse(launch)
       runtimePid = info.pid
       runtimeConfig = resolve(cwd, info.config)
-      return runtimePid > 0 && (await Promise.all(ports.map(connects))).every(Boolean)
+      if (runtimePid <= 0 || !(await Promise.all(ports.map(connects))).every(Boolean)) return false
+      if (!templates.includes('next')) return true
+      // Next can bind its port before the shared listener is ready to serve the application.
+      const readiness = await fetch(base, { method: 'HEAD', signal: AbortSignal.timeout(15_000) })
+      if (readiness.status === 503) return false
+      assert.equal(readiness.status, 200, logs)
+      return true
     }, 'CLI and listeners', command === 'dev' ? 60_000 : undefined)
 
-    const base = `http://${host}:${httpPort}`
     if (templates.includes('http')) {
-      assert.deepEqual(await (await get(base + '/api/health')).json(), { ok: true, ...(revision && { revision }) })
+      if (healthStatus) {
+        const health = await fetch(base + '/api/health', { signal: AbortSignal.timeout(5_000) })
+        assert.equal(health.status, healthStatus)
+        await health.text()
+        assert.deepEqual(await (await get(base + '/api/ping')).json(), { pong: true })
+      } else {
+        assert.deepEqual(await (await get(base + '/api/health')).json(), { ok: true, ...(revision && { revision }) })
+      }
       const removed = await fetch(base + '/api/retired', { signal: AbortSignal.timeout(5_000) })
       assert.equal(removed.status, 404)
       await removed.text()
@@ -277,7 +290,9 @@ async function checkApp(cwd, templates, preload, command, { revision, whileRunni
       })
       assert.notEqual(release, published)
     }
-    await access(join(release, 'server/models/app.model.js'))
+    const sample = join(release, 'server/models/app.model.js')
+    if (healthStatus) await assert.rejects(access(sample), { code: 'ENOENT' })
+    else await access(sample)
     if (templates.includes('rsc')) await access(join(release, 'rsc/web-manifest.json'))
     if (templates.includes('next')) {
       if (command === 'dev') {
@@ -541,16 +556,23 @@ export const settings = JSON.parse(readFileSync(new URL('./runtime.json', import
           await writeFile(page, initial.replace('Ainess Next.js', 'Ainess Next.js development edit'))
           await waitFor(async () => (await (await get(base)).text()).includes('Ainess Next.js development edit'),
             'Next development source edit')
-          await Promise.all([pnpm(cwd, ['build']), pnpm(cwd, ['build:next'])])
+          await Promise.all([
+            exec(process.execPath, ['--input-type=module', '-e', `
+              import { build } from './scripts/build.mjs'
+              await build({ next: false, rsc: false, signal: new AbortController().signal })
+            `], { cwd, env, timeout: 120_000 }),
+            pnpm(cwd, ['build:next']),
+          ])
           const production = await currentRelease(cwd)
           await nextDeclarations(join(production, 'next'))
+          await access(join(production, 'rsc/web-manifest.json'))
           assert.equal(await readFile(devDeclarations, 'utf8'), declarations)
         } })
       }
       const retired = join(cwd, 'src/controllers/api/retired.controller.ts')
       const rebuild = templates.length === 1 && templates[0] === 'http'
       if (rebuild) await copyFile(join(cwd, 'src/controllers/api/health.controller.ts'), retired)
-      await pnpm(cwd, ['build'])
+      await pnpm(cwd, ['build', ...(templates.join(',') === 'rsc,next' ? ['--rsc', '--next'] : [])])
       if (rebuild) {
         const entry = join(cwd, 'dist/ainess.config.js')
         const publication = await readFile(entry, 'utf8')
@@ -631,6 +653,67 @@ export const settings = JSON.parse(readFileSync(new URL('./runtime.json', import
       await checkApp(cwd, templates, preload, 'start')
       const pureHttp = templates.join(',') === 'http'
       const pureRsc = templates.join(',') === 'rsc'
+      if (pureRsc) {
+        await project.test('the build function publishes the selected RSC application', async () => {
+          const entry = join(cwd, 'dist/ainess.config.js')
+          const original = await readFile(entry, 'utf8')
+          const previous = await currentRelease(cwd)
+          try {
+            await exec(process.execPath, ['--input-type=module', '-e', `
+              import { build } from './scripts/build.mjs'
+              await build({ signal: new AbortController().signal })
+            `], { cwd, env, timeout: 60_000 })
+            const release = await currentRelease(cwd)
+            assert.notEqual(release, previous)
+            await access(join(release, 'rsc/web-manifest.json'))
+            await checkApp(cwd, templates, preload, 'start')
+          } finally {
+            await writeFile(entry, original)
+          }
+        })
+        await project.test('keeps the published application if the RSC build emits no manifest', async () => {
+          const entry = join(cwd, 'dist/ainess.config.js')
+          const original = await readFile(entry, 'utf8')
+          const compiler = join(cwd, 'scripts/build-rsc.mjs')
+          const script = await readFile(compiler, 'utf8')
+          const releases = await readdir(join(cwd, 'dist/releases'))
+          try {
+            await writeFile(compiler, 'export {}\n')
+            await assert.rejects(pnpm(cwd, ['build']), /ENOENT.*web-manifest\.json/)
+            assert.equal(await readFile(entry, 'utf8'), original)
+            assert.deepEqual(await readdir(join(cwd, 'dist/releases')), releases)
+          } finally {
+            await Promise.all([writeFile(compiler, script), writeFile(entry, original)])
+          }
+        })
+      }
+      if (pureHttp || templates.join(',') === 'http,rsc') {
+        await project.test('starts other routes after removing the sample Model and health controller', async () => {
+          const entry = join(cwd, 'dist/ainess.config.js')
+          const original = await readFile(entry, 'utf8')
+          await unlink(join(cwd, 'src/models/app.model.ts'))
+          await writeFile(join(cwd, 'src/controllers/api/ping.controller.ts'), `import { defineController } from '@ainess/http'
+import type { HttpControllerModule } from '@ainess/http/controllers'
+
+const ping: HttpControllerModule = () => ({
+  method: 'GET',
+  middlewares: [defineController(() => ({ pong: true }))],
+})
+
+export default ping
+`)
+          try {
+            await pnpm(cwd, ['build'])
+            await checkApp(cwd, templates, preload, 'start', { healthStatus: 503 })
+            await unlink(join(cwd, 'src/controllers/api/health.controller.ts'))
+            await pnpm(cwd, ['build'])
+            await checkApp(cwd, templates, preload, 'start', { healthStatus: 404 })
+          } finally {
+            // The production-only install check still uses the original deployable release.
+            await writeFile(entry, original)
+          }
+        })
+      }
       if (pureHttp || pureRsc) {
         const description = pureHttp ? 'starts HTTP without Registry or Config Center packages'
           : 'starts RSC without the Ainess build toolchain'

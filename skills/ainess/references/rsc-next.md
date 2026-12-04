@@ -4,7 +4,7 @@
 
 ## 装配监听器和页面
 
-用 `withRscNextContentFirst(httpNext({ dir, dev: false, routing: 'koa-first' }))` 作为 `httpListener` 的 `prepare`。Next 构建仍通过 `next build` 管理。App Router 的 `next.config.mjs` 里加入 `serverExternalPackages: ['@ainess/rsc-next']`。保留 HTML 输出顺序所需的 `maxDeferredScriptBytes` 默认每文档 4 MiB，Next 原生脚本也计入。传入的值须为正安全整数，创建适配器时会检查该配置。
+用 `withRscNextContentFirst(httpNext({ dir, dev: false, routing: 'koa-first' }))` 作为 `httpListener` 的 `prepare`。装饰器转发启动信号和绑定能力。Next 构建仍通过 `next build` 管理。App Router 的 `next.config.mjs` 里加入 `serverExternalPackages: ['@ainess/rsc-next']`。保留 HTML 输出顺序所需的 `maxDeferredScriptBytes` 默认每文档 4 MiB，Next 原生脚本也计入。传入的值须为正安全整数，创建适配器时会检查该配置。
 
 启用全页排序时，在各个根布局包住整个 `html`。原生组件仍可在 JSX 里插入 JSON-LD。服务端直接输出子树，浏览器在初次水合前等待文档解析并恢复脚本位置。站内导航复用同一文档的结果。
 
@@ -23,6 +23,10 @@ export default function RootLayout({ children }) {
 用 `getRscBuildAssets(await openRscArtifact(directory), assetBase)` 得到已编码且有序的 `styles` URL。页面按该顺序生成 `<link rel="stylesheet">`。
 
 用 `prepareRscNextRouteFragment()` 为每个区块选择表示。首屏返回 HTML 和有界 Flight 快照。页面可在独立的 `Suspense` 边界内准备各区块，让首屏与快区块先发出。Next 切页或调用 `router.refresh()` 时，区块通过同一 Next RSC 响应直接流式传输 Flight。用 `prepareRscNextFragment()` 或 `prepareRscNextNavigationFragment()` 可显式准备相应表示。
+
+在同一个 Node.js 运行环境中，宿主的 `withRscNextContentFirst()` 和 Next 项目的 `prepareRscNextRouteFragment()` 可以来自同版的不同安装。导航状态仍按每次 HTTP 请求的异步作用域隔离。
+
+HTML 片段入口负责关闭已打开的渲染流。渲染与关闭同时失败时保留原始渲染错误，只有关闭失败时传播关闭错误。
 
 ```js
 import { createElement } from 'react'

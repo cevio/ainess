@@ -31,13 +31,14 @@ export interface HttpOptions {
   controllers?: HttpControllerDirectoryOptions
 }
 
-const startListener = Symbol('startListener')
+const startListener = Symbol.for('@ainess/http/start-listener/v1')
 
 function canUseRouteFallback(request: Koa.Context): boolean {
   // Koa's initial 404 leaves this flag unset. Assigning ctx.status claims the response.
+  const stream = request.req
   return request.status === 404 && request.body === undefined && !Reflect.get(request.response, '_explicitStatus')
     && request.respond !== false && request.writable && !request.headerSent
-    && !request.req.readableDidRead && request.req.readableFlowing !== true
+    && !stream.destroyed && !stream.readableEnded && !stream.readableDidRead && stream.readableFlowing !== true
 }
 
 class Http extends Service {
@@ -165,7 +166,7 @@ class Http extends Service {
   }
 
   address(): AddressInfo | null {
-    const address = this.state.listener?.server.address()
+    const address = this.state.listener?.address()
     return address && typeof address !== 'string' ? address : null
   }
 

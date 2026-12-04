@@ -47,7 +47,7 @@ try {
 }
 ```
 
-每次启动创建独立根 Context。安装项可以设为 `false` 以跳过，配置键用于诊断启动错误。`startupTimeoutMs` 覆盖两个阶段，超时后等待资源回收。停止时先排空入口，再释放根 Context 的提供者。重复调用同一实例的 `stop()` 会等待同一次清理。 [HTTP 监听器与 Controller 装配](http.md)
+每次启动创建独立根 Context。安装项可以设为 `false` 以跳过，配置键用于诊断启动错误。`startupTimeoutMs` 按单调时钟覆盖两个阶段，继续装配或报告就绪前检查期限，超时后等待资源回收。停止时先排空入口，再释放根 Context 的提供者。同一实例的 `stop()` 调用共享一个清理 Promise，包括从卸载通知发起的调用。 [HTTP 监听器与 Controller 装配](http.md)
 
 按目录加载时，在 `plugins` 中给 `http` 和 `micro` 传入各自的 `controllers` 选项。Registry 和要登记的服务 ID 由 `micro` 配置，`entries` 中的 `microListener` 负责绑定和登记。 [Micro 装配](micro.md#启动业务监听器)
 

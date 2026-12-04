@@ -34,7 +34,10 @@ export interface WebOptions {
   readonly signal?: AbortSignal
 }
 
-const mountedPages = new WeakMap<object, Map<string, WebPage>>()
+// Published Controllers can resolve a different installation than the plugin that mounted them.
+const requestPagesKey = Symbol.for('@ainess/rsc-client/request-pages/v1')
+const globals = globalThis as typeof globalThis & { [requestPagesKey]?: WeakMap<object, Map<string, WebPage>> }
+const mountedPages = globals[requestPagesKey] ??= new WeakMap()
 
 function buildKey({ moduleId, buildId }: WebManifest['build']): string {
   return `${moduleId}/${buildId}`
@@ -105,19 +108,34 @@ function attachPages(http: HttpService, key: string, render: WebPage): void {
     try {
       await next()
     } finally {
-      pages.delete(key)
+      if (pages.get(key) === render) {
+        pages.delete(key)
+        if (!pages.size) mountedPages.delete(request)
+      }
     }
   })
 }
 
 function createPageRenderer(
   host: RscHostRenderer, manifest: WebManifest, entries: ReadonlySet<string>,
-  Layout: ComponentType<{ children?: ReactNode }>, options: WebOptions,
+  Layout: ComponentType<{ children?: ReactNode }>, options: WebOptions, lifetime: AbortSignal,
 ): WebPage {
   const layout = (views: readonly ReactNode[]) => createElement(Layout, null, views[0])
   return async (request, entryId, props) => {
     if (!entries.has(entryId)) return request.throw(404, 'Unknown website page entry')
-    const context = options.context ? await options.context(request) : null
+    let context: unknown = null
+    if (options.context) {
+      const caller = getHttpRequestSignal()
+      const signal = caller ? AbortSignal.any([caller, lifetime]) : lifetime
+      try {
+        signal.throwIfAborted()
+        context = await waitForSignal(Promise.resolve(options.context(request)), signal)
+        signal.throwIfAborted()
+      } catch (error) {
+        if (signal.aborted || request.res.destroyed) return
+        throw error
+      }
+    }
     await host.renderPage(request, {
       slots: [{ target: { ...manifest.build, entryId }, input: props, context }],
       title: options.title, lang: options.lang,
@@ -132,11 +150,11 @@ export function rscClient(options: WebOptions) {
     name: 'rsc-client',
     inject: required,
     async apply(ctx: Context) {
-      const startup = new AbortController()
-      const signal = options.signal ? AbortSignal.any([startup.signal, options.signal]) : startup.signal
-      const stopWatchingStartup = watchStartupInterruption(ctx, () => startup.abort())
+      const lifetime = new AbortController()
+      const signal = options.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal
+      const stopWatchingStartup = watchStartupInterruption(ctx, () => lifetime.abort())
       const stopWatchingService = ctx.on('internal/service', (name) => {
-        if (required.includes(name) && ctx.get(name) === undefined) startup.abort()
+        if (required.includes(name) && ctx.get(name) === undefined) lifetime.abort()
       })
       try {
         await ctx.effect(async function* () {
@@ -168,17 +186,21 @@ export function rscClient(options: WebOptions) {
             builds: [{ directory: artifact.root, artifact, renderer, functions }],
             assetsPath: `${manifest.assetBase}/rsc`, action: options.action, signal,
           })
-          yield () => host.close()
+          yield () => {
+            lifetime.abort()
+            return host.close()
+          }
           for (const { url, handle } of assets) yield ctx.http.routeLiteral('GET', url, handle)
           const controllers = await publicationFile(root, manifest.controllerDirectory)
-          attachPages(ctx.http, buildKey(manifest.build), createPageRenderer(host, manifest, entries, Layout, options))
+          const render = createPageRenderer(host, manifest, entries, Layout, options, lifetime.signal)
+          attachPages(ctx.http, buildKey(manifest.build), render)
           signal.throwIfAborted()
           await waitForSignal(loadHttpControllers(ctx, { directory: controllers }), signal)
           signal.throwIfAborted()
         }, 'rscClient()')
       } catch (error) {
         const cause = error instanceof Error ? error.cause : undefined
-        if (!startup.signal.aborted || signal.reason !== startup.signal.reason ||
+        if (!lifetime.signal.aborted || signal.reason !== lifetime.signal.reason ||
           (error !== signal.reason && cause !== signal.reason)) throw error
       } finally {
         stopWatchingStartup()

@@ -11,11 +11,43 @@ import {
   websocket,
   websocketListener,
 } from '@ainess/websocket'
-import { connectWebSocketEndpoint } from '@ainess/websocket-client'
+import { connectWebSocket, connectWebSocketEndpoint } from '@ainess/websocket-client'
 import { decodeWebSocketFrame, encodeWebSocketFrame } from '@ainess/websocket-shared'
 import { WebSocketServer } from 'ws'
+import { copyInstallation } from '../../runtime/test/copy-installation.js'
 
 const host = '127.0.0.1'
+
+test('a WebSocket connection delivered after its deadline retries with a fresh deadline', {
+  timeout: 5_000,
+}, async t => {
+  const server = new WebSocketServer({ host, port: 0 })
+  t.after(() => {
+    for (const socket of server.clients) socket.terminate()
+    return new Promise(resolve => server.close(resolve))
+  })
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(typeof address === 'object' && address)
+  let now = 1_000
+  t.mock.method(performance, 'now', () => now)
+  server.once('headers', () => { now += 1_000 })
+  const events = new EventEmitter()
+  const opened = once(events, 'opened', { signal: AbortSignal.timeout(3_000) })
+  /** @type {number[]} */
+  const closes = []
+  const client = connectWebSocket(`ws://${host}:${address.port}/`, {
+    connectTimeoutMs: 1_000,
+    initialDelayMs: 1,
+    maxAttempts: 1,
+    onOpen() { events.emit('opened') },
+    onClose(close) { closes.push(close.code) },
+  })
+  t.after(() => client.close())
+  await opened
+  assert.deepEqual(closes, [1006])
+  assert.equal(client.readyState, WebSocket.OPEN)
+})
 
 /** @template T @param {AsyncIterable<T>} source */
 async function collect(source) {
@@ -540,6 +572,30 @@ test('async middleware can delegate downstream without suppressing a failure', {
   await app.plugin(websocketListener, { host, port: 0 }).await()
   const client = await connect(app, t)
   await assert.rejects(client.call('blocked'), { code: 'FORBIDDEN' })
+})
+
+test('preserves application errors from a separate WebSocket protocol installation', { timeout: 6_000 }, async t => {
+  const copy = await copyInstallation(t, new URL('../../websocket-shared/', import.meta.url))
+  /** @type {typeof import('@ainess/websocket-shared')} */
+  const protocol = await import(new URL('index.js', copy).href)
+  assert.notEqual(protocol.WebSocketEndpointError, WebSocketEndpointError)
+  const unavailable = new protocol.WebSocketEndpointError('ITEM_UNAVAILABLE', 'Item is not available')
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(websocket).await()
+  app.websocket.route('/ws/echo', defineWebSocketEndpoint({
+    methods: {
+      reserve: { handle() { throw unavailable } },
+      echo: { handle: () => 'ready' },
+    },
+  }))
+  await app.plugin(websocketListener, { host, port: 0 }).await()
+  const client = await connect(app, t)
+  await assert.rejects(client.call('reserve'), { code: unavailable.code, message: unavailable.message })
+  assert.equal(await client.call('echo'), 'ready')
+  assert.ok(unavailable instanceof WebSocketEndpointError)
+  class DifferentError extends WebSocketEndpointError {}
+  assert.ok(!(unavailable instanceof DifferentError))
 })
 
 test('invalid application errors fail only their own WebSocket call', { timeout: 6_000 }, async (t) => {

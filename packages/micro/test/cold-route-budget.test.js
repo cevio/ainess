@@ -4,6 +4,8 @@ import { Socket, createConnection, createServer } from 'node:net'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createMicroClient } from '@ainess/micro'
+import { RegistryClient } from '@ainess/registry-client'
+import { RegistryServer } from '@ainess/registry-server'
 import { RpcError, RpcMode, RpcServer } from '@ainess/rpc'
 import { deferred } from '../../rpc/dist/deferred.js'
 
@@ -139,6 +141,44 @@ test('a connection finishing after the shared deadline can only serve a later ca
   assert.deepEqual(await client.request('orders', 'echo', Buffer.from('next')), Buffer.from('next'))
   assert.equal(calls, 1)
 })
+
+for (const nextSelection of [false, true]) {
+  const scenario = nextSelection ? 'a newer selection' : 'the same selection chooses the replacement'
+  test(`a delayed handshake cannot restore an address after ${scenario}`, { timeout: 5_000 }, async t => {
+    const original = await startRpcServer(t, [{
+      name: 'read', mode: RpcMode.Unary, handle: () => Buffer.from('original'),
+    }])
+    const replacement = await startRpcServer(t, [{
+      name: 'read', mode: RpcMode.Unary, handle: () => Buffer.from('replacement'),
+    }])
+    const delayed = await holdServerHello(t, original.address)
+    const server = await RegistryServer.listen({ host, port: 0 })
+    t.after(() => server.close())
+    const registry = await RegistryClient.connect(server.address)
+    t.after(() => registry.close())
+    const client = createMicroClient({
+      discovery: registry.discovery, resolveTimeoutMs: 400, connectTimeoutMs: 3_000, timeoutMs: 1_000,
+    })
+    t.after(() => client.close())
+
+    await registry.discovery.register({ ...delayed.address, services: ['orders', 'billing'] })
+    const first = client.request('orders', 'read')
+    void first.catch(() => {})
+    await delayed.connected
+    if (nextSelection) await assert.rejects(first, { code: 'UNAVAILABLE' })
+    await registry.discovery.unregister({ ...delayed.address, services: ['orders'] })
+    await registry.discovery.register({ ...replacement.address, services: ['orders'] })
+    assert.deepEqual(await registry.discovery.list({ service: 'orders' }), [replacement.address])
+    if (nextSelection) await delay(250, undefined, { signal: t.signal })
+    const migrated = nextSelection ? await client.request('orders', 'read') : await first
+    assert.equal(String(migrated), 'replacement')
+
+    delayed.resume()
+    assert.equal(String(await client.request('billing', 'read')), 'original')
+    assert.equal(delayed.connections, 1)
+    assert.equal(String(await client.request('orders', 'read')), 'replacement')
+  })
+}
 
 test('discards a discovery result observed after the per-attempt deadline', async t => {
   let now = 1_000
@@ -410,6 +450,27 @@ test('the original dial can finish while speculative discovery is still pending'
   assert.deepEqual(await client.request('orders', 'echo', Buffer.from('original')), Buffer.from('original'))
   assert.ok(alternateSignal?.aborted)
   assert.equal(relay.connections, 1)
+})
+
+test('the original address can win while a replacement handshake is still pending', { timeout: 5_000 }, async t => {
+  const original = await startRpcServer(t, [{
+    name: 'read', mode: RpcMode.Unary, handle: () => Buffer.from('original'),
+  }])
+  const replacement = await startRpcServer(t, [{
+    name: 'read', mode: RpcMode.Unary, handle: () => Buffer.from('replacement'),
+  }])
+  const first = await holdServerHello(t, original.address)
+  const second = await holdServerHello(t, replacement.address)
+  const client = createMicroClient({
+    resolveTimeoutMs: 600, connectTimeoutMs: 2_000, timeoutMs: 1_000,
+    discovery: { async pick(query) { return query.exclude?.length ? second.address : first.address } },
+  })
+  t.after(() => client.close())
+
+  const response = client.request('orders', 'read')
+  await Promise.race([second.connected, response])
+  first.resume()
+  assert.equal(String(await response), 'original')
 })
 
 test('a second service can join the physical dial after the first service switches addresses', {

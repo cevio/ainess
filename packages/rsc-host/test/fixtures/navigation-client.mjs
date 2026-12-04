@@ -31,7 +31,8 @@ window.fetch = async (input, init) => {
   const signal = init?.signal ?? new AbortController().signal
   const selected = new Headers(init?.headers).get(rscSlotHeader)
   requests.push(`${url.pathname}${url.search}:${selected ?? 'page'}`)
-  const slots = selected === null ? [0, 1] : [Number(selected)]
+  const totalSlots = url.pathname === '/empty' ? 0 : 2
+  const slots = selected === null ? Array.from({ length: totalSlots }, (_, index) => index) : [Number(selected)]
   const kind = selected === null ? 'page' : 'refresh'
   const view = selected === null ? label : label + '-updated'
   /** @param {number} slot @param {'first' | 'tail'} phase */
@@ -43,7 +44,7 @@ window.fetch = async (input, init) => {
   }
   const metadata = {
     mode: /** @type {const} */ ('development'), title: label, page: url.pathname, clientEntry: '/browser.js',
-    lang: 'en', builds: [], slots, totalSlots: 2, slotStyles: slots.map(index => [`/${view}-${index}.css`]),
+    lang: 'en', builds: [], slots, totalSlots, slotStyles: slots.map(index => [`/${view}-${index}.css`]),
   }
   const stream = encodeRscNavigation(metadata, slots.map(index => {
     const first = takeGate(index, 'first')
@@ -73,8 +74,22 @@ window.fetch = async (input, init) => {
 }
 
 export const lifetime = new AbortController()
+/** @type {{
+ * select?: (page: import('@ainess/rsc-host/browser').RscHostNavigationPage) => void,
+ * compose?: (page: import('@ainess/rsc-host/browser').RscHostNavigationPage, value: unknown) => void,
+ * }} */
+export const layoutHooks = {}
 export const root = await hydrateRscHostPage({
   onRecoverableError: error => errors.push(String(error)), signal: lifetime.signal,
+  resolveLayout(page) {
+    layoutHooks.select?.(page)
+    return views => {
+      if (location.search === '?cancel-layout') lifetime.abort(new Error('Layout changed before hydration'))
+      const first = /** @type {import('react').ReactElement<{ children: unknown }> | undefined} */ (views[0])
+      layoutHooks.compose?.(page, first?.props.children)
+      return views
+    }
+  },
 })
 if (location.search === '?immediate') await root.navigate('/target?id=fast')
 

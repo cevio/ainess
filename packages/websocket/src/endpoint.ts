@@ -88,8 +88,7 @@ export interface WebSocketEndpointOptions<
   middlewares?: readonly WebSocketEndpointMiddleware<NoInfer<State>>[]
   methods?: Readonly<Record<string, WebSocketEndpointMethod<NoInfer<State>>>>
   events?: {
-    [Name in keyof Events]: {
-      schema?: Events[Name]
+    [Name in keyof Events]: SchemaOption<'schema', Events[Name]> & {
       handle(data: InferSchema<Events[Name]>, ctx: WebSocketEndpointContext<State>): MaybePromise<void>
     }
   }

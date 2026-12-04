@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import { next as hasNext, rsc as hasRsc } from './build-components.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const dist = join(root, 'dist')
@@ -87,9 +88,13 @@ async function compileNext(project, env, signal) {
 async function compileRsc(release, env, signal) {
   await runCompiler(await command('typescript', 'tsc'), ['-p', 'tsconfig.rsc.json'], env, signal)
   await runCompiler(join(root, 'scripts', 'build-rsc.mjs'), [release], env, signal)
+  const { WEB_MANIFEST } = await import('@ainess/rsc-client/manifest')
+  await access(join(release, 'rsc', WEB_MANIFEST))
 }
 
-export async function build({ development = false, rsc = false, next = false, part, signal } = {}) {
+async function buildProject({ development = false, rsc = false, next = false, part, signal } = {}) {
+  const buildNext = part ? part === 'next' : hasNext || next
+  const buildRsc = part ? part === 'rsc' : hasRsc || rsc
   const mode = development ? 'development' : 'production'
   const env = { ...process.env, NODE_ENV: mode }
   const parent = join(dist, part ? 'artifacts' : 'releases')
@@ -99,27 +104,27 @@ export async function build({ development = false, rsc = false, next = false, pa
   try {
     signal?.throwIfAborted()
     if (!part || part === 'server') await compileServer(release, env, signal)
-    if (part === 'next' || next) {
+    if (buildNext) {
       signal?.throwIfAborted()
       const { prepareNextProject } = await import('./prepare-next.mjs')
       const nextDev = development && part !== 'next'
       const project = await prepareNextProject(root, release, nextDev)
       if (!nextDev) await compileNext(project, env, signal)
     }
-    if (part === 'rsc' || rsc) await compileRsc(release, env, signal)
+    if (buildRsc) await compileRsc(release, env, signal)
     signal?.throwIfAborted()
     if (part) {
       process.stdout.write('Built ' + part + ' in ' + release + '\n')
     } else if (!development) {
       const entry = join(release, '.entry.tmp')
       const directory = './releases/' + basename(release)
-      const types = next ? '/// <reference path="' + directory + '/next/next-env.d.ts" />\n' : ''
+      const types = buildNext ? '/// <reference path="' + directory + '/next/next-env.d.ts" />\n' : ''
       const configuration = "export { default } from '" + directory + "/server/ainess.config.js'\n"
       await writeFile(entry, types + configuration, { flag: 'wx' })
       signal?.throwIfAborted()
       await rename(entry, join(dist, 'ainess.config.js'))
     }
-    return join(release, 'server', 'ainess.config.js')
+    return { entry: join(release, 'server', 'ainess.config.js'), buildNext }
   } catch (cause) {
     try {
       await rm(release, { recursive: true, force: true })
@@ -128,6 +133,11 @@ export async function build({ development = false, rsc = false, next = false, pa
     }
     throw cause
   }
+}
+
+export async function build(options) {
+  const { entry } = await buildProject(options)
+  return entry
 }
 
 async function startDevelopment(entry, args, next, signal) {
@@ -150,8 +160,8 @@ export async function runBuild(options, args = []) {
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
   try {
-    const entry = await build({ ...options, signal: cancellation.signal })
-    if (options.development && !options.part) await startDevelopment(entry, args, options.next, cancellation.signal)
+    const { entry, buildNext } = await buildProject({ ...options, signal: cancellation.signal })
+    if (options.development && !options.part) await startDevelopment(entry, args, buildNext, cancellation.signal)
   } catch (error) {
     if (!(error instanceof BuildInterrupted)) throw error
     process.exitCode = signalExitCode(error.signal)

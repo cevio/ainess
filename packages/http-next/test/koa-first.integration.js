@@ -26,6 +26,11 @@ test('koa-first forwards route misses to Next and retains an API-owned 404', { t
   const address = app.http.address()
   assert.ok(address)
   const origin = `http://127.0.0.1:${address.port}`
+  const nextOrigin = `http://localhost:${address.port}`
+  const redirect = await fetch(`${origin}/api/request-origin`, { redirect: 'manual' })
+  assert.equal(redirect.status, 307)
+  assert.deepEqual(await redirect.json(), { origin: nextOrigin })
+  assert.equal(redirect.headers.get('location'), nextOrigin + '/probe.txt')
 
   const missing = await fetch(`${origin}/probe.txt`)
   assert.equal(missing.status, 404)

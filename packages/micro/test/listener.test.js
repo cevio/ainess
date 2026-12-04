@@ -73,6 +73,37 @@ test('binds and releases a listener with a registration-only adapter', async (t)
   await rebound.close()
 })
 
+test('shares the close task when a registrar synchronously reenters it', { timeout: 2000 }, async (t) => {
+  const events = new EventEmitter()
+  const unregister = t.mock.fn(async () => { events.emit('withdrawing') })
+  const listener = await listenMicro({
+    host: address.host, services: ['demo'], methods,
+    registry: {
+      localAddress: undefined,
+      discovery: {
+        async register({ services }) { return { registered: [...services] } },
+        unregister,
+      },
+    },
+  })
+  t.after(() => listener.close())
+  const peer = await RpcPeer.connect(listener.address)
+  t.after(() => peer.close())
+  const data = Buffer.from('before shutdown')
+  assert.deepEqual(Buffer.from(await peer.request('demo.echo', data)), data)
+
+  /** @type {Promise<void> | undefined} */
+  let reentered
+  events.once('withdrawing', () => { reentered = listener.close() })
+  const withdrawing = once(events, 'withdrawing', { signal: t.signal })
+  const closing = listener.close()
+  await withdrawing
+  await closing
+  assert.equal(unregister.mock.callCount(), 1)
+  assert.equal(reentered, closing)
+  assert.equal(listener.close(), closing)
+})
+
 test('waits for the registry confirmation and unregisters before closing the listener', async (t) => {
   const app = new Context()
   const events = new EventEmitter()

@@ -22,7 +22,7 @@ pnpm start
 | `micro` | `src/controllers/echo.rpc.ts` | 运行 `pnpm check:rpc hello`，通过 Registry 发现服务并收到 `hello`。 |
 | `websocket` | `src/controllers/echo.ws.ts` | 连接 `ws://127.0.0.1:3002/ws/echo` 并发送消息。组合含 HTTP 入口时使用端口 `3000`。 |
 
-`src/models/app.model.ts` 提供 `models.app.status`，HTTP 健康检查直接调用这个 Model。`pnpm start` 通过 `ainess-start` 启动应用，用 `Ctrl+C` 等待入口和插件清理。生成项目的启动命令依赖 `@ainess/app-start`。需要额外运行独立注册中心或配置中心时可以安装完整 CLI。 [Model 装配](../model/README.md#按目录装配) · [启动命令](../app-start/README.md) · [服务命令](../cli/README.md)
+`src/models/app.model.ts` 提供 `models.app.status`，示例健康检查在收到请求时查询并调用这个操作。操作不可用时，示例健康检查返回 `503`，HTTP 与 RSC 的其他路由照常服务。可以删除示例 Model 和健康检查 Controller，再构建并启动自己的路由。`pnpm start` 通过 `ainess-start` 启动应用，用 `Ctrl+C` 等待入口和插件清理。生成项目的启动命令依赖 `@ainess/app-start`。需要额外运行独立注册中心或配置中心时可以安装完整 CLI。 [Model 装配](../model/README.md#按目录装配) · [启动命令](../app-start/README.md) · [服务命令](../cli/README.md)
 
 ## 多选装配
 
@@ -33,6 +33,8 @@ HTTP 可设 `HTTP_HOST`、`HTTP_PORT`。独立 WebSocket 可设 `WEBSOCKET_HOST`
 Micro 的注册和 `pnpm check:rpc` 共用项目根目录的 `micro-service.json`，初始服务名为创建时的项目名。修改 `package.json` 的 `name` 后继续使用原服务名。要更换注册名，编辑 `micro-service.json` 后重启服务。只部署构建产物时，将这个文件和 `package.json` 一同部署。
 
 `pnpm build` 为本次应用构建分配新的 `dist/releases/build-*`，生成服务端及所选的 RSC、Next.js 产物。全部成功后原子更新 `dist/ainess.config.js`。每个应用入口从自己的发布目录装配组件，构建失败会清理本次目录并保留上次发布。并发成功的构建各自完成，最后更新入口的一次供下次启动使用。删除 Controller 或 Model 后重建，新启动的应用从新目录加载。已经启动的进程持有旧发布，等对应进程退出后可清理旧目录。用 `pnpm run -- start --env-file .env` 在导入配置前加载环境变量。 [启动选项](../app-start/README.md#启动应用)
+
+`scripts/build-components.mjs` 记录生成项目选择的 Next 和 RSC 组件。完整的 `pnpm build`、`pnpm dev` 和从 `scripts/build.mjs` 导出调用的 `build({ signal })` 都包含该声明中的组件。原有 `--next`、`--rsc` 或程序中的 `next: true`、`rsc: true` 可显式追加组件。已有项目可以对照同组合的新模板，把 `build.mjs` 和 `build-components.mjs` 一同更新到项目的 `scripts/` 中，原命令可继续使用。
 
 编译期间收到 `SIGINT` 或 `SIGTERM` 时，构建命令等待编译子进程停止，再清理本次尚未发布的目录。取消分别返回状态码 `130` 或 `143`。入口替换完成后，本次发布可用于启动。开发应用启动后，退出信号交给应用进程，由它等待插件清理。开发命令在应用进程退出或启动失败后删除本次开发目录。
 

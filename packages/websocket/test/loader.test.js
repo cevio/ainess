@@ -5,15 +5,15 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { http, httpListener } from '@ainess/http'
+import { waitForSignal } from '@ainess/runtime/abort'
 import { websocket, websocketListener } from '@ainess/websocket'
-import { websocketHttp } from '@ainess/websocket/http'
 import { loadWebSocketRoutes, websocketRoutes } from '@ainess/websocket/loader'
 import { connectWebSocketEndpoint } from '@ainess/websocket-client'
 import { Context } from '@deepseek-ai/cordis'
 import WebSocket from 'ws'
+import { copyInstallation } from '../../runtime/test/copy-installation.js'
 
 const host = '127.0.0.1'
-const websocketModule = JSON.stringify(import.meta.resolve('@ainess/websocket'))
 
 /** @param {import('node:test').TestContext} t @param {Record<string, string>} files */
 async function fixtures(t, files) {
@@ -86,12 +86,65 @@ test('updates WebSocket while its inline directory is waiting for a service', { 
   assert.ok(app.get('websocket'))
 })
 
-test('loads .ws modules, injects their services, and retires their routes on both listeners', {
+for (const inline of [true, false]) {
+  test(`updates ${inline ? 'inline' : 'standalone'} routes before the old module finishes`, { timeout: 5_000 }, async t => {
+    const app = new Context()
+    const gate = new EventEmitter()
+    const factory = t.mock.fn()
+    gate.on('factory', factory)
+    const key = `ainess-websocket-loader-update-${inline}`
+    Reflect.set(globalThis, key, gate)
+    t.after(async () => {
+      gate.emit('continue')
+      await app.fiber.dispose()
+      Reflect.deleteProperty(globalThis, key)
+    })
+    const directory = await fixtures(t, {
+      'previous/old.ws.mjs': `
+        const gate = Reflect.get(globalThis, ${JSON.stringify(key)})
+        await new Promise(resolve => {
+          gate.once('continue', resolve)
+          gate.emit('importing')
+        })
+        gate.emit('imported')
+        export default () => { gate.emit('factory'); return {} }
+      `,
+      'replacement/new.ws.mjs': 'export default () => ({})',
+    })
+    const from = { directory: join(directory, 'previous') }
+    const to = { directory: join(directory, 'replacement') }
+    const importing = once(gate, 'importing', { signal: AbortSignal.timeout(2_000) })
+    if (!inline) await app.plugin(websocket).await()
+    const routes = inline ? app.plugin(websocket, { routes: from }) : app.plugin({
+      inject: ['websocket'],
+      apply: loadWebSocketRoutes,
+    }, from)
+    await importing
+    const updating = routes.update(inline ? { routes: to } : to)
+    await waitForSignal(Promise.resolve(updating), AbortSignal.timeout(1_500))
+    assert.throws(() => app.websocket.route('/new', {}), /already registered/)
+    const imported = once(gate, 'imported', { signal: AbortSignal.timeout(2_000) })
+    gate.emit('continue')
+    await imported
+    assert.equal(factory.mock.callCount(), 0)
+    await app.websocket.route('/old', {})()
+  })
+}
+
+test('loads and retires routes on both listeners across separate WebSocket installations', {
   timeout: 8_000,
 }, async (t) => {
+  const copy = await copyInstallation(t, new URL('../', import.meta.url))
+  /** @type {typeof import('@ainess/websocket')} */
+  const installed = await import(new URL('index.js', copy).href)
+  /** @type {typeof import('@ainess/websocket/loader')} */
+  const loader = await import(new URL('loader.js', copy).href)
+  /** @type {typeof import('@ainess/websocket/http')} */
+  const adapter = await import(new URL('http.js', copy).href)
+  assert.notEqual(installed.websocket, websocket)
   const directory = await fixtures(t, {
     '(internal)/echo/index.ws.mjs': `
-      import { defineWebSocketEndpoint } from ${websocketModule}
+      import { defineWebSocketEndpoint } from ${JSON.stringify(new URL('index.js', copy).href)}
       export default ctx => defineWebSocketEndpoint({ methods: { echo: { handle: () => ctx.get('message') } } })
     `,
     'ignored.socket.mjs': 'throw new Error("unexpected import")',
@@ -101,9 +154,9 @@ test('loads .ws modules, injects their services, and retires their routes on bot
   app.provide('message', 'through Cordis')
   await app.plugin(websocket).await()
   await app.plugin(http).await()
-  await app.plugin(websocketHttp).await()
-  const routes = await app.plugin(websocketRoutes({ directory, prefix: '/ws/', inject: ['message'] })).await()
-  await app.plugin(websocketListener, { host, port: 0 }).await()
+  const routes = await app.plugin(loader.websocketRoutes({ directory, prefix: '/ws/', inject: ['message'] })).await()
+  await app.plugin(adapter.websocketHttp).await()
+  await app.plugin(installed.websocketListener, { host, port: 0 }).await()
   await app.plugin(httpListener, { host, port: 0 }).await()
   /** @type {Promise<unknown[]>[]} */
   const closed = []

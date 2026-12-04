@@ -1,7 +1,8 @@
 import type findMyWay from 'find-my-way'
 import type { HttpMethod, HttpRouteMiddleware } from './index.js'
 
-export const registerRoute = Symbol('registerRoute')
+// Controllers can load through a separate installation of this package.
+export const registerRoute = Symbol.for('@ainess/http/register-route/v1')
 
 export type HttpRouter = findMyWay.Instance<findMyWay.HTTPVersion.V1>
 

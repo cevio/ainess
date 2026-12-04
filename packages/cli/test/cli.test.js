@@ -262,6 +262,31 @@ test('CLI starts the default ESM config and waits for SIGTERM cleanup', { timeou
   await assert.rejects(fetch(`${origin}/status`))
 })
 
+for (const [name, command] of [
+  ['full CLI', [...cli, 'start']],
+  ['lean starter', ['--', fileURLToPath(import.meta.resolve('@ainess/app-start/bin'))]],
+]) {
+  const config = ['--config-file', 'cleanup-unref.config.mjs']
+  test(`${name} waits for application cleanup without other active handles`, { timeout: 5000 }, async t => {
+    const args = [...command, ...config]
+    const child = spawnService(t, fileURLToPath(cwd), args, { ...process.env, AINESS_TEST_IDLE: 'false' })
+    let stdout = ''
+    child.child.stdout.setEncoding('utf8').on('data', part => { stdout += part })
+    assert.equal(await child.firstLine, 'application ready')
+    child.child.kill('SIGTERM')
+    assert.deepEqual(await child.closed, [0, null])
+    assert.equal(stdout, 'application ready\ncleanup completed\n')
+  })
+
+  test(`${name} stops an idle application and waits for cleanup`, { timeout: 5000 }, async () => {
+    const result = await exec(process.execPath, [...command, ...config], {
+      ...execOptions, env: { ...process.env, AINESS_TEST_IDLE: 'true' },
+    })
+    assert.equal(result.stderr, '')
+    assert.equal(result.stdout, 'application ready\ncleanup completed\n')
+  })
+}
+
 test('CLI loads --env-file before evaluating the application config', { timeout: 5000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ainess-cli-env-'))
   t.after(() => rm(directory, { recursive: true, force: true }))

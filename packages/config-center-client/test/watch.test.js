@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict'
-import { EventEmitter, once } from 'node:events'
+import { EventEmitter, on, once } from 'node:events'
 import test from 'node:test'
 import { readConfigValue, watchConfig } from '@ainess/config-center-client'
 import { configMessageFrames, configWatchMethod, encodeConfigMessage } from '@ainess/config-center-client/protocol'
-import { RpcMode, RpcServer } from '@ainess/rpc'
+import { registry } from '@ainess/registry-client'
+import { RpcCallIdsExhaustedError, RpcError, RpcMode, RpcServer } from '@ainess/rpc'
 import { Context } from '@deepseek-ai/cordis'
+import {
+  decodeRegistryMessage, encodeRegistryMessage, parsePickQuery, registryMethods,
+} from '../../registry-shared/dist/index.js'
+import { MessageModem } from '../../rpc/dist/modem.js'
+import { MAX_CALL_ID } from '../../rpc/dist/wire.js'
 
 const namespace = 'example'
 const path = ['count']
@@ -49,6 +55,248 @@ async function startWatch(t) {
     options: { address: server.address, subscriptions },
     publish: () => updates.emit('publish'),
   }
+}
+
+test('checks independent initial deadlines before and after parsing on a shared watch', { timeout: 5_000 }, async t => {
+  const { app, options, publish } = await startWatch(t)
+  let now = 1_000
+  t.mock.method(performance, 'now', () => now)
+  const valid = app.plugin(watchConfig('valid', { ...options, initialTimeoutMs: 5_000, parse(snapshot) {
+    const count = readCount(snapshot)
+    if (count === 1) now += 1_000
+    return count
+  } }))
+  const shortParser = t.mock.fn(readCount)
+  const short = app.plugin(watchConfig('short', { ...options, initialTimeoutMs: 1_000, parse: shortParser }))
+  const slowParser = t.mock.fn((/** @type {import('@ainess/config-center-client').ConfigSnapshot} */ snapshot) => {
+    now += 500
+    return readCount(snapshot)
+  })
+  const slow = app.plugin(watchConfig('slow', { ...options, initialTimeoutMs: 1_500, parse: slowParser }))
+  const [, beforeParse, afterParse] = await Promise.allSettled([valid.await(), short.await(), slow.await()])
+  assert.deepEqual([beforeParse.status, afterParse.status], ['rejected', 'rejected'])
+  assert.equal(shortParser.mock.callCount(), 0)
+  assert.equal(slowParser.mock.callCount(), 1)
+  for (const result of [beforeParse, afterParse]) {
+    assert.equal(result.status, 'rejected')
+    assert.equal(result.reason.code, 'DEADLINE_EXCEEDED')
+  }
+  assert.equal(app.get('short'), undefined)
+  assert.equal(app.get('slow'), undefined)
+
+  /** @type {import('@ainess/config-center-client').WatchedConfig<number>} */
+  const view = app.get('valid')
+  assert.equal(view.initial, 1)
+  const events = new EventEmitter()
+  view.onChange(value => { events.emit('changed', value) })
+  const changed = once(events, 'changed', { signal: t.signal })
+  publish()
+  assert.deepEqual(await changed, [2])
+})
+
+test('a timed-out parser on a replayed snapshot detaches from the shared watch', { timeout: 5_000 }, async t => {
+  const { app, options, publish } = await startWatch(t)
+  await app.plugin(watchConfig('valid', { ...options, parse: readCount })).await()
+  let now = 1_000
+  t.mock.method(performance, 'now', () => now)
+  const parse = t.mock.fn((/** @type {import('@ainess/config-center-client').ConfigSnapshot} */ snapshot) => {
+    now += 1_000
+    return readCount(snapshot)
+  })
+  const expired = app.plugin(watchConfig('expired', { ...options, initialTimeoutMs: 1_000, parse }))
+  await assert.rejects(expired.await(), { code: 'DEADLINE_EXCEEDED' })
+  await expired.dispose()
+  assert.equal(app.get('expired'), undefined)
+  /** @type {import('@ainess/config-center-client').WatchedConfig<number>} */
+  const valid = app.get('valid')
+  const events = new EventEmitter()
+  valid.onChange(value => { events.emit('changed', value) })
+  const changed = once(events, 'changed', { signal: t.signal })
+  publish()
+  assert.deepEqual(await changed, [2])
+  assert.equal(parse.mock.callCount(), 1)
+})
+
+test('keeps projection order after a path reappears and the watch reconnects', { timeout: 5_000 }, async (t) => {
+  const events = new EventEmitter()
+  let watches = 0
+  const server = await RpcServer.listen({
+    host: '127.0.0.1', port: 0,
+    methods: [{
+      name: configWatchMethod,
+      mode: RpcMode.ServerStream,
+      async *handle({ signal }) {
+        const resume = ++watches > 1
+        const updates = on(events, 'publish', { signal })
+        const settings = { namespace, values: [{ path: ['first'], value: 1 }, { path: ['second'], value: 2 }] }
+        const shared = { namespace: 'shared', values: [{ path: ['limit'], value: 10 }] }
+        try {
+          yield* configMessageFrames(encodeConfigMessage({
+            type: 'snapshot', epoch: resume ? 'second' : 'first', revision: 1,
+            configs: resume ? [settings, shared] : [shared, { ...settings, values: settings.values.toReversed() }],
+          }))
+          for await (const [message] of updates) {
+            if (!message) return
+            yield* configMessageFrames(encodeConfigMessage(message))
+          }
+        } catch (error) {
+          if (!signal.aborted) throw error
+        } finally {
+          await updates.return?.()
+        }
+      },
+    }],
+  })
+  const app = new Context()
+  t.after(async () => {
+    await app.fiber.dispose()
+    await server.close()
+  })
+  await app.plugin(watchConfig('order', {
+    address: server.address,
+    subscriptions: [{ namespace, paths: [['first'], ['second']] }, { namespace: 'shared', paths: [['limit']] }],
+    parse(snapshot) {
+      events.emit('parsed', snapshot.epoch)
+      return new Map(snapshot.configs.map(config => [config.namespace,
+        new Map(config.values.map(entry => [entry.path[0], entry.value])),
+      ]))
+    },
+    onError() {},
+  })).await()
+  /** @type {import('@ainess/config-center-client').WatchedConfig<Map<string, Map<string, unknown>>>} */
+  const view = app.get('order')
+  /** @param {ReadonlyMap<string, Map<string, unknown>>} value */
+  const entries = (value) => Array.from(value, ([name, fields]) => [name, [...fields]])
+  const initial = entries(view.initial)
+  const updates = /** @type {ReturnType<typeof entries>[]} */ ([])
+  view.onChange(value => { updates.push(entries(value)) })
+
+  for (const [index, change] of [
+    { op: 'delete', path: ['first'] },
+    { op: 'set', path: ['first'], value: 1 },
+  ].entries()) {
+    const parsed = once(events, 'parsed', { signal: t.signal })
+    events.emit('publish', { type: 'delta', epoch: 'first', revision: index + 2, namespace, changes: [change] })
+    assert.deepEqual(await parsed, ['first'])
+  }
+  const reconnected = once(events, 'parsed', { signal: t.signal })
+  events.emit('publish', null)
+  assert.deepEqual(await reconnected, ['second'])
+  const shared = ['shared', [['limit', 10]]]
+  const full = [[namespace, [['first', 1], ['second', 2]]], shared]
+  assert.deepEqual({ initial, updates, latest: entries(view.latest()) }, {
+    initial: full,
+    updates: [[[namespace, [['second', 2]]], shared], full],
+    latest: full,
+  })
+})
+
+test('waits for Registry call ID rotation when starting a configuration view', { timeout: 5_000 }, async (t) => {
+  const { app, options } = await startWatch(t)
+  const events = new EventEmitter()
+  let resume = () => {}
+  const releasing = new Promise(resolve => { resume = () => resolve(undefined) })
+  const server = await RpcServer.listen({ host: '127.0.0.1', port: 0, methods: [{
+    name: registryMethods.pick,
+    mode: RpcMode.Unary,
+    async handle({ data }) {
+      if (parsePickQuery(decodeRegistryMessage(data)).service === 'held') {
+        events.emit('holding')
+        await releasing
+        return encodeRegistryMessage(null)
+      }
+      return encodeRegistryMessage(options.address)
+    },
+  }] })
+  t.after(() => server.close())
+  await app.plugin(registry, { address: server.address }).await()
+  const control = app.registryClient
+  const holding = once(events, 'holding', { signal: t.signal })
+  const held = control.discovery.pick({ service: 'held' })
+  try {
+    await Promise.race([holding, held])
+    const nextCallId = Object.getOwnPropertyDescriptor(MessageModem.prototype, 'nextCallId')?.get
+    assert.ok(nextCallId)
+    const exhaust = t.mock.getter(MessageModem.prototype, 'nextCallId', /** @this {MessageModem} */ function () {
+      const next = nextCallId.call(this)
+      return next === 3 ? MAX_CALL_ID : next
+    })
+    try {
+      assert.deepEqual(await control.discovery.pick({ service: 'configured' }), options.address)
+    } finally {
+      exhaust.mock.restore()
+    }
+
+    const reported = once(events, 'reported', { signal: t.signal })
+    const started = app.plugin(watchConfig('count', {
+      subscriptions,
+      parse: readCount,
+      initialTimeoutMs: 3_000,
+      onError: (error) => { events.emit('reported', error) },
+    })).await()
+    await Promise.race([reported, started])
+    const [error] = await reported
+    assert.ok(error instanceof RpcCallIdsExhaustedError)
+    resume()
+    assert.equal(await held, null)
+    await started
+    assert.equal(app.get('count').initial, 1)
+  } finally {
+    resume()
+  }
+})
+
+test('fails the first snapshot immediately when Registry sends a remote resource rejection', {
+  timeout: 5_000,
+}, async (t) => {
+  const pick = t.mock.fn(() => { throw new RpcError('RESOURCE_EXHAUSTED', 'Registry capacity reached') })
+  const server = await RpcServer.listen({ host: '127.0.0.1', port: 0, methods: [{
+    name: registryMethods.pick,
+    mode: RpcMode.Unary,
+    handle: pick,
+  }] })
+  const app = new Context()
+  t.after(async () => {
+    await app.fiber.dispose()
+    await server.close()
+  })
+  await app.plugin(registry, { address: server.address }).await()
+  await assert.rejects(app.plugin(watchConfig('count', { subscriptions, parse: readCount })).await(), {
+    code: 'RESOURCE_EXHAUSTED', message: 'Registry capacity reached',
+  })
+  assert.equal(pick.mock.callCount(), 1)
+})
+
+for (const cancelled of [0, 1, 2]) {
+  test(`notifies the same callback once while any registration remains (${cancelled} cancelled)`, {
+    timeout: 5_000,
+  }, async (t) => {
+    const { app, options, publish } = await startWatch(t)
+    const fiber = app.plugin(watchConfig('count', { ...options, parse: readCount }))
+    await fiber.await()
+    /** @type {import('@ainess/config-center-client').WatchedConfig<number>} */
+    const view = app.get('count')
+    const listener = t.mock.fn()
+    const cancelFirst = view.onChange(listener)
+    const cancelSecond = view.onChange(listener)
+    if (cancelled > 0) {
+      cancelFirst()
+      cancelFirst()
+    }
+    if (cancelled > 1) cancelSecond()
+
+    const events = new EventEmitter()
+    view.onChange(value => { events.emit('changed', value) })
+    const changed = once(events, 'changed', { signal: t.signal })
+    publish()
+    assert.deepEqual(await changed, [2])
+    assert.equal(listener.mock.callCount(), cancelled === 2 ? 0 : 1)
+
+    await fiber.dispose()
+    cancelFirst()
+    cancelSecond()
+    assert.throws(() => view.onChange(listener), { name: 'AbortError' })
+  })
 }
 
 test('owns parsed plain values before exposing an immutable startup snapshot', { timeout: 5_000 }, async (t) => {

@@ -53,6 +53,7 @@ async function createBuildFixture(t, configuration) {
   await symlink(dirname(require.resolve('typescript/package.json')), join(cwd, 'node_modules/typescript'), 'junction')
   await Promise.all(['build.mjs', 'build-server.mjs'].map(script =>
     copyFile(new URL(script, scripts), join(cwd, 'scripts', script))))
+  await writeFile(join(cwd, 'scripts/build-components.mjs'), 'export const next = false\nexport const rsc = false\n')
   await writeFile(join(cwd, 'package.json'), '{"type":"module"}\n')
   await writeFile(join(cwd, 'src/ainess.config.ts'), configuration)
   await writeFile(join(cwd, 'tsconfig.json'), JSON.stringify({

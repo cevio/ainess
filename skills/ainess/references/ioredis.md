@@ -153,6 +153,10 @@ await running.stop()
 
 TypeScript 应用将业务服务类型合并进 Cordis 的 `Context`。目录装配先校验定义再注册，出现错误时启动失败并回滚。各条目独立等待自己的依赖，消费插件用定义的 `serviceKey` 等待该条目就绪。条目失活时拒绝新操作，向回源发出取消信号，并等待已接收的操作结束。
 
+同一 Node.js 运行环境中，可从不同的同版本安装加载 `defineCache()` 和 `caches`。调用 `resolve()` 时传入该目录装配实际注册的定义对象。
+
+启动中用 `Fiber.update()` 切换缓存目录时，旧模块可以继续求值，新目录独立完成装配。旧装配跳过后续定义。
+
 日常读缓存用 `read`，只查看现有缓存用 `get`。数据源提交新值后，可用 `refresh` 主动回源或用 `invalidate` 删除条目。冷读先取租约再复查主节点，仍然缺失才回源。刷新和失效共用该租约，原子校验持有者后更新 Redis。等待当前回源时受租约的重试次数限制。丢锁信号传给回源函数，旧持有者的迟到写入由 Redis 拒绝。
 
 在已有插件中创建单个句柄时，可直接使用 `createRedisCache(ctx.ioredis, options)`，回源签名为 `load(params, signal)`。命名空间、TTL、编解码与租约选项见包手册。 [缓存工厂及选项](https://github.com/cevio/ainess/blob/main/packages/ioredis/README.md#redis-缓存) · [Framework 装配](framework.md)

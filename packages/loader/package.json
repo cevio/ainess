@@ -1,6 +1,6 @@
 {
   "name": "@ainess/loader",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "publishConfig": {
     "access": "public"
   },
@@ -16,6 +16,7 @@
     "build": "tsc"
   },
   "dependencies": {
+    "@ainess/runtime": "workspace:*",
     "glob": "14.0.6"
   }
 }

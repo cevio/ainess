@@ -155,6 +155,89 @@ test('closing the Host releases a paused action response without waiting for its
   assert.deepEqual(calls.map(call => call.closes), [1, 1])
 })
 
+for (const stage of ['authorization', 'opening', 'first byte']) {
+  test(`closing the Host ends an action waiting for its ${stage}`, { timeout: 5_000 }, async t => {
+    const build = await artifact(t, 'first')
+    const app = new Context()
+    const caller = new AbortController()
+    let markEntered = () => {}
+    let resume = () => {}
+    let markClosed = () => {}
+    const entered = new Promise(resolve => { markEntered = () => resolve(undefined) })
+    const opening = new Promise(resolve => { resume = () => resolve(undefined) })
+    const closed = new Promise(resolve => { markClosed = () => resolve(undefined) })
+    /** @type {AbortSignal | undefined} */
+    let providerSignal
+    let invokes = 0
+    let closes = 0
+    await app.plugin(http).await()
+    const host = await mountRscHostRenderer(app.http, {
+      assetsPath: prefix,
+      builds: [{ ...build, functions: {
+        async invoke({ body, signal }) {
+          invokes++
+          for await (const _chunk of body) { /* Complete the ordinary request body before waiting. */ }
+          providerSignal = signal
+          if (stage === 'opening') {
+            markEntered()
+            await opening
+          }
+          return {
+            flight: (async function* () {
+              if (stage === 'first byte') {
+                markEntered()
+                await opening
+              }
+              yield Buffer.from('0:"saved"\n')
+            })(),
+            async close() {
+              closes++
+              markClosed()
+            },
+          }
+        },
+      } }],
+      action: { path: '/actions', async authorize() {
+        if (stage === 'authorization') {
+          markEntered()
+          await opening
+        }
+        return null
+      } },
+    })
+    t.after(async () => {
+      resume()
+      caller.abort()
+      await host.close()
+      await app.fiber.dispose()
+    })
+    await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+    const address = app.http.address()
+    assert.ok(address)
+    const response = fetch(`http://127.0.0.1:${address.port}/actions`, {
+      method: 'POST', body: '[]', headers: { 'X-Ainess-Rsc-Function': 'catalog/first/save' }, signal: caller.signal,
+    }).then(async response => {
+      await response.text()
+      return response.status
+    }, error => error)
+    await entered
+    await host.close()
+    const outcome = await Promise.race([response, delay(500, 'pending', { ref: false })])
+    assert.equal(providerSignal?.aborted, stage === 'authorization' ? undefined : true)
+    assert.equal(caller.signal.aborted, false)
+    assert.equal(outcome, 404)
+    assert.equal(closes, stage === 'first byte' ? 1 : 0)
+    resume()
+    if (stage === 'authorization') {
+      await opening
+      assert.equal(invokes, 0)
+    } else {
+      await closed
+      assert.equal(closes, 1)
+    }
+  })
+}
+
 /** @param {string} label */
 function result(label) {
   return {

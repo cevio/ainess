@@ -15,7 +15,7 @@
 - [@ainess/cli ainess 命令、环境文件和 ESM 应用启动、注册中心、配置中心及进程信号](packages/cli/README.md)
 - [@ainess/create 组合 HTTP、RSC、Next.js、Micro 与 WebSocket，生成带 Model 的项目](packages/create/README.md)
 - [@ainess/http Koa 中间件、HTTP 路由、插件内 Controller 目录装配和请求取消](packages/http/README.md)
-- [@ainess/http-next 同一监听器上的 Ainess API、Next.js 和开发态重启](packages/http-next/README.md)
+- [@ainess/http-next 同一监听器上的 Ainess API、Next.js 和进程重启边界](packages/http-next/README.md)
 - [@ainess/rsc 独立 React Server Components 构建加载与 Server Functions，通过 Worker 和 Micro 输出 Flight](packages/rsc/README.md)
 - [@ainess/rsc-build 命名 React 入口和 Server Functions 的独立构建](packages/rsc-build/README.md)
 - [@ainess/rsc-site-build 编译 Controller TSX、布局和客户端资产并发布 RSC 站点目录](packages/rsc-site-build/README.md)

@@ -103,6 +103,51 @@ test('pushes a multi-file snapshot and sends only changed selections to each sub
   await assert.rejects(first.request('config.set', Buffer.from('{}')), { code: 'NOT_FOUND' })
 })
 
+test('encodes equal delta projections once per revision across separate watch connections', { timeout: 5000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'ainess-config-center-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await publish(directory, 'catalog', 'settings: { enabled: true }\nlimit: 1\n')
+  const server = await listen(t, { directory, debounceMs: 20 })
+  const peers = await Promise.all(Array.from({ length: 3 }, () => RpcPeer.connect(server.address)))
+  t.after(async () => { await Promise.all(peers.map(peer => peer.close())) })
+
+  const first = subscribe(peers[0], [{ namespace: 'catalog', paths: [['settings'], ['limit']] }])
+  const snapshot = await receive(first)
+  assert.equal(snapshot.type, 'snapshot')
+  assert.deepEqual(snapshot.configs[0].values.map(({ path }) => path), [['settings'], ['limit']])
+  const slow = subscribe(peers[1], [{ namespace: 'catalog', paths: [['limit'], ['settings']] }])
+  const reordered = await receive(slow)
+  assert.equal(reordered.type, 'snapshot')
+  assert.deepEqual(reordered.configs[0].values.map(({ path }) => path), [['limit'], ['settings']])
+  const distinct = subscribe(peers[2], [{ namespace: 'catalog', paths: [['limit']] }])
+  assert.equal((await receive(distinct)).type, 'snapshot')
+
+  const stringify = t.mock.method(JSON, 'stringify')
+  const delivered = []
+  for (const limit of [2, 3]) {
+    const enabled = limit === 3
+    await publish(directory, 'catalog', `settings: { enabled: ${enabled} }\nlimit: ${limit}\n`)
+    const [full, partial] = await Promise.all([receive(first), receive(distinct)])
+    assert.equal(full.type, 'delta')
+    assert.equal(partial.type, 'delta')
+    assert.equal(partial.revision, full.revision)
+    assert.deepEqual(full.changes, [
+      { op: 'set', path: ['settings'], value: { enabled } },
+      { op: 'set', path: ['limit'], value: limit },
+    ])
+    assert.deepEqual(partial.changes, full.changes.slice(1))
+    delivered.push(full)
+  }
+  for (const full of delivered) assert.deepEqual(await receive(slow), full)
+  stringify.mock.restore()
+
+  for (const { revision } of delivered) {
+    const calls = stringify.mock.calls.filter(({ arguments: [value] }) =>
+      value?.type === 'delta' && value.namespace === 'catalog' && value.revision === revision)
+    assert.equal(calls.length, 2, `delta encodings at revision ${revision}`)
+  }
+})
+
 test('retires the old namespace when only the configuration filename case changes', { timeout: 2500 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'ainess-config-center-'))
   t.after(() => rm(directory, { recursive: true, force: true }))

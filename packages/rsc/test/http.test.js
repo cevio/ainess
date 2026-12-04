@@ -46,6 +46,52 @@ test('HTTP changes a route parameter into one render request and cancels it on d
   }
 })
 
+test('HTTP stops waiting for a Flight renderer and closes its late stream', { timeout: 5_000 }, async t => {
+  const app = new Context()
+  const owner = new AbortController()
+  let markEntered = () => {}
+  let resume = () => {}
+  let markClosed = () => {}
+  const entered = new Promise(resolve => { markEntered = () => resolve(undefined) })
+  const opening = new Promise(resolve => { resume = () => resolve(undefined) })
+  const closed = new Promise(resolve => { markClosed = () => resolve(undefined) })
+  let closes = 0
+  await app.plugin(http).await()
+  t.after(async () => {
+    resume()
+    await app.fiber.dispose()
+  })
+  app.http.route('GET', '/flight', createRscFlightHandler({
+    async render() {
+      markEntered()
+      await opening
+      return {
+        flight: (async function* () { yield Buffer.from('0:"ready"\n') })(),
+        async close() {
+          closes++
+          markClosed()
+        },
+      }
+    },
+  }, () => ({ target: { moduleId: 'catalog', buildId: 'one', entryId: 'item' },
+    input: null, context: null, signal: owner.signal,
+  })))
+  await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+  const address = app.http.address()
+  assert.ok(address)
+  const response = fetch(`http://127.0.0.1:${address.port}/flight`).then(async response => {
+    await response.text()
+    return response.status
+  })
+  await entered
+  owner.abort()
+  assert.equal(await Promise.race([response, setTimeout(500, 'pending', { ref: false })]), 404)
+  assert.equal(closes, 0)
+  resume()
+  await closed
+  assert.equal(closes, 1)
+})
+
 test('HTTP serves only the manifest’s public files under an application-owned prefix', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'ainess-rsc-http-'))
   t.after(() => rm(directory, { recursive: true, force: true }))

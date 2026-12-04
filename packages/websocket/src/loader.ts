@@ -1,8 +1,7 @@
 import { isPromise } from 'node:util/types'
 import { importModules, parseFileRoute, scanModules, type LoadModulesOptions, type ModuleFile } from '@ainess/loader'
-import { captureFiberScope, normalizeInject } from '@ainess/runtime/cordis'
+import { captureFiberScope, normalizeInject, watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
-import { registerRoute } from './route.js'
 import type { WebSocketRoute } from './types.js'
 
 export type WebSocketRouteModule<State = undefined> = (ctx: Context) => WebSocketRoute<State>
@@ -78,9 +77,7 @@ export async function loadWebSocketRoutes(
 
   const stopWatching = ctx.effect(function* () {
     yield cancel
-    yield ctx.on('internal/plugin', (changed) => {
-      if (scope.owns(changed) && changed.uid === null) cancel()
-    })
+    yield watchStartupInterruption(ctx, cancel)
     yield ctx.on('internal/service', (name) => {
       if (dependencies.has(name) && ctx.reflect._getImpl(name) !== dependencies.get(name)) cancel()
     })
@@ -111,8 +108,8 @@ export async function loadWebSocketRoutes(
       check()
       const [module] = await importModules([file], (value) => {
         if (typeof value !== 'function') throw new TypeError('The default export must be a WebSocket route factory')
-        return value as (ctx: Context) => unknown
-      }, signal)
+        return value as WebSocketRouteModule
+      }, signal, { stopWaitingOnAbort: true })
       modules.push({ path, file: file.relativePath, factory: module.value })
     }
     const routes = modules.map(({ path, file, factory }) => {
@@ -135,7 +132,7 @@ export async function loadWebSocketRoutes(
       for (const { file, path, endpoint } of routes) {
         check()
         try {
-          yield ctx.websocket[registerRoute](path, endpoint)
+          yield ctx.websocket.route(path, endpoint)
         } catch (cause) {
           throw sourceError(file, cause)
         }

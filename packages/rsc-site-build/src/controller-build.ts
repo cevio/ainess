@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { dirname, extname, relative, sep } from 'node:path'
+import { dirname, extname, normalize, relative, sep } from 'node:path'
 import { resolveHttpFileRoute } from '@ainess/http/controllers'
 import { scanModules } from '@ainess/loader'
 import type { RscModuleEntry } from '@ainess/rsc-build'
-import { build, type Loader, type PluginBuild } from 'esbuild'
+import { nodeExternalRequires } from '@ainess/rsc-build/node-esm'
+import { build, type Loader, type Metafile, type PluginBuild } from 'esbuild'
 import { parseSync, Visitor, visitorKeys, type BindingPattern, type ImportDeclaration, type JSXElement,
   type Node, type ParamPattern, type Program, type Span } from 'oxc-parser'
 
@@ -356,9 +357,7 @@ export async function compileControllers(
   const entries = new Map<string, RscModuleEntry>()
   const plans = new Map(files.map(file => {
     const { path } = resolveHttpFileRoute(file.stem, { source: file.relativePath })
-    return [file.absolutePath, {
-      output: file.stem + '.controller', path, pages: new Set<string>(),
-    }] as const
+    return [file.absolutePath, { output: file.stem + '.controller', path }] as const
   }))
   if (new Set([...plans.values()].map(plan => plan.output)).size !== plans.size) {
     throw new TypeError('Multiple Controller source files produce the same output path')
@@ -376,35 +375,73 @@ export async function compileControllers(
     signal?.throwIfAborted()
     return result
   }
-  await build({
+  const pagesByModule = new Map<string, Set<string>>()
+  const { metafile } = await build({
     absWorkingDir: root, outdir, platform: 'node', format: 'esm', target: 'node22', jsx: 'automatic',
     bundle: true, splitting: true, packages: 'external', chunkNames: 'chunks/[name]-[hash]',
+    metafile: true, absPaths: ['metafile'],
     entryPoints: [...plans].map(([file, plan]) => ({ in: file, out: plan.output })),
-    plugins: [{
+    plugins: [nodeExternalRequires(), {
       name: 'ainess-web-controllers',
       setup(builder) {
-        builder.onLoad({ filter: /\.controller\.[cm]?[jt]sx?$/, namespace: 'file' }, async ({ path }) => {
-          const plan = plans.get(path)
-          if (!plan) return
+        builder.onLoad({ filter: /\.(?:[cm]?[jt]s|[jt]sx)$/, namespace: 'file' }, async args => {
+          if (args.with.type !== undefined) return
+          const { path, suffix } = args
           const text = await readFile(path, { encoding: 'utf8', signal })
+          const loader = extname(path).slice(1).replace(/^[cm]/, '') as Loader
+          const resolveDir = dirname(path)
           const calls = pageCalls(path, text)
-          if (!calls.length) return
+          if (!calls.length) return { contents: text, loader, resolveDir }
+          const pages = new Set<string>()
           const edits = await Promise.all(calls.map(async call => {
             const { id, source, exportName } = await resolvePage(builder, root, path, text, call, isServerPage)
             entries.set(id, { source, exportName })
-            plan.pages.add(id)
+            pages.add(id)
             const target = JSON.stringify({ ...identity, entryId: id })
             return { start: call.argument.start, end: call.argument.end, value: `${target}, ${propsExpression(text, call)}` }
           }))
+          pagesByModule.set(normalize(path + suffix), pages)
           const contents = unusedPageImports(path, applyEdits(text, edits), new Set(calls.map(call => call.local)))
-          const loader = extname(path).slice(1).replace(/^[cm]/, '') as Loader
-          return { contents, loader, resolveDir: dirname(path) }
+          return { contents, loader, resolveDir }
         })
       },
     }],
   })
   if (!entries.size) throw new TypeError('No Controller renderPage(request, <ImportedPage />) calls were found')
-  const pages = [...plans.values()].flatMap(({ path, pages }) =>
-    [...pages].sort().map(entryId => ({ path, entryId })))
+  const pages = projectPages(plans, metafile.outputs, pagesByModule)
   return { entries, pages }
+}
+
+function projectPages(
+  plans: ReadonlyMap<string, { readonly path: string }>,
+  outputs: Metafile['outputs'],
+  pagesByModule: ReadonlyMap<string, ReadonlySet<string>>,
+) {
+  const chunks = new Map(Object.entries(outputs).map(([path, record]) => [normalize(path), record]))
+  const controllerChunks = new Map<string, string>()
+  for (const [path, { entryPoint }] of chunks) {
+    if (entryPoint && path.endsWith('.js')) controllerChunks.set(normalize(entryPoint), path)
+  }
+  const pagesByRoute = new Map<string, Set<string>>()
+  for (const [entry, { path }] of plans) {
+    let pages = pagesByRoute.get(path)
+    if (!pages) pagesByRoute.set(path, pages = new Set())
+    const source = normalize(entry)
+    for (const id of pagesByModule.get(source) ?? []) pages.add(id)
+    const entryChunk = controllerChunks.get(source)
+    if (!entryChunk) continue
+    // Output imports also describe the chunks produced from esbuild's glob-style dynamic imports.
+    const reachable = new Set([entryChunk])
+    for (const file of reachable) {
+      const chunk = chunks.get(file)
+      if (!chunk) continue
+      for (const input of Object.keys(chunk.inputs)) {
+        for (const id of pagesByModule.get(normalize(input)) ?? []) pages.add(id)
+      }
+      for (const dependency of chunk.imports) {
+        if (!dependency.external) reachable.add(normalize(dependency.path))
+      }
+    }
+  }
+  return [...pagesByRoute].flatMap(([path, ids]) => [...ids].sort().map(entryId => ({ path, entryId })))
 }

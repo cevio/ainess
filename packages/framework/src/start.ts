@@ -1,4 +1,5 @@
 import { addAbortListener } from 'node:events'
+import { deadlineAfter, deadlineReached } from '@ainess/runtime'
 import { Context, type Fiber, type FiberState } from '@deepseek-ai/cordis'
 import type { PluginEntry, RunningApp } from './index.js'
 
@@ -28,28 +29,37 @@ export async function startApp(config: StartupConfig, signal?: AbortSignal): Pro
   const entries: MountedPlugin[] = []
   const { startupTimeoutMs } = config
   let startup = signal
+  let checkStartup = () => signal?.throwIfAborted()
   let timeout: ReturnType<typeof setTimeout> | undefined
   if (startupTimeoutMs !== undefined) {
+    const deadlineAt = deadlineAfter(startupTimeoutMs)
     const deadline = new AbortController()
-    startup = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal
-    timeout = setTimeout(() => {
-      deadline.abort(timeoutError(startupTimeoutMs, [...plugins, ...entries]))
-    }, startupTimeoutMs)
+    const timedSignal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal
+    startup = timedSignal
+    const expire = () => {
+      if (!timedSignal.aborted) deadline.abort(timeoutError(startupTimeoutMs, [...plugins, ...entries]))
+    }
+    timeout = setTimeout(expire, startupTimeoutMs)
+    checkStartup = () => {
+      if (deadlineReached(deadlineAt)) expire()
+      timedSignal.throwIfAborted()
+    }
   }
   let entryScope: Fiber | undefined
   let stopping: Promise<void> | undefined
-  const stop = () => stopping ??= disposeApp(ctx, entryScope)
+  const stop = () => stopping ??= Promise.resolve().then(() => disposeApp(ctx, entryScope))
 
   try {
-    mountPlugins(ctx, config.plugins, plugins, startup)
+    mountPlugins(ctx, config.plugins, plugins, checkStartup)
+    checkStartup()
     if (config.entries.length) {
       entryScope = ctx.plugin({ name: 'app-entries', apply() {} }).ctx.fiber
     }
-    while (!plugins.every(isActive)) await waitForActivation(ctx, plugins, startup)
-    if (entryScope) mountPlugins(entryScope.ctx, config.entries, entries, startup)
+    while (!plugins.every(isActive)) await waitForActivation(ctx, plugins, checkStartup, startup)
+    if (entryScope) mountPlugins(entryScope.ctx, config.entries, entries, checkStartup)
     const mounted = [...plugins, ...entries]
-    while (!mounted.every(isActive)) await waitForActivation(ctx, mounted, startup)
-    startup?.throwIfAborted()
+    while (!mounted.every(isActive)) await waitForActivation(ctx, mounted, checkStartup, startup)
+    checkStartup()
     return { ctx, stop }
   } catch (error) {
     try {
@@ -71,10 +81,10 @@ function mountPlugins(
   ctx: Context,
   configured: readonly ConfiguredPlugin[],
   mounted: MountedPlugin[],
-  signal?: AbortSignal,
+  checkStartup: () => void,
 ): void {
   for (const { path, entry } of configured) {
-    signal?.throwIfAborted()
+    checkStartup()
     try {
       const fiber = entry.mount(ctx).ctx.fiber
       if (fiber === ctx.fiber || fiber.parent.fiber !== ctx.fiber) {
@@ -87,8 +97,10 @@ function mountPlugins(
   }
 }
 
-async function waitForActivation(ctx: Context, plugins: readonly MountedPlugin[], signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted()
+async function waitForActivation(
+  ctx: Context, plugins: readonly MountedPlugin[], checkStartup: () => void, signal?: AbortSignal,
+): Promise<void> {
+  checkStartup()
   const byFiber = new Map(plugins.map((item) => [item.fiber, item]))
   let unsubscribe: ReturnType<Context['on']> | undefined
   let abort: ReturnType<typeof addAbortListener> | undefined
@@ -122,7 +134,8 @@ function timeoutError(milliseconds: number, plugins: readonly MountedPlugin[]): 
     const missing = Object.keys(fiber.inject).filter((name) => fiber.ctx.get(name) === undefined)
     return missing.length ? `${path} (missing ${missing.join(', ')})` : path
   })
-  return new Error(`Application startup timed out after ${milliseconds} ms waiting for ${waiting.join(', ')}`)
+  const message = `Application startup timed out after ${milliseconds} ms`
+  return new Error(waiting.length ? `${message} waiting for ${waiting.join(', ')}` : message)
 }
 
 async function disposeApp(ctx: Context, entryScope?: Fiber): Promise<void> {

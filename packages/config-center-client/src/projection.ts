@@ -7,16 +7,27 @@ export function configSelections(request: ConfigWatchRequest): ReadonlyMap<strin
   ]))
 }
 
-function checkPaths(entries: readonly { path: ConfigPath }[], selected: ReadonlySet<string> | undefined): void {
-  if (!selected) throw new TypeError('Configuration message contains an unsubscribed namespace')
-  const seen = new Set<string>()
-  for (const { path } of entries) {
-    const key = configPathKey(path)
-    if (!selected.has(key) || seen.has(key)) {
+function indexSelectedPaths<T extends { path: ConfigPath }>(
+  entries: readonly T[], selected: ReadonlySet<string>,
+): Map<string, T> {
+  const indexed = new Map<string, T>()
+  for (const entry of entries) {
+    const key = configPathKey(entry.path)
+    if (!selected.has(key) || indexed.has(key)) {
       throw new TypeError('Configuration message contains an unsubscribed or repeated path')
     }
-    seen.add(key)
+    indexed.set(key, entry)
   }
+  return indexed
+}
+
+function orderedValues(selected: ReadonlySet<string>, values: ReadonlyMap<string, ConfigEntry>): ConfigEntry[] {
+  const ordered: ConfigEntry[] = []
+  for (const key of selected) {
+    const value = values.get(key)
+    if (value) ordered.push(value)
+  }
+  return ordered
 }
 
 function freezeSnapshot(snapshot: ConfigSnapshot): ConfigSnapshot {
@@ -33,13 +44,14 @@ export function initialSnapshot(
   selected: ReadonlyMap<string, ReadonlySet<string>>,
 ): ConfigSnapshot {
   if (snapshot.configs.length !== selected.size) throw new TypeError('Incomplete configuration snapshot')
-  const seen = new Set<string>()
-  for (const { namespace, values } of snapshot.configs) {
-    if (seen.has(namespace)) throw new TypeError('Repeated configuration namespace')
-    seen.add(namespace)
-    checkPaths(values, selected.get(namespace))
-  }
-  return freezeSnapshot(snapshot)
+  const byNamespace = new Map(snapshot.configs.map(({ namespace, values }) => [namespace, values]))
+  if (byNamespace.size !== snapshot.configs.length) throw new TypeError('Repeated configuration namespace')
+  const configs = Array.from(selected, ([namespace, paths]) => {
+    const values = byNamespace.get(namespace)
+    if (!values) throw new TypeError('Configuration message contains an unsubscribed namespace')
+    return { namespace, values: orderedValues(paths, indexSelectedPaths(values, paths)) }
+  })
+  return freezeSnapshot({ ...snapshot, configs })
 }
 
 export function applyConfigDelta(
@@ -50,19 +62,20 @@ export function applyConfigDelta(
   if (snapshot.epoch !== delta.epoch || delta.revision <= snapshot.revision || !delta.changes.length) {
     throw new TypeError('Unexpected configuration delta version or empty batch')
   }
-  checkPaths(delta.changes, selected.get(delta.namespace))
+  const paths = selected.get(delta.namespace)
+  if (!paths) throw new TypeError('Configuration message contains an unsubscribed namespace')
+  const changes = indexSelectedPaths(delta.changes, paths)
   const configs = snapshot.configs.map((config) => {
     if (config.namespace !== delta.namespace) return config
     const values = new Map(config.values.map((entry) => [configPathKey(entry.path), entry]))
-    for (const change of delta.changes) {
-      const key = configPathKey(change.path)
+    for (const [key, change] of changes) {
       if (change.op === 'delete') values.delete(key)
       else {
         const entry: ConfigEntry = Object.freeze({ path: change.path, value: change.value })
         values.set(key, entry)
       }
     }
-    return { namespace: config.namespace, values: [...values.values()] }
+    return { namespace: config.namespace, values: orderedValues(paths, values) }
   })
   return freezeSnapshot({ ...snapshot, revision: delta.revision, configs })
 }

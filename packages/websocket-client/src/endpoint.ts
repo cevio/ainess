@@ -1,4 +1,4 @@
-import { isTimerDelay } from '@ainess/runtime'
+import { deadlineAfter, deadlineReached, isTimerDelay } from '@ainess/runtime'
 import {
   decodeWebSocketFrame,
   encodeWebSocketFrame,
@@ -51,6 +51,7 @@ interface CallOutput {
 
 interface PendingCall extends CallOutput {
   readonly id: string
+  readonly deadlineAt: number
   cleanup(): void
 }
 
@@ -155,6 +156,10 @@ export function connectWebSocketEndpoint(
     call.fail(error)
   }
 
+  function expire(call: PendingCall) {
+    fail(call, new WebSocketEndpointError('DEADLINE_EXCEEDED'), true)
+  }
+
   function disconnect(error = new WebSocketEndpointError('DISCONNECTED')) {
     const pending = [...calls.values()]
     calls.clear()
@@ -196,11 +201,10 @@ export function connectWebSocketEndpoint(
     assertOpen()
     const controller = new AbortController()
     const abort = () => fail(call, cancellation(), true)
-    const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
-      fail(call, new WebSocketEndpointError('DEADLINE_EXCEEDED'), true)
-    }, timeoutMs)
+    const deadlineAt = deadlineAfter(timeoutMs)
+    const timer = timeoutMs === undefined ? undefined : setTimeout(() => expire(call), timeoutMs)
     const call: PendingCall = {
-      ...output, id,
+      ...output, id, deadlineAt,
       cleanup() {
         clearTimeout(timer)
         signal?.removeEventListener('abort', abort)
@@ -260,16 +264,20 @@ export function connectWebSocketEndpoint(
           const fail = call.remoteError ?? call.fail
           fail(error)
         }
-      } else if (frame.type === 'chunk' && call.chunk) {
-        if (!call.chunk(frame.data, sizeForAdmission(message))) {
+        return
+      }
+      if (frame.type === 'result' ? call.chunk : !call.chunk) {
+        throw new WebSocketEndpointError('PROTOCOL_ERROR', 'Response does not match the call mode')
+      }
+      if (deadlineReached(call.deadlineAt)) return expire(call)
+      if (frame.type === 'chunk') {
+        const bytes = sizeForAdmission(message)
+        if (deadlineReached(call.deadlineAt)) return expire(call)
+        if (!call.chunk!(frame.data, bytes)) {
           fail(call, new WebSocketEndpointError('RESOURCE_EXHAUSTED', 'WebSocket response buffer limit exceeded'), true)
         }
-      } else if (frame.type === 'end' && call.chunk) {
-        if (retire(call)) call.complete(undefined)
-      } else if (frame.type === 'result' && !call.chunk) {
-        if (retire(call)) call.complete(frame.data)
-      } else {
-        throw new WebSocketEndpointError('PROTOCOL_ERROR', 'Response does not match the call mode')
+      } else if (retire(call)) {
+        call.complete(frame.type === 'result' ? frame.data : undefined)
       }
     } catch (cause) {
       const error = new WebSocketEndpointError('PROTOCOL_ERROR', 'Invalid WebSocket response', { cause })

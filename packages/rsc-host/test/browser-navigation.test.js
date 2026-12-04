@@ -62,6 +62,48 @@ test('the browser host reconciles concurrent page and slot navigation', { timeou
     assert.deepEqual(remaining, { owned: false, print: true })
   })
 
+  await t.test('stops hydration when layout preparation cancels the request', async () => {
+    await page.goto(origin + '/initial?cancel-layout')
+    const result = await page.evaluate(async url => {
+      try {
+        const { root } = /** @type {NavigationFixture} */ (await import(url))
+        root.unmount()
+        return 'hydrated'
+      } catch (error) {
+        return String(error)
+      }
+    }, module)
+    assert.equal(result, 'Error: Layout changed before hydration')
+  })
+
+  for (const stage of ['empty page layout selection', 'page layout composition', 'slot layout composition']) {
+    await t.test(`keeps the displayed page when ${stage} cancels the update`, async () => {
+      await page.goto(origin + '/initial')
+      const shown = await page.evaluate(async ({ url, stage }) => {
+        const { root, visible, styles, layoutHooks } = /** @type {NavigationFixture} */ (await import(url))
+        await visible('previous-0previous-1')
+        const caller = new AbortController()
+        const reason = new Error('Layout cancelled the update')
+        layoutHooks.select = page => {
+          if (stage === 'empty page layout selection' && page.path === '/empty') caller.abort(reason)
+        }
+        layoutHooks.compose = (page, value) => {
+          if ((stage === 'page layout composition' && page.path === '/target') ||
+            (stage === 'slot layout composition' && value === 'target-updated-0')) caller.abort(reason)
+        }
+        const pending = stage === 'slot layout composition'
+          ? root.refreshSlot(0, '/initial?id=target', { signal: caller.signal })
+          : root.navigate(stage === 'empty page layout selection' ? '/empty?id=target' : '/target?id=target',
+            { signal: caller.signal })
+        const originalReason = await pending.then(() => false, error => error === reason)
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        return { originalReason, text: document.getElementById('ainess-rsc-root')?.textContent,
+          title: document.title, styles: styles() }
+      }, { url: module, stage })
+      assert.deepEqual(shown, { originalReason: true, text: 'previous-0previous-1', title: 'Previous', styles: ['/app.css'] })
+    })
+  }
+
   await t.test('immediate cached navigation preserves hydration', async () => {
     await page.goto(origin + '/initial?immediate')
     const errors = await page.evaluate(async url => {

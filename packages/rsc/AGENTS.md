@@ -17,6 +17,7 @@
 - Micro 渲染适配把打开渲染器及读取 Flight 期间的 `RscRenderError` 映射为 `NOT_FOUND`，其他错误沿用 RPC 的错误处理。
 - Server Functions 使用独立的调用契约。引用绑定模块、构建和公开函数 ID，已加载的服务端入口按清单分发。浏览器调用器由每个解码器显式注入。HTTP 宿主在读取请求体前完成授权，提供方校验参数和应用权限。Worker 与 Micro 传递调用参数的字节和结果 Flight，框架只在消费响应时启动函数，取消按同一调用信号传递。
 - HTTP 函数处理器在发送首个 Flight 字节前识别不同包实例的 `RscFunctionError`。Worker 和 Micro 的提供方派发也识别不同包实例的 `RscFunctionError` 和 `RscRenderError`。跨实例识别要求 Error 对象具有自身的错误名称和已声明的错误码。
+- HTTP Flight 和函数处理器复用 `@ainess/runtime/abort`，请求取消时结束对请求准备、提供方开流及函数首个有效 Flight 字节的等待。迟到的流由 HTTP 适配释放一次，提供方继续管理自己的工作并可响应取消信号。
 - HTTP 函数处理器用同一个信号控制调用及结果流，该信号接受请求断开和可选宿主取消。读取未完成的上传时，取消会关闭原生请求以结束等待。处理器在判定首个 Flight 字节前跳过空块，空流正常结束仍是成功响应。Worker 函数响应首次读取时发送一次消费通知，后续字节沿原生可传输流流控。Worker 和 Micro 读取与清理均失败时，完成清理后通过流报告读取错误。Worker 的 `close()` 仍可读取清理结果。
 - `src/flight/build-codecs.ts` 提供包内构建函数，生成词法作用域内绑定模块加载器的 React 解码器。项目运行时直接消费生成产物。React 运行时和可选接入包由宿主提供，esbuild 仅用于包构建。
 - 包级测试覆盖构建校验、真实 React 编解码、Worker、HTTP、Registry/TCP、慢流和并发。`@ainess/rsc-build` 的浏览器集成测试覆盖实际独立构建、SSR、水合与两种传输。

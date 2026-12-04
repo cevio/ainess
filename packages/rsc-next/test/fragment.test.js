@@ -177,6 +177,33 @@ test('bounds all Flight bytes including trailing rows and releases the renderer'
   assert.equal(source.received?.signal?.aborted, true)
 })
 
+for (const cleanup of ['throws', 'rejects']) {
+  test(`reports the primary SSR fragment failure when cleanup ${cleanup}`, async () => {
+    for (const flightFailure of [undefined, new Error('Flight read failed')]) {
+      const cleanupFailure = new Error('Fragment cleanup failed')
+      let closed = 0
+      const source = {
+        async render() {
+          return {
+            flight: (async function* () {
+              if (flightFailure) throw flightFailure
+              yield Buffer.from('0:"hello"\n')
+            })(),
+            close() {
+              closed++
+              if (cleanup === 'throws') throw cleanupFailure
+              return Promise.reject(cleanupFailure)
+            },
+          }
+        },
+      }
+      await assert.rejects(prepareRscNextFragment(source, request, { id: 'listing' }),
+        error => error === (flightFailure ?? cleanupFailure))
+      assert.equal(closed, 1)
+    }
+  })
+}
+
 test('abort closes an open renderer if its Flight next call is stalled', async () => {
   const controller = new AbortController()
   const entered = deferred()

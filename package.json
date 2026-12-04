@@ -7,7 +7,7 @@
   },
   "scripts": {
     "build": "pnpm -r run build",
-    "test": "pnpm run build && tsc -p tsconfig.test.json && node --test 'packages/*/test/**/*.test.js' && pnpm -r --if-present run test:integration"
+    "test": "pnpm run build && tsc -p tsconfig.test.json && node --test --test-concurrency=4 'packages/*/test/**/*.test.js' && pnpm -r --if-present run test:integration"
   },
   "devDependencies": {
     "@ainess/registry-server": "workspace:*",

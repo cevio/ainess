@@ -68,6 +68,8 @@ export default defineApp({
 | --- | --- |
 | `dir?: string` | Next.js 项目路径，默认 `process.cwd()`。应用放在子目录时传绝对路径或明确管理工作目录。 |
 | `dev?: boolean` | 是否启用开发态，默认 `process.env.NODE_ENV === 'development'`。 |
+| `publicOrigin?: string` | 反向代理对外提供的 HTTP 或 HTTPS 源站，例如 `https://pages.example.com:8443`。应只包含协议、主机和可选端口。省略时使用共享 HTTP 监听器的实际地址和端口。 |
+| `shouldForwardUpgrade?: (request: IncomingMessage) => boolean` | 应用同步声明哪些其余 WebSocket 请求由 Next rewrite 接管。省略时 Next 只接管开发态 HMR。 |
 | `HttpNextOptions` | `routing` 默认 `'prefix'`，`apiPrefix` 必填。API 前缀下的请求由 Ainess 处理，其余直接进入 Next.js。 |
 | `HttpNextKoaFirstOptions` | `routing: 'koa-first'`，省略 `apiPrefix`，混用时立即抛出 `TypeError`。Koa 先处理，由它判断是否回退 Next.js。 |
 
@@ -77,14 +79,26 @@ export default defineApp({
 
 ## 开发与生产
 
-- 适配器等待 `next.prepare()`，随后 HTTP 插件绑定端口。若初始化期间取消，HTTP 先结束等待，Next 初始化返回时回收该实例。Next.js 管理 App Router、RSC、Server Actions、静态资源与 HMR。Next 在首次处理自己的 HTTP 请求时注册原生 Upgrade 回调，适配器通过 `PreparedHttp.onUpgrade` 转交共享监听器上未被业务协议处理器认领的连接。通过 `websocketHttp` 装配业务 WebSocket 也使用此端口。 [WebSocket 挂载](../websocket/README.md#挂载到-http)
-- 准备失败时尝试关闭 Next runtime。停止应用时由 HTTP 先排空并关闭连接，再关闭 Next runtime。
-- 开发编译器拥有进程级资源，应用以新进程完成开发态重启。使用 `ainess start` 时，进程收到退出信号后清理监听器与根 Fiber，再退出。程序入口先等待 `listener.dispose()` 和 `app.fiber.dispose()`，结束旧进程后由进程管理器启动新进程。
+- HTTP 先绑定端口，再初始化 Next。直连时适配器用实际地址初始化 Next，端口 `0` 采用系统分配的值。通配监听地址使用 `localhost` 生成 URL，Next 也会把回环 IP 规范化为 `localhost`。反向代理部署显式传入 `publicOrigin`。适配器用它配置 Next 请求 URL，以及交给 Next 的 `X-Forwarded-Proto`、`X-Forwarded-Host` 和 `X-Forwarded-Port`，使浏览器发往对外地址的同源 Server Action 使用相同的地址。保持 Next 的 `experimental.trustHostHeader` 为默认值，以使用适配器配置的地址。
+- 包装 `httpNext()` 时用 `(...args) => prepareNext(...args)` 转发绑定能力。仅转发前三个参数且传入尚未绑定的 Server 时，沿用 Next 的默认地址。`publicOrigin` 也可用于这样的包装。
+- HTTP 在 `next.prepare()` 完成后开始处理业务请求。若初始化期间取消，HTTP 结束等待并关闭已绑定的端口，Next 初始化返回时回收该实例。Next.js 管理 App Router、RSC、Server Actions、静态资源与 HMR。Next 在首次处理自己的 HTTP 请求时注册原生 Upgrade 回调。通过 `websocketHttp` 装配的业务 WebSocket 优先接管连接。同端口上的开发态 HMR 使用 Next 已加载的 `basePath` 或 `assetPrefix`，其余未接管的 Upgrade 由 HTTP 返回 `404`。 [WebSocket 挂载](../websocket/README.md#挂载到-http)
+- 同一个 Node.js 进程内，`httpNext()` 按 Next 使用的绝对项目路径协调初始化。同一路径正在准备或已成功准备时，再次初始化会直接报错。端口绑定失败时，释放占用端口后可在原进程重试。Next 准备失败时适配器也会释放项目路径，Next 已缓存的错误需要修正配置后在新进程启动。Next 成功准备后，路径占用持续到进程退出，包括正常停止或随后的启动取消。
+- 停止应用时由 HTTP 先排空并关闭连接，再关闭 Next runtime。不同项目路径仍可在同进程分别初始化。Next 的 `instrumentation` 注册和其他进程状态由上游共用。开发与生产的替代实例在新进程初始化，切换顺序由应用决定。直接复用同一监听地址时，先等旧监听释放。由独立入口分发请求时，可在不同内部端口启动新实例，等它就绪后切换入口，再排空旧实例。`ainess start` 收到退出信号后等待监听器和根 Fiber 清理再退出。
 - 生产前先构建实际项目。快速开始中的 `web` 目录可在应用根运行 `pnpm exec next build web`，然后用 `NODE_ENV=production pnpm exec ainess start` 启动。
 - 使用同一 Node 运行环境的 Server Component 或 Route Handler 时，可把 `getHttpRequestSignal()` 传给支持取消的调用。该入口来自 `@ainess/http/request-signal`，由共享监听器建立请求上下文。 [请求取消](../http/README.md#请求取消)
 
+升级已有 Next WebSocket rewrite 时，在 `httpNext()` 中显式声明它接管的请求。例如，Next 配置中已有将 `/socket` 转发到 WebSocket 服务的 rewrite 时，可使用以下接线。回调在 Next 原生 Upgrade 回调就绪、业务处理器与 HMR 均未接管时执行。返回 `true` 后连接交给 Next，由对应 rewrite 处理。
+
+```js
+const prepare = httpNext({
+  dir: './web',
+  routing: 'koa-first',
+  shouldForwardUpgrade: request => request.url?.split('?', 1)[0] === '/socket',
+})
+```
+
 ## 验证
 
-在仓库根目录运行 `pnpm test`，或 `pnpm build` 后运行 `pnpm --filter @ainess/http-next test:integration`。真实 Next 项目验证两种分流、RSC、Server Action、请求取消、HMR 和业务 WebSocket 的同端口收发及清理，也验证开发态在新进程复用同一端口。
+在仓库根目录运行 `pnpm test`，或 `pnpm build` 后运行 `pnpm --filter @ainess/http-next test:integration`。真实 Next 项目验证两种分流、RSC、Server Action、请求取消、业务 WebSocket 和显式 rewrite 的同端口收发与清理，也验证开发态 HMR 前缀和在新进程复用同一端口。
 
-需要验证生产渲染时，先运行 `pnpm --filter @ainess/http-next exec next build test/fixtures/web` 构建同一夹具，再运行 `AINESS_TEST_NEXT_PRODUCTION=1 pnpm --filter @ainess/http-next test:integration`。生产模式的测试会跳过开发态重启用例。 [前缀分流测试](test/http-next.integration.js) · [Koa 优先测试](test/koa-first.integration.js) · [重启测试](test/dev-restart.integration.js)
+需要验证生产渲染时，先运行 `pnpm --filter @ainess/http-next exec next build test/fixtures/web` 构建同一夹具，再运行 `AINESS_TEST_NEXT_PRODUCTION=1 pnpm --filter @ainess/http-next test:integration`。生产用例覆盖同路径并发和停机后拒绝、失败后重试，以及新进程复用同一端口。 [前缀分流测试](test/http-next.integration.js) · [Koa 优先测试](test/koa-first.integration.js) · [重启测试](test/dev-restart.integration.js)

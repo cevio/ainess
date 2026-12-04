@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { dirname, relative, sep } from 'node:path'
 import { unescape } from 'node:querystring'
 import type { Plugin } from 'esbuild'
+import { defaultModuleResolution } from './default-resolution.js'
 
 const localCss = 'ainess-rsc-local-css'
 const cssAsset = 'ainess-rsc-css-asset'
@@ -16,12 +17,12 @@ function localUrl(url: string) {
 export function rscStyles(root: string, moduleId: string, buildId: string, signal?: AbortSignal): Plugin {
   // esbuild derives its local names from the input filename. Both targets must see the same logical filename.
   const originals = new Map<string, string>()
-  const resolving = Symbol()
   return {
     name: 'ainess-rsc-styles',
     setup(builder) {
       builder.onResolve({ filter: /.*/ }, async args => {
-        if (args.pluginData === resolving || (args.namespace !== 'file' && args.namespace !== localCss)) return
+        if (args.pluginData === defaultModuleResolution ||
+          (args.namespace !== 'file' && args.namespace !== localCss)) return
         const asset = args.kind === 'url-token'
         const cssUrl = asset || args.kind === 'import-rule'
         if (cssUrl && /^(?:[/#?]|[a-z][a-z\d+.-]*:)/i.test(args.path)) {
@@ -30,7 +31,7 @@ export function rscStyles(root: string, moduleId: string, buildId: string, signa
         const url = cssUrl ? localUrl(args.path) : undefined
         const resolved = await builder.resolve(url?.path ?? args.path, {
           kind: args.kind, resolveDir: args.resolveDir, namespace: 'file',
-          importer: originals.get(args.importer) ?? args.importer, with: args.with, pluginData: resolving,
+          importer: originals.get(args.importer) ?? args.importer, with: args.with, pluginData: defaultModuleResolution,
         })
         if (url) resolved.suffix = url.suffix
         if (resolved.errors.length || resolved.external || resolved.namespace !== 'file') return resolved

@@ -81,7 +81,7 @@ export async function loadHttpControllers(
       signal.throwIfAborted()
       if (typeof value !== 'function') throw new TypeError('The default export must be a controller factory')
       return value as (ctx: Context) => unknown
-    }, signal)
+    }, signal, { stopWaitingOnAbort: true })
     const routes: {
       file: string
       path: string

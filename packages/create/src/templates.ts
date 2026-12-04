@@ -47,15 +47,14 @@ async function renderPackage(name: string, selected: Selection, registry?: strin
   const packageVersions = (names: readonly string[]) =>
     Object.fromEntries([...new Set(names)].sort().map(dependency => [dependency, resolved.get(dependency)]))
 
-  const buildOptions = (next ? ' --next' : '') + (rsc ? ' --rsc' : '')
   const scripts: Record<string, string> = {
-    build: buildApp + buildOptions,
+    build: buildApp,
     'build:server': web ? 'node scripts/build-server.mjs' : buildApp,
   }
   if (next) scripts['build:next'] = 'node scripts/build-next.mjs'
   if (rsc) scripts['build:rsc'] = 'node scripts/build-rsc.mjs'
   scripts.start = web ? `cross-env NODE_ENV=production ${startApp}` : startApp
-  if (web) scripts.dev = buildApp + ' --dev' + buildOptions + ' --'
+  if (web) scripts.dev = buildApp + ' --dev --'
   if (selected.has('micro')) scripts['check:rpc'] = 'node scripts/rpc-echo.mjs'
   return json({
     name,
@@ -132,6 +131,7 @@ function renderReadme(name: string, selected: Selection): string {
 export async function renderProjectFiles(name: string, selected: Selection, registry?: string) {
   const files: Record<string, string> = {
     'package.json': await renderPackage(name, selected, registry),
+    'scripts/build-components.mjs': `export const next = ${selected.has('next')}\nexport const rsc = ${selected.has('rsc')}\n`,
     'tsconfig.json': renderTsconfig(selected),
     'README.md': renderReadme(name, selected),
   }

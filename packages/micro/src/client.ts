@@ -63,6 +63,7 @@ interface Route {
   service: string
   endpoints: Map<Endpoint, RouteEndpoint>
   pending?: Promise<void>
+  selectionGeneration?: symbol
   failure?: { error: unknown; retryAt: number }
   staleRetryAt?: number
 }
@@ -565,8 +566,16 @@ class Client implements MicroClient {
 
   async #select(route: Route): Promise<void> {
     const { service } = route
+    const generation = route.selectionGeneration = Symbol()
     route.staleRetryAt = undefined
     const lifetime = this.#lifetime.signal
+    let confirmed = false
+    const confirm = (candidate: RouteEndpoint, now: number) => {
+      if (confirmed || lifetime.aborted || route.selectionGeneration !== generation) return
+      confirmed = true
+      candidate.expiresAt = now + this.#routeTtlMs
+      candidate.staleUntil = candidate.expiresAt + this.#staleRouteMs
+    }
     const deadlineAt = performance.now() + this.#resolveTimeoutMs
     const timeout = AbortSignal.timeout(this.#resolveTimeoutMs)
     const resolution = AbortSignal.any([lifetime, timeout])
@@ -641,7 +650,7 @@ class Client implements MicroClient {
       const selectedAt = performance.now()
       if (candidate.breaker?.allows(selectedAt) === false) continue
       if (endpoint.retryAt <= selectedAt && [...endpoint.connections].some(available)) {
-        this.#confirmRoute(candidate, selectedAt)
+        confirm(candidate, selectedAt)
         return
       }
       const half = Math.max(1, Math.floor(remaining() / 2))
@@ -650,9 +659,7 @@ class Client implements MicroClient {
       const signal = cutoff ? AbortSignal.any([selection, cutoff]) : selection
       const dial = this.#connect(endpoint)
       // Confirm the promised route before waking a pending alternate selection.
-      void dial.then(() => {
-        if (!lifetime.aborted) this.#confirmRoute(candidate, performance.now())
-      }, () => {})
+      void dial.then(() => confirm(candidate, performance.now()), () => {})
       const connect = () => waitForSignal(dial, signal)
       try {
         await (this.#onTiming ? this.#measure({ phase: 'connect', service, attempt }, connect) : connect())
@@ -714,11 +721,6 @@ class Client implements MicroClient {
       endpoint.routes.add(route)
     }
     return endpoint
-  }
-
-  #confirmRoute(candidate: RouteEndpoint, now: number): void {
-    candidate.expiresAt = now + this.#routeTtlMs
-    candidate.staleUntil = candidate.expiresAt + this.#staleRouteMs
   }
 
   async #connect(endpoint: Endpoint): Promise<void> {

@@ -67,7 +67,10 @@ export async function hydrateRscHostPage(options: RscHostHydrationOptions = {}):
   const path = payload.pagePath ?? url.pathname
   const resolveLayout = options.resolveLayout ?? (() => options.layout)
   const layout = resolveLayout({ path, url, clientEntry: payload.clientEntry ?? '' })
-  const hydrated = hydrateRoot(root, composePage(views, layout), { onRecoverableError })
+  signal.throwIfAborted()
+  const content = composePage(views, layout)
+  signal.throwIfAborted()
+  const hydrated = hydrateRoot(root, content, { onRecoverableError })
   return attachRscHostNavigation({
     root: hydrated, document, lifetime, signal, applyImportMap, layout: resolveLayout, decode: decoder,
     initial: { path, url, layout, views, slotStyles: payload.slotStyles ?? views.map(() => []),

@@ -51,7 +51,7 @@ try {
 - 每个 `<namespace>.config.yaml` 文件提供一个 YAML 映射。命名空间保留目录条目中的文件名大小写，仅改变大小写也会删除旧命名空间并添加新命名空间。配置值使用 JSON 兼容的标量、数组和映射，单文件限 1 MiB。默认目录不存在时由 Server 创建。
 - 在同一目录写好临时文件，再原子重命名为目标文件。Server 对目录事件做合并与重读，定期按文件元数据对账。读取或解析失败时保留最近的有效文件快照，确认文件被删除后提交删除。无已提交快照的文件在首份投影中提供空值列表。
 - `config.watch` 接受多个命名空间的路径订阅。连接后先发送当前快照，再发送逐文件的 `delta`。订阅 `['a', 'b']` 时，子字段变化会发送完整的 `a.b`。删除使用 `delete`，显式空值通过 `set` 携带 `null`。
-- 每次实际配置变更产生一个全局修订号。每条流收到自己的路径投影，修订号可以跳跃。发送积压达到 64 条或 8 MiB 的有界队列时结束该连接，Client 重新发现并取得新快照。心跳只在流空闲时发送。
+- 每次实际配置变更产生一个全局修订号。每条流收到自己的路径投影，修订号可以跳跃。同一修订内顺序和内容相同的增量只编码一次，每条流独立计算队列积压。如果下一条消息会使积压超过 64 条或 `8 MiB + 4` 字节，Server 关闭该流所在的连接，Client 重新发现并取得新快照。心跳只在流空闲时发送。
 - 服务面向可互相访问的内部网络。Registry 连接仍决定实际可选的 IPv4 路由，Docker 内部服务可使用同一可达容器网络。端口发布和跨网络回连需要部署层提供可达地址。 [Docker 桥接网络](https://docs.docker.com/engine/network/drivers/bridge/)
 
 Server 使用 `@ainess/micro` 和 `@ainess/registry-client` 负责监听与登记，通过 `@ainess/rpc` 提供流。帧和消息类型由 `@ainess/config-center-shared` 维护。YAML 解析和差异计算分别用 `yaml` 与 `fast-json-patch`。 [YAML 配置选项](https://eemeli.org/yaml/#options) · [差异计算](https://github.com/Starcounter-Jack/JSON-Patch#jsonpatchcomparedocument1-document2-invertible)

@@ -4,11 +4,13 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { createMicroClient, micro } from '@ainess/micro'
 import { loadMicroControllers, microControllers } from '@ainess/micro/controllers'
 import { registry, RegistryClient } from '@ainess/registry-client'
 import { RegistryServer } from '@ainess/registry-server'
 import { RpcMode, RpcServer } from '@ainess/rpc'
+import { waitForSignal } from '@ainess/runtime/abort'
 import { Context } from '@deepseek-ai/cordis'
 
 const host = '127.0.0.1'
@@ -76,6 +78,56 @@ test('updates Micro while its inline directory is waiting for a service', { time
   await fiber.update({ registry }, true)
   assert.ok(app.get('micro'))
   assert.equal(close.mock.callCount(), 1)
+})
+
+test('updates the inline Micro directory while the superseded module still evaluates', {
+  timeout: 5_000,
+}, async (t) => {
+  const gate = new EventEmitter()
+  const key = 'ainess-micro-loader:update-directory'
+  Reflect.set(globalThis, key, gate)
+  const factory = t.mock.fn()
+  const later = t.mock.fn()
+  gate.on('old-factory', factory)
+  gate.on('later-import', later)
+  const before = await fixture(t, {
+    'a.rpc.mjs': `const gate = Reflect.get(globalThis, ${JSON.stringify(key)})
+      await new Promise(resolve => {
+        gate.once('continue', resolve)
+        gate.emit('importing')
+      })
+      export default () => {
+        gate.emit('old-factory')
+        return { mode: 0, handle: ({ data }) => data }
+      }`,
+    'b.rpc.mjs': `Reflect.get(globalThis, ${JSON.stringify(key)}).emit('later-import')
+      ${unary}`,
+  })
+  const after = await fixture(t, { 'new.rpc.mjs': unary })
+  const server = await RegistryServer.listen({ host, port: 0 })
+  const app = new Context()
+  t.after(async () => {
+    gate.emit('continue')
+    await app.fiber.dispose()
+    await server.close()
+    Reflect.deleteProperty(globalThis, key)
+  })
+
+  const importing = once(gate, 'importing', { signal: t.signal })
+  const fiber = app.plugin(micro, { registry: server.address, controllers: { directory: before } })
+  await importing
+  const updating = Promise.resolve(fiber.update({ registry: server.address, controllers: { directory: after } }, true))
+  try {
+    await waitForSignal(updating.then(() => fiber.await()), AbortSignal.timeout(1_000))
+    assert.deepEqual(app.microControllers.map(({ name }) => name), ['new'])
+  } finally {
+    const evaluation = import(pathToFileURL(join(before, 'a.rpc.mjs')).href)
+    gate.emit('continue')
+    await Promise.all([updating.catch(() => {}), evaluation])
+  }
+  assert.equal(factory.mock.callCount(), 0)
+  assert.equal(later.mock.callCount(), 0)
+  assert.deepEqual(app.microControllers.map(({ name }) => name), ['new'])
 })
 
 test('publishes methods after controller dependencies are available and removes them on disposal', async (t) => {

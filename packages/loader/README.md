@@ -36,7 +36,7 @@ for (const { file, value } of tasks) {
 | --- | --- |
 | `scanModules(options)` | 扫描并返回 `Promise<readonly ModuleFile[]>`。可先检查路径、排序后的清单或筛选需要导入的文件。 |
 | `resolveModuleFiles(options, relativePaths)` | 只检查清单列出的路径，按清单顺序返回符合相同后缀及普通文件规则的 `ModuleFile[]`。 |
-| `importModules(files, decode, signal?)` | 按输入顺序导入并解码。`decode(value: unknown, file: ModuleFile)` 可同步或异步返回 `T`。返回 `Promise<readonly { file: ModuleFile; value: T }[]>`。 |
+| `importModules(files, decode, signal?, options?)` | 按输入顺序导入并解码。`decode(value: unknown, file: ModuleFile)` 可同步或异步返回 `T`。返回 `Promise<readonly { file: ModuleFile; value: T }[]>`。 |
 | `loadModules(options, decode)` | 组合全量扫描与导入。全部候选都需要加载时直接调用。 |
 
 `LoadModulesOptions` 的 `directory` 是工作目录相对路径、绝对路径或 `file:` URL。`suffix` 是非空字面文件名后缀，如 `task`，匹配 `.<suffix><extension>`。`extensions` 接受字符串数组，默认 `['.js', '.mjs']`。传入自定义数组会替换默认值，格式错误时抛出 `TypeError`。扫描只收集普通文件，大小写敏感，包含隐藏目录并跳过目录内的符号链接。目录不存在、根路径是文件或目录读取失败时会拒绝。
@@ -49,7 +49,7 @@ for (const { file, value } of tasks) {
 
 `scanModules()` 只读目录。需要在执行模块前校验整批路径时，先扫描，校验后再用 `importModules()` 处理选定的文件。导入会执行模块顶层代码，并遵循 Node 的 ESM 缓存语义。把注册、连接和其他可清理的资源交给消费方，便于在导入或解码失败后回收。缺少默认导出、导入失败或解码失败时，错误带文件相对路径和 `cause`。
 
-可选的 `AbortSignal` 由调用方控制。中止时 `importModules()` 会等正在执行的原生导入或解码结束，跳过后续步骤，并用信号的原因拒绝整个任务。
+可选的 `AbortSignal` 由调用方控制。中止时 `importModules()` 默认等待正在执行的导入或解码结束，跳过后续步骤，并用信号的原因拒绝整个任务。热切换入口可传入第四个参数 `{ stopWaitingOnAbort: true }` 立即结束等待。已开始的原生导入或解码仍会完成，其结果或错误由 Loader 观察，跳过余下的解码和导入。资源和注册应由调用方的生命周期管理。
 
 ## 文件路由
 

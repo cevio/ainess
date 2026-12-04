@@ -1,5 +1,4 @@
 import { readFile } from 'node:fs/promises'
-import { isBuiltin } from 'node:module'
 import { dirname, extname } from 'node:path'
 import type { Loader, Plugin, PluginBuild } from 'esbuild'
 import { parseSync, Visitor, type ExpressionStatement, type Node, type Program, type StaticExport } from 'oxc-parser'
@@ -7,32 +6,20 @@ import { parseSync, Visitor, type ExpressionStatement, type Node, type Program, 
 const sourceFilter = /\.[cm]?[jt]sx?$/
 const implementationNamespace = 'ainess-rsc-function-implementation'
 const requireNamespace = 'ainess-rsc-external-require'
-const nodeRequire = 'ainess-rsc:node-require'
 
-function linkExternalModules(builder: PluginBuild, browserSharedModules?: ReadonlySet<string>): void {
-  const node = builder.initialOptions.platform === 'node'
-  const exact = builder.initialOptions.platform === 'browser' ? browserSharedModules : undefined
+function linkBrowserExternalModules(builder: PluginBuild, exact?: ReadonlySet<string>): void {
   const peers = builder.initialOptions.external ?? []
   const browserExports = exact
     ? "Object.hasOwn(peer, 'module.exports') ? peer['module.exports'] : peer"
     : 'peer.default ?? peer'
-  builder.onResolve({ filter: /^[^./]/ }, ({ kind, path, namespace }) => {
-    if (namespace === requireNamespace && path === nodeRequire) return { path, namespace }
+  builder.onResolve({ filter: /^[^./]/ }, ({ kind, path }) => {
     if (kind !== 'require-call' && !exact) return
     const external = exact ? exact.has(path) : peers.some(peer => path === peer || path.startsWith(peer + '/'))
-    if (kind === 'require-call' && (external || (node && isBuiltin(path)))) {
-      return { path, namespace: requireNamespace }
-    }
+    if (kind === 'require-call' && external) return { path, namespace: requireNamespace }
     if (exact && external) return { path, external: true }
   })
   builder.onLoad({ filter: /.*/, namespace: requireNamespace }, ({ path }) => {
-    if (path === nodeRequire) {
-      return { contents: `import { createRequire } from 'node:module'; export default createRequire(import.meta.url)` }
-    }
-    const id = JSON.stringify(path)
-    const contents = node
-      ? `import load from '${nodeRequire}'; module.exports = load(${id})`
-      : `import * as peer from ${id}; module.exports = ${browserExports}`
+    const contents = `import * as peer from ${JSON.stringify(path)}; module.exports = ${browserExports}`
     return { contents, loader: 'js' }
   })
 }
@@ -144,7 +131,7 @@ export function createSources(signal?: AbortSignal, browserSharedModules?: reado
     return {
       name: 'ainess-rsc-sources',
       setup(builder) {
-        linkExternalModules(builder, browserShared)
+        if (builder.initialOptions.platform === 'browser') linkBrowserExternalModules(builder, browserShared)
         const implementations = new Set<string>()
         if (replacements) {
           builder.onResolve({ filter: /^ainess-rsc-function-implementation:/, namespace: 'file' }, (args) => {

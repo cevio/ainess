@@ -24,3 +24,5 @@ export function connectEcho(url, onMessage) {
 命名客户端的所有响应流共用 `maxBufferedBytes`（默认 `8 MiB`）和 `maxBufferedChunks`（默认 `4096`）。未读完的终态流仍占用容量。及时读取，或调用迭代器的 `return()` 释放容量。新分片超限时，对应调用以 `RESOURCE_EXHAUSTED` 结束。
 
 命名端点使用 `call()` 等待单响应，使用 `stream()` 消费流式响应。`{ input: signal => source(signal) }` 提供上行流。`emit()` 发送事件，`on()` 订阅远端事件并返回撤销函数。通过调用选项的 `signal`、`timeoutMs` 或提前退出响应迭代器来结束单次调用。断线或连接级中止会结束该连接的全部在途调用。响应帧非法时，客户端关闭传输并以 `PROTOCOL_ERROR` 结束在途调用。 [与 Loader 配套的端到端示例](websocket.md#按文件装配命名端点)
+
+每次拨号独立检查 `connectTimeoutMs` 后才交付打开事件。接纳成功响应时会复查 `timeoutMs`，流分片在计算字节数后、入队前再次核对。本地调用超时报告 `DEADLINE_EXCEEDED` 并释放尚未读取的分片。收到远端流错误时，先读取之前排队的分片，再收到该错误。

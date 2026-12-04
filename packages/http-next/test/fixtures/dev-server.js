@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { http, httpListener } from '@ainess/http'
 import { httpNext } from '@ainess/http-next'
 import { Context } from '@deepseek-ai/cordis'
-import { dir } from './next.js'
+import { dir, dev } from './next.js'
 
 const app = new Context()
 const stop = once(process, 'SIGTERM')
@@ -13,7 +13,7 @@ try {
   const listener = await app.plugin(httpListener, {
     host: '127.0.0.1',
     port: Number(process.argv[2]),
-    prepare: httpNext({ dir, dev: true, apiPrefix: '/-' }),
+    prepare: httpNext({ dir, dev, apiPrefix: '/-' }),
   }).await()
   try {
     const address = app.http.address()

@@ -2,7 +2,7 @@
 
 `microListener` 和程序化 `listenMicro(options)` 依次使用显式 `host`、非空的 `MICRO_HOST`、自动选择的本机 IPv4。自动选址优先使用 Registry 连接的非环回本端 IPv4。Registry 在本机环回或通过 IPv6 访问时，通过 `internal-ip` 和本机网卡补充选址。省略 `port` 或传入 `0` 时由系统分配端口。 [监听与登记](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#启动业务监听器) · [远端配置示例](config-center-client.md#运行-micro-和配置中心)
 
-`listenMicro(options)` 的 `registry` 可传 `RegistryClient` 或只提供 `localAddress`、`discovery.register()` 与 `discovery.unregister()` 的适配器。
+`listenMicro(options)` 的 `registry` 可传 `RegistryClient` 或只提供 `localAddress`、`discovery.register()` 与 `discovery.unregister()` 的适配器。`close()` 先注销再关闭 RPC，多次调用共用同一个关闭任务。
 
 `microListener` 优先采用 Micro 提供的服务 ID。提供者撤销或替换时，入口先校验新列表和新增请求，再注销被移除的 ID、登记新增的 ID，并保留共有 ID、RPC 端口和连接。校验失败时保留已确认的登记。Registry Client 队列中尚未开始的旧写入会被取消。注销失败且结果未确认时，重新登记最新配置仍需要的 ID。Registry 暂时不可用、登记超时或控制连接因调用 ID 耗尽而轮换时，重试最新配置。没有提供者时可使用 `MicroListenerOptions.services`。两者均缺失时暂停 Registry 登记。
 
@@ -17,6 +17,8 @@ Micro 默认按服务和地址记录业务熔断。打开熔断后跳过该实�
 `routeTtlMs` 默认 `30000` 毫秒，从确认地址有可用连接时起计时，到期后下一次调用重新发现。同服务并发调用共享选址，查到同一地址时可以复用原来的 TCP 连接。发现暂时失败时可在到期后最多使用 `staleRouteMs` 毫秒的旧连接，默认 `30000`，设为 `0` 可关闭回退。Registry 控制连接因调用 ID 耗尽而轮换也适用该规则。备用发现暂时失败时，仍优先等待预算内的首次拨号。明确无候选时结束旧路由的回退。回退只使用当前调用的剩余时间，配置更短的 `resolveTimeoutMs` 可给首次回退留出业务调用时间。
 
 `connectTimeoutMs` 默认 `5000` 毫秒，约束单次发现和每个实际业务拨号。单次发现超时会通过 `options.signal` 取消查询并丢弃迟到的地址。业务拨号包含 TCP 建连和 RPC 握手，另受 RPC 层 10 秒时限约束，两个时限以先到者为准。握手完成时若拨号时限已到，关闭该连接并按拨号失败处理。选址到期结束当前等待，按地址共用的实际拨号继续遵循自身期限。调用者取消只结束本次调用，业务 RPC 在原有时限内最多发起一次。业务连接空闲时按 `idleTimeoutMs` 回收，默认 `60000` 毫秒。调用 ID 用尽时可建立新连接，旧连接在在途调用结束后退出。 [RPC 连接生命周期](rpc.md)
+
+每轮选址确认第一个就绪的地址。同一轮未确认地址且没有更新一轮选址时，后续调用可以复用迟到拨号。其余拨号完成后，连接仍可按地址复用。
 
 排查冷路径耗时时，可通过 `onTiming(event)` 接收 `MicroTimingEvent`。事件包含 `service`、`phase`、`elapsedMs` 和 `outcome`，失败时可带原始 `error`。`discovery` 和 `connect` 阶段带从 `1` 起的 `attempt`。每个 `connect` 事件对应一段拨号等待，备用连接失败后继续等待首次拨号时，两段等待均为 `attempt: 2`。`rpc` 阶段带 `method`，计至单响应结果或首次流读取结束。观察器只报告实际执行的阶段，共享选址的阶段可能同时服务多个调用。计时回调的异常或拒绝由 Micro 忽略。RPC 阶段报告失败后，计时回调触发的取消会保留已确定的调用错误。 [计时事件契约](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#调用阶段计时)
 
@@ -105,3 +107,5 @@ try {
 `micro.controllers` 接受 `{ directory, prefix?, extensions?, inject? }`，等待工厂依赖和方法就绪。`inject` 使用 Cordis 的依赖声明格式。单独装配时可用 `microControllers(options)` 提供 `ctx.microControllers`，供监听入口注入。每个隔离作用域安装一个提供者。程序化装配可以直接等待 `loadMicroControllers(ctx, options)` 返回方法列表。
 
 目录默认扫描 `*.rpc.js` 和 `*.rpc.mjs`。文件默认导出接收 `ctx` 的同步工厂，返回单个 `{ mode, handle }`。文件的静态段和可选前缀连成点分方法名，`(group)` 目录省略，`index` 表示所在目录。`services` 中的 ID 独立用于 Registry 选址。方法名和批次冲突先于导入检查。加载期间如果调用方失去必需服务，或调用方及其上层 Fiber 开始重启或卸载，加载以 `CANCELLED` 拒绝。运行时通过 `RpcServer.listen({ methods })` 一次注册全部方法。 [Controller 契约](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#按目录装配-rpc-方法) · [通用 Loader](loader.md)
+
+启动中用 `Fiber.update()` 切换目录时，新目录可以在旧原生模块仍求值期间完成装配。旧装配跳过后续文件和工厂。

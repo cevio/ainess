@@ -287,6 +287,50 @@ test('a superseded build cannot replace the manifest for the current declaration
   assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')).files, ['second.model.js'])
 })
 
+test('a change to the set of Model sources invalidates a prepared build', async (t) => {
+  const project = await mkdtemp(fileURLToPath(new URL('.typegen-', import.meta.url)))
+  t.after(() => rm(project, { recursive: true, force: true }))
+  const config = join(project, 'ainess.models.json')
+  const directory = join(project, 'src/models')
+  const manifest = join(project, 'dist/models/.ainess-models.json')
+  const later = join(directory, 'later.model.ts')
+  const tsconfig = join(project, 'tsconfig.json')
+  await mkdir(directory, { recursive: true })
+  await writeFile(config, '{}')
+  await writeFile(tsconfig, JSON.stringify({
+    compilerOptions: { module: 'NodeNext', rootDir: 'src', outDir: 'dist', skipLibCheck: true },
+    include: ['src'],
+  }))
+  await writeFile(join(directory, 'first.model.ts'), `
+    import { defineModel } from '@ainess/model'
+    export default defineModel('first', {})
+  `)
+  const compile = () => exec(process.execPath, [tsc, '-p', tsconfig])
+  const publish = await prepareModelBuild(config)
+  await compile()
+  await publish()
+  const originalManifest = await readFile(manifest, 'utf8')
+
+  await writeFile(later, `
+    import { defineModel } from '@ainess/model'
+    export default defineModel('later', {})
+  `)
+  await compile()
+  await assert.rejects(publish, /Model source files changed after preparing the build/)
+  assert.equal(await readFile(manifest, 'utf8'), originalManifest)
+
+  const publishBoth = await prepareModelBuild(config)
+  await compile()
+  await publishBoth()
+  const currentManifest = await readFile(manifest, 'utf8')
+  assert.deepEqual(JSON.parse(currentManifest).files, ['first.model.js', 'later.model.js'])
+
+  await rm(later)
+  await compile()
+  await assert.rejects(publishBoth, /Model source files changed after preparing the build/)
+  assert.equal(await readFile(manifest, 'utf8'), currentManifest)
+})
+
 test('the declaration generation distinguishes different runtime extensions for the same source', async t => {
   const project = await mkdtemp(fileURLToPath(new URL('.typegen-', import.meta.url)))
   t.after(() => rm(project, { recursive: true, force: true }))

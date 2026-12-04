@@ -58,7 +58,7 @@ pnpm install
 pnpm test
 ```
 
-`pnpm test` 构建工作区、检查测试类型，并运行真实 HTTP、Next.js、RSC、WebSocket、TCP RPC、Registry 注册发现与内存 SQLite 测试。RSC 浏览器测试使用已安装的 Chrome 或 Playwright Chromium，也可以通过 `AINESS_TEST_CHROMIUM_EXECUTABLE` 指定浏览器路径。本机有支持 Unix socket 的 `redis-server` 时，测试会验证 Redis 单节点的读写、重连和关闭顺序。同时装有 `redis-cli` 时，还会用三个 Redis 主节点验证集群路由。 [RSC 验证方式](packages/rsc-build/README.md#验证)
+`pnpm test` 构建工作区、检查测试类型，并运行真实 HTTP、Next.js、RSC、WebSocket、TCP RPC、Registry 注册发现与内存 SQLite 测试。普通测试同时最多运行四个测试文件，让浏览器进程和本地连接测试在同一轮有足够的运行时间。RSC 浏览器测试使用已安装的 Chrome 或 Playwright Chromium，也可以通过 `AINESS_TEST_CHROMIUM_EXECUTABLE` 指定浏览器路径。本机有支持 Unix socket 的 `redis-server` 时，测试会验证 Redis 单节点的读写、重连和关闭顺序。同时装有 `redis-cli` 时，还会用三个 Redis 主节点验证集群路由。 [RSC 验证方式](packages/rsc-build/README.md#验证)
 
 ## 组合使用 RSC
 

@@ -195,7 +195,11 @@ try {
 
 目录装配先校验定义和名称冲突，再装配各定义的 `caches.<name>` 服务，并以 `caches` 提供 `CacheRegistry`。用原生 Cordis 安装时，`await app.plugin(caches, options).await()` 等待目录装配。每个缓存独立等待自己的业务依赖。消费插件从目录导入同一个定义，在 `inject` 中声明 `['caches', definition.serviceKey]`，再用 `ctx.caches.resolve(definition)` 取得带类型的句柄。解析未就绪或不属于当前目录装配的定义会抛出错误。调用 `read(params)` 且缓存未命中时，才执行对应的 `load`。在独立的 Cordis 作用域装配多套目录时，将 `caches` 和相应的 `caches.<name>` 服务一起隔离。Redis 键仍由客户端前缀和缓存命名空间等配置决定。
 
+同一 Node.js 运行环境中，`defineCache()` 和 `caches` 插件可来自不同的同版本安装。消费插件传给 `resolve()` 的是已注册的定义对象。
+
 导入或注册定义失败时，启动错误报告来源文件并撤销本批注册。目录卸载或依赖失效时，相应缓存句柄停止接收新操作，向运行中的回源发出取消信号，结束等待中的租约重试，并等待当前操作结束。单独卸载目录时，在用的共享客户端继续按原生策略处理已提交的命令，包括断线时的离线队列。缓存数据由 Redis TTL 回收，连接由 `ioredis` 插件管理。 [模块扫描与导入](../loader/README.md)
+
+启动时通过 `Fiber.update()` 切换缓存目录，旧装配停止等待已开始的原生导入并跳过后续定义。新目录可在旧模块继续求值时完成装配。
 
 ## 验证
 

@@ -1,7 +1,7 @@
 import { isPromise } from 'node:util/types'
 import { importModules, parseFileRoute, scanModules, type LoadModulesOptions } from '@ainess/loader'
 import { RpcError, RpcMode, rpcPayloadLimit, type RpcMethod } from '@ainess/rpc'
-import { captureFiberScope } from '@ainess/runtime/cordis'
+import { captureFiberScope, watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context, Inject } from '@deepseek-ai/cordis'
 
 export type MicroControllerDefinition = {
@@ -113,9 +113,7 @@ export async function loadMicroControllers(
     yield () => {
       if (!releasing) cancel()
     }
-    yield owner.on('internal/plugin', (changed) => {
-      if (changed.uid === null && scope.owns(changed)) cancel()
-    })
+    yield watchStartupInterruption(owner, cancel)
     yield owner.on('internal/service', (name) => {
       if (!signal.aborted && Object.hasOwn(fiber.inject, name) && dependencyChanged(name)) cancel()
     })
@@ -147,7 +145,7 @@ export async function loadMicroControllers(
       const [module] = await importModules([file], (value) => {
         if (typeof value !== 'function') throw new TypeError('The default export must be a controller factory')
         return value as (ctx: Context) => unknown
-      }, signal)
+      }, signal, { stopWaitingOnAbort: true })
       modules.push(module)
     }
     const methods: RpcMethod[] = []

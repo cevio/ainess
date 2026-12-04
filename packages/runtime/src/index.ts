@@ -6,6 +6,15 @@ export function isTimerDelay(value: unknown, minimum = 1): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= minimum && value <= maximumTimerDelay
 }
 
+/** Converts a caller-validated delay to an absolute time on the local monotonic clock. */
+export function deadlineAfter(delayMs?: number): number {
+  return delayMs === undefined ? Infinity : performance.now() + delayMs
+}
+
+export function deadlineReached(at: number): boolean {
+  return at !== Infinity && performance.now() >= at
+}
+
 /** Checks the validation capability used at schema declaration boundaries. */
 export function hasStandardSchemaValidator(value: unknown): boolean {
   const schema = value as { '~standard'?: { validate?: unknown } } | null | undefined

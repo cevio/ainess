@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { cp, mkdtemp, rm, symlink } from 'node:fs/promises'
 import { createServer, get } from 'node:http'
 import { connect } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { constants, createGzip, gzipSync } from 'node:zlib'
 import { withRscNextContentFirst } from '../dist/index.js'
 import { prepareRscNextRouteFragment } from '../dist/fragment.js'
@@ -38,34 +42,54 @@ test('an invalid deferred script budget throws before preparing the HTTP adapter
   assert.throws(() => withRscNextContentFirst(prepare, { maxDeferredScriptBytes: 0 }), TypeError)
 })
 
-test('route fragments select HTML or Flight in each Next request scope', async t => {
+test('route fragments select HTML or Flight across Next installations in each request scope', async t => {
+  const installation = await mkdtemp(join(tmpdir(), 'ainess-rsc-next-installation-'))
+  t.after(() => rm(installation, { recursive: true, force: true }))
+  await cp(new URL('../package.json', import.meta.url), join(installation, 'package.json'))
+  await cp(new URL('../dist/', import.meta.url), join(installation, 'dist'), { recursive: true })
+  await symlink(new URL('../node_modules/', import.meta.url), join(installation, 'node_modules'), 'junction')
+  const deployed = /** @type {typeof import('@ainess/rsc-next/fragment')} */ (
+    await import(pathToFileURL(join(installation, 'dist/fragment.js')).href)
+  )
+  assert.notEqual(deployed.prepareRscNextRouteFragment, prepareRscNextRouteFragment)
+
   const row = '0:"hello"\n'
   const renderer = {
-    async render() {
+    async render(/** @type {import('@ainess/rsc').RscRenderRequest<boolean>} */ { input }) {
+      if (input) throw new Error('fixture could not render')
       return { flight: (async function* () { yield Buffer.from(row) })(), async close() {} }
     },
   }
-  const render = () => prepareRscNextRouteFragment(renderer, {
+  const render = (fails = false) => deployed.prepareRscNextRouteFragment(renderer, {
     target: { moduleId: 'catalog', buildId: 'v1', entryId: 'card' },
-    input: null, context: null,
+    input: fails, context: null,
   }, { id: 'catalog' })
-  const origin = await listen(t, async (_request, response) => {
+  const origin = await listen(t, async (request, response) => {
     await Promise.resolve()
-    const fragment = await render()
-    if ('kind' in fragment) {
-      response.setHeader('Content-Type', 'text/x-component')
-      response.end(await new Response(fragment.flight).text())
-    } else {
-      response.setHeader('Content-Type', 'text/html')
-      response.end(fragment.html)
+    try {
+      const fragment = await render(request.url === '/failed')
+      if ('kind' in fragment) {
+        const flight = await new Response(fragment.flight).text()
+        response.setHeader('Content-Type', 'text/x-component')
+        response.end(flight)
+      } else {
+        response.setHeader('Content-Type', 'text/html')
+        response.end(fragment.html)
+      }
+    } catch (error) {
+      response.statusCode = 500
+      response.end(String(error))
     }
   })
   const results = await Promise.all([
     fetch(origin),
     fetch(origin, { headers: { RSC: '1' } }),
     fetch(origin, { method: 'POST', headers: { RSC: '1' } }),
+    fetch(`${origin}/failed`, { headers: { RSC: '1' } }),
   ])
-  assert.deepEqual(await Promise.all(results.map(response => response.text())), ['hello', row, 'hello'])
+  assert.deepEqual(results.map(response => response.status), [200, 200, 200, 500])
+  assert.deepEqual(await Promise.all(results.map(response => response.text())),
+    ['hello', row, 'hello', 'Error: fixture could not render'])
   assert.ok('html' in await render())
 })
 
@@ -297,13 +321,15 @@ test('emits one drain to a paused producer when the HTML pipeline accepts new in
   assert.equal(drained, paused)
 })
 
-test('passes the HTTP startup signal through the prepare decorator', async () => {
+test('passes the HTTP startup signal and binding through the prepare decorator', async () => {
   const signal = new AbortController().signal
-  const prepare = withRscNextContentFirst((_server, handle, startup) => {
+  const bind = async () => ({ address: '127.0.0.1', family: 'IPv4', port: 38100 })
+  const prepare = withRscNextContentFirst((_server, handle, startup, bindListener) => {
     assert.equal(startup, signal)
+    assert.equal(bindListener, bind)
     return { handle }
   })
-  await prepare(createServer(), () => {}, signal)
+  await prepare(createServer(), () => {}, signal, bind)
 })
 
 test('composing a prepare hook preserves the upgrade and shutdown lifecycle of its owner', async () => {

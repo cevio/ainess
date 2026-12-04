@@ -119,6 +119,8 @@ export function prepareDecode(loadModule) {
 
 切换远程提供方时，通过 `createRscFunctionRpcMethod(invoker)` 注册函数调用，调用端使用 `createMicroRscFunctionInvoker(client, { service })` 取得同样的调用器。默认 RPC 方法 `rsc.invoke` 双向流式传输参数和结果。参数在 React 解码前受 HTTP 包体限制，默认 64 KiB。消费响应时函数才开始执行。取消会通过同一个调用传播给提供方，应用自行管理已提交的写入。 [完整浏览器集成](https://github.com/cevio/ainess/blob/main/packages/rsc-build/test/browser.integration.js)
 
+HTTP 请求断开或宿主取消时，处理器结束对授权结果、开流和首个有效 Flight 字节的等待，并关闭迟到的流。应用回调和提供方通过各自持有的信号停止仍在执行的工作。
+
 自行编写 Node 宿主时，可以从 `@ainess/rsc/html` 导入 `createRscHtmlOrderTransform()` 对整份 HTML 后置脚本。`createRscHtmlScriptCollector({ placeholder })` 将片段正文作为 `markup` 流输出，结束后可从 `scripts` 取得有序的完整脚本标签。对需要 React 水合的子树，可用 `createRscHtmlScriptMarkers()` 在原位置与尾部配对，并在水合前调用 `@ainess/rsc/html/browser` 的 `restoreRscHtmlScripts(element, signal?)` 恢复已解析节点。
 
 需要在装配时检查 `maxDeferredScriptBytes` 时，从 `@ainess/rsc/html` 复用 `isRscDeferredScriptLimit(value)`。它接受省略或正安全整数，转换器默认使用 4 MiB。

@@ -3,7 +3,7 @@ import { normalizeInject, type DependencyName as Dependency, type InjectedServic
 import type { Context } from '@deepseek-ai/cordis'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 
-export const mountOperation = Symbol('mountModelOperation')
+export const mountOperation = Symbol.for('@ainess/model/mount-operation/v1')
 
 export interface ModelCall<Caller = unknown> {
   readonly caller: Caller
