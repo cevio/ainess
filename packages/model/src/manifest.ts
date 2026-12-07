@@ -1,8 +1,12 @@
+import { mkdir } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { prepareModulePaths, resolveModuleFiles } from '@ainess/loader'
 import type { ModelDirectoryConfig } from './config.js'
-import { resolveExistingPath, scanModelFiles, toJavaScriptPath } from './files.js'
-import { readGeneratedFile, resolveGeneratedFile, writeGeneratedFile } from './generated-file.js'
+import {
+  findDirectory, resolveExistingPath, sameDirectory, scanModelFiles, selectDirectory, toJavaScriptPath,
+  type DirectorySelection,
+} from './files.js'
+import { readGeneratedFile, writeGeneratedFile } from './generated-file.js'
 
 type RuntimeDirectory = ModelDirectoryConfig['loader']
 export type ManifestMode = 'production' | 'development'
@@ -38,12 +42,27 @@ export async function writeModelManifest(
   const name = manifestFiles[mode]
   const filename = join(directory, name)
   if (mode === 'production') return writeGeneratedFile(filename, content, header, { beforeCommit, stageInParent: true })
-  const output = await resolveGeneratedFile(filename)
-  await writeGeneratedFile(output, content, header, { beforeCommit })
-  const active = await resolveExistingPath(directory)
-  const current = active ? join(active, name) : await resolveGeneratedFile(filename)
-  // A development release link may have moved during the write. Publish to its new target once.
-  if (current !== output) await writeGeneratedFile(current, content, header, { beforeCommit })
+
+  const openDirectory = async () => {
+    await mkdir(directory, { recursive: true })
+    return selectDirectory(directory)
+  }
+  const moved = new Error(`Model runtime directory ${directory} changed during manifest publication`)
+  const publish = (target: DirectorySelection) => writeGeneratedFile(join(target.path, name), content, header, {
+    stageInParent: true,
+    async beforeCommit() {
+      await beforeCommit?.()
+      if (!sameDirectory(await findDirectory(target.path), target)) throw moved
+    },
+  })
+  const selected = await openDirectory()
+  const published = await publish(selected).then(() => true, error => {
+    if (error !== moved) throw error
+    return false
+  })
+  // A development release link may have moved or its target directory may have been replaced.
+  const current = await findDirectory(directory) ?? await openDirectory()
+  if (!published || !sameDirectory(current, selected)) await publish(current)
 }
 
 async function readModelManifest(directory: string, mode: ManifestMode): Promise<readonly string[] | undefined> {

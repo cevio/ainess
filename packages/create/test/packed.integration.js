@@ -572,9 +572,37 @@ export const settings = JSON.parse(readFileSync(new URL('./runtime.json', import
       }
       const retired = join(cwd, 'src/controllers/api/retired.controller.ts')
       const rebuild = templates.length === 1 && templates[0] === 'http'
-      if (rebuild) await copyFile(join(cwd, 'src/controllers/api/health.controller.ts'), retired)
+      if (rebuild) {
+        await copyFile(join(cwd, 'src/controllers/api/health.controller.ts'), retired)
+        const services = join(cwd, 'src/services')
+        await mkdir(services)
+        await writeFile(join(services, 'clock.service.mts'), `import { defineService } from '@ainess/framework'
+export default defineService('clock', { setup() { return { now: (): number => 42 } } })
+`)
+      }
+      if (templates.length === 1 && templates[0] === 'micro') {
+        const services = join(cwd, 'src/services')
+        await mkdir(services, { recursive: true })
+        await writeFile(join(services, 'server-status.service.mts'), `import { defineService } from '@ainess/framework'
+export default defineService('serverStatus', {
+  inject: ['models'],
+  setup({ models }) { return { models } },
+})
+`)
+      }
       await pnpm(cwd, ['build', ...(templates.join(',') === 'rsc,next' ? ['--rsc', '--next'] : [])])
       if (rebuild) {
+        await access(join(await currentRelease(cwd), 'server/services/clock.service.mjs'))
+        await exec(process.execPath, ['--input-type=module', '-e', `
+          import assert from 'node:assert/strict'
+          import app from './dist/ainess.config.js'
+          const running = await app.start()
+          try {
+            assert.equal(running.ctx.clock.now(), 42)
+          } finally {
+            await running.stop()
+          }
+        `], { cwd, env: { ...env, HTTP_PORT: '0' }, timeout: 10_000 })
         const entry = join(cwd, 'dist/ainess.config.js')
         const publication = await readFile(entry, 'utf8')
         const server = join(cwd, 'dist/releases')

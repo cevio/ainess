@@ -10,4 +10,6 @@
 
 清理流程可用 `isAbortFromSignal(error, signal)` 区分同一信号的取消与独立失败。主入口可在浏览器使用，Node 专用 `/abort` 也导出同一函数。结果只匹配精确原因及携带同一 `cause` 的 Node `ABORT_ERR`。
 
+TCP 配置适配器可以复用 `matchesTcpBinding(bound, current, next)` 判断候选是否沿用实际绑定。Node 的 `withStartupSignal(signal, start)` 从 `/abort` 导入，在 `start(startupSignal)` 执行期间转发中止，结束时解除关联。监听器发布和清理仍由调用方管理。
+
 [公开契约与可运行示例](https://github.com/cevio/ainess/blob/main/packages/runtime/README.md)

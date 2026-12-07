@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { once } from 'node:events'
+import { EventEmitter, on, once } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -12,6 +12,8 @@ import { ioredis } from '@ainess/ioredis'
 import { caches } from '@ainess/ioredis/cache'
 import { Context } from '@deepseek-ai/cordis'
 import { Redis } from 'ioredis'
+import { use } from '../../framework/dist/index.js'
+import { RpcMode, RpcServer } from '../../rpc/dist/index.js'
 import { testRedisCaches } from './cache-primitives.js'
 import { testRedisPrimitives, testRedisStringNumbers } from './primitives.js'
 
@@ -35,6 +37,242 @@ async function startRedis(directory, socket, options = []) {
   }
   throw new Error('redis-server exited before it was ready')
 }
+
+/** @param {import('@ainess/config-center-client').ConfigValue} initial */
+async function watchRedisOptions(initial) {
+  const { configMessageFrames, configWatchMethod, encodeConfigMessage } =
+    await import('@ainess/config-center-client/protocol')
+  const events = new EventEmitter()
+  const updates = new EventEmitter()
+  const namespace = 'redis'
+  const path = ['cache']
+  const server = await RpcServer.listen({
+    host: '127.0.0.1', port: 0,
+    methods: [{
+      name: configWatchMethod,
+      mode: RpcMode.ServerStream,
+      async *handle({ signal }) {
+        const pending = on(updates, 'publish', { signal })
+        let revision = 0
+        try {
+          yield* configMessageFrames(encodeConfigMessage({
+            type: 'snapshot', epoch: 'redis', revision, configs: [
+              { namespace, values: [{ path, value: initial }] },
+            ],
+          }))
+          for await (const [value] of pending) {
+            yield* configMessageFrames(encodeConfigMessage({
+              type: 'delta', epoch: 'redis', revision: ++revision, namespace,
+              changes: [{ op: 'set', path, value }],
+            }))
+          }
+        } catch (error) {
+          if (!signal.aborted) throw error
+        } finally {
+          await pending.return?.()
+          events.emit('watch closed')
+        }
+      },
+    }],
+  })
+  return { events, updates, location: { namespace, paths: [path] }, server }
+}
+
+test('remote options switch Redis after readiness, retain the client on failure, and drain on stop', {
+  skip: !hasRedisServer && 'redis-server with Unix socket support is unavailable',
+  timeout: 10_000,
+}, async t => {
+  const { ioredisFromConfig } = await import('@ainess/ioredis/config-center')
+  const { configCenter } = await import('@ainess/config-center-client')
+  const { server: unresponsive, port } = await listen(t)
+  const app = new Context()
+  const directory = await mkdtemp(join(tmpdir(), 'ainess-redis-config-'))
+  const socket = join(directory, 'redis.sock')
+  const replacementSocket = join(directory, 'replacement.sock')
+  let stopRedis = () => Promise.resolve()
+  let stopReplacement = () => Promise.resolve()
+  const holdCleanup = () => {
+    let release = () => {}
+    const pending = new Promise(resolve => { release = () => resolve(undefined) })
+    return { pending, release }
+  }
+  /** @type {ReturnType<typeof holdCleanup> | undefined} */
+  let cleanupGate
+  const { events, updates, location, server } = await watchRedisOptions({ path: socket, db: 0 })
+  t.after(async () => {
+    cleanupGate?.release()
+    await app.fiber.dispose()
+    await server.close()
+    await stopRedis()
+    await stopReplacement()
+    await rm(directory, { recursive: true, force: true })
+  })
+  stopRedis = await startRedis(directory, socket)
+
+  await app.plugin(configCenter({
+    address: server.address,
+    onError(error) { events.emit('diagnosed', error) },
+  })).await()
+  await app.plugin(ioredisFromConfig(location)).await()
+  const initial = app.ioredis
+  assert.ok(initial instanceof Redis)
+  assert.equal(await initial.set('key', 'db0'), 'OK')
+
+  const drained = /** @type {string[]} */ ([])
+  let started = 0
+  await app.plugin({
+    inject: ['ioredis'],
+    apply(ctx) {
+      started++
+      events.emit('connected', ctx.ioredis)
+      const client = ctx.ioredis
+      ctx.effect(() => async () => {
+        assert.equal(ctx.ioredis, client)
+        drained.push(await ctx.ioredis.ping())
+        if (cleanupGate) {
+          events.emit('cleaning')
+          await cleanupGate.pending
+        }
+      })
+    },
+  }).await()
+
+  const invalid = once(events, 'diagnosed', { signal: t.signal })
+  updates.emit('publish', { path: socket, port: 'bad', db: 0 })
+  const [invalidError] = await invalid
+  assert.match(invalidError.message, /port/i)
+  assert.equal(app.ioredis, initial)
+
+  const failure = once(events, 'diagnosed', { signal: t.signal })
+  updates.emit('publish', { path: join(directory, 'missing.sock'), db: 2 })
+  const [failureError] = await failure
+  assert.match(failureError.message, /ENOENT|Connection is closed/)
+  assert.equal(app.ioredis, initial)
+  assert.equal(await initial.get('key'), 'db0')
+  assert.equal(started, 1)
+  assert.deepEqual(drained, [])
+
+  cleanupGate = holdCleanup()
+  const cleaning = once(events, 'cleaning', { signal: t.signal })
+  updates.emit('publish', { path: socket, db: 1 })
+  await cleaning
+  const next = app.ioredis
+  assert.notEqual(next, initial)
+  assert.equal(next.status, 'ready')
+  assert.equal(initial.status, 'ready')
+  assert.equal(await next.get('key'), null)
+  assert.equal(started, 1)
+  assert.deepEqual(drained, ['PONG'])
+  const reconnected = once(events, 'connected', { signal: t.signal })
+  const oldClosed = once(initial, 'end', { signal: t.signal })
+  cleanupGate.release()
+  cleanupGate = undefined
+  const [[rebound]] = await Promise.all([reconnected, oldClosed])
+  assert.equal(rebound, next)
+  assert.equal(initial.status, 'end')
+
+  stopReplacement = await startRedis(directory, replacementSocket)
+  cleanupGate = holdCleanup()
+  const draining = once(events, 'cleaning', { signal: t.signal })
+  updates.emit('publish', { path: replacementSocket, db: 2 })
+  await draining
+  const replacement = app.ioredis
+  assert.notEqual(replacement, next)
+  assert.equal(await replacement.ping(), 'PONG')
+  const offline = once(next, 'end', { signal: AbortSignal.any([t.signal, AbortSignal.timeout(1000)]) })
+  await Promise.all([stopRedis(), offline])
+  stopRedis = () => Promise.resolve()
+  assert.equal(next.status, 'end')
+  await assert.rejects(next.ping(), /Connection is closed/)
+  assert.equal(started, 2)
+  const replacementReady = once(events, 'connected', { signal: t.signal })
+  cleanupGate.release()
+  cleanupGate = undefined
+  assert.equal((await replacementReady)[0], replacement)
+
+  const accepted = once(unresponsive, 'connection', { signal: t.signal })
+  updates.emit('publish', { host: '127.0.0.1', port })
+  const [pending] = await accepted
+  await once(pending, 'data', { signal: t.signal })
+  assert.equal(app.ioredis, replacement)
+  assert.equal(await replacement.ping(), 'PONG')
+  assert.equal(started, 3)
+
+  const handshakeClosed = once(pending, 'close', { signal: t.signal })
+  const closed = once(events, 'watch closed', { signal: t.signal })
+  await Promise.all([app.fiber.dispose(), closed, handshakeClosed])
+  assert.equal(replacement.status, 'end')
+  assert.equal(app.get('ioredis'), undefined)
+  assert.deepEqual(drained, ['PONG', 'PONG', 'PONG'])
+})
+
+test('local Redis options override remote fields and survive switching on an effective change', {
+  skip: !hasRedisServer && 'redis-server with Unix socket support is unavailable',
+  timeout: 10_000,
+}, async t => {
+  const { ioredisFromConfig } = await import('@ainess/ioredis/config-center')
+  const { configCenter } = await import('@ainess/config-center-client')
+  const app = new Context()
+  const directory = await mkdtemp(join(tmpdir(), 'ainess-redis-overrides-'))
+  const socket = join(directory, 'redis.sock')
+  const { events, updates, location, server } = await watchRedisOptions({ path: socket, db: 0 })
+  let stopRedis = () => Promise.resolve()
+  t.after(async () => {
+    await app.fiber.dispose()
+    await server.close()
+    await stopRedis()
+    await rm(directory, { recursive: true, force: true })
+  })
+  stopRedis = await startRedis(directory, socket)
+  await app.plugin(configCenter({
+    address: server.address,
+    onError(error) { events.emit('diagnosed', error) },
+  })).await()
+
+  const retryStrategy = () => 100
+  await use(ioredisFromConfig(location), { db: 1, path: undefined, retryStrategy }).mount(app).await()
+  const initial = app.ioredis
+  assert.ok(initial instanceof Redis)
+  assert.equal(initial.options.db, 1)
+  assert.equal(initial.options.path, socket)
+  assert.equal(initial.options.retryStrategy, retryStrategy)
+  await initial.set('overrides', 'kept')
+
+  let activations = 0
+  await app.plugin({
+    inject: ['ioredis'],
+    apply(ctx) {
+      activations++
+      events.emit('connected', ctx.ioredis)
+    },
+  }).await()
+
+  const invalid = once(events, 'diagnosed', { signal: t.signal })
+  updates.emit('publish', { path: socket, db: 'masked', retryStrategy: 'masked' })
+  updates.emit('publish', { path: socket, db: 'masked', port: 'invalid' })
+  assert.match(String((await invalid)[0]), /port/i)
+  assert.equal(app.ioredis, initial)
+  assert.equal(activations, 1)
+
+  const failure = once(events, 'diagnosed', { signal: t.signal })
+  updates.emit('publish', { path: join(directory, 'missing.sock'), db: 2 })
+  assert.match(String((await failure)[0]), /ENOENT|Connection is closed/)
+  assert.equal(app.ioredis, initial)
+  assert.equal(await initial.get('overrides'), 'kept')
+  assert.equal(activations, 1)
+
+  const connected = once(events, 'connected', { signal: t.signal })
+  const oldClosed = once(initial, 'end', { signal: t.signal })
+  updates.emit('publish', { path: socket, db: 2, connectionName: 'from-yaml' })
+  const [[next]] = await Promise.all([connected, oldClosed])
+  assert.ok(next instanceof Redis)
+  assert.notEqual(next, initial)
+  assert.equal(next.options.db, 1)
+  assert.equal(next.options.retryStrategy, retryStrategy)
+  assert.equal(await next.client('GETNAME'), 'from-yaml')
+  assert.equal(await next.get('overrides'), 'kept')
+  assert.equal(activations, 2)
+})
 
 test('provider disposal cancels queued cache work without waiting for Redis to reconnect', {
   skip: !hasRedisServer && 'redis-server with Unix socket support is unavailable',

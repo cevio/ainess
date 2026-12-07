@@ -1,18 +1,26 @@
 {
   "name": "@ainess/rsc-client",
-  "version": "0.3.0",
+  "version": "4.0.0",
   "type": "module",
   "files": [
     "dist/builder.js",
     "dist/builder.d.ts",
+    "dist/config-center.js",
+    "dist/config-center.d.ts",
     "dist/index.js",
     "dist/index.d.ts",
     "dist/manifest.js",
-    "dist/manifest.d.ts"
+    "dist/manifest.d.ts",
+    "dist/site.js",
+    "dist/site.d.ts"
   ],
   "exports": {
     ".": "./dist/index.js",
     "./build": "./dist/builder.js",
+    "./config-center": {
+      "types": "./dist/config-center.d.ts",
+      "default": "./dist/config-center.js"
+    },
     "./manifest": "./dist/manifest.js"
   },
   "scripts": {
@@ -28,12 +36,17 @@
     "react-is": "catalog:"
   },
   "peerDependencies": {
+    "@ainess/config-center-client": "workspace:^",
     "@deepseek-ai/cordis": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
     "react-server-dom-webpack": "catalog:"
   },
+  "peerDependenciesMeta": {
+    "@ainess/config-center-client": { "optional": true }
+  },
   "devDependencies": {
+    "@ainess/config-center-client": "workspace:*",
     "@ainess/framework": "workspace:^",
     "@types/react": "19.3.3",
     "@types/react-is": "19.3.0",

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter, on, once } from 'node:events'
 import { createServer } from 'node:net'
 import test from 'node:test'
-import { readConfigValue, watchConfig } from '@ainess/config-center-client'
+import { configCenter, readConfigValue, subscribeConfig, watchConfig } from '@ainess/config-center-client'
 import { configMessageFrames, configWatchMethod, encodeConfigMessage } from '@ainess/config-center-client/protocol'
 import { registry } from '@ainess/registry-client'
 import { RpcCallIdsExhaustedError, RpcError, RpcMode, RpcServer } from '@ainess/rpc'
@@ -115,6 +115,78 @@ async function startWatch(t) {
     publish: () => updates.emit('publish'),
   }
 }
+
+test('applies the latest candidate after setup and cleans a registration on setup failure', {
+  timeout: 5_000,
+}, async t => {
+  const { app, options, publish } = await startWatch(t)
+  await app.plugin(configCenter({ address: options.address })).await()
+  const events = new EventEmitter()
+  const initialized = once(events, 'initializing', { signal: t.signal })
+  const parsed = once(events, 'updated', { signal: t.signal })
+  const applied = once(events, 'applied', { signal: t.signal })
+  const release = once(events, 'release')
+  const disposed = t.mock.fn()
+  const configured = subscribeConfig({
+    subscriptions,
+    parse(snapshot) {
+      const count = readCount(snapshot)
+      if (count === 2) events.emit('updated')
+      return count
+    },
+    async setup(_ctx, { config, onApplyConfig }) {
+      onApplyConfig({
+        current: config.initial,
+        applyConfig(next, { current }) { events.emit('applied', [current, next]) },
+        dispose() { disposed() },
+      })
+      events.emit('initializing')
+      await release
+      return {}
+    },
+  })
+  const fiber = app.plugin({
+    inject: [...configured.inject],
+    /** @param {Context} ctx */
+    async apply(ctx) {
+      const owner = { effect: ctx.effect.bind(ctx), logger: ctx.logger, configCenter: ctx.configCenter }
+      await configured.setup(owner, { signal: t.signal })
+    },
+  })
+  const starting = fiber.await()
+  try {
+    await Promise.race([initialized, starting])
+    publish()
+    await parsed
+    assert.equal(events.listenerCount('applied'), 1)
+  } finally {
+    events.emit('release')
+    // Observe outstanding barriers if startup fails before they can be reached.
+    void parsed.catch(() => {})
+    void applied.catch(() => {})
+  }
+  await starting
+  assert.deepEqual(await applied, [[1, 2]])
+  await fiber.dispose()
+  assert.equal(disposed.mock.callCount(), 1)
+
+  const failure = new Error('Service initialization failed')
+  const failed = subscribeConfig({
+    subscriptions,
+    parse: readCount,
+    setup(_ctx, { config, onApplyConfig }) {
+      onApplyConfig({ current: config.initial, applyConfig: () => assert.fail(), dispose() { disposed() } })
+      throw failure
+    },
+  })
+  const rejected = app.plugin({
+    inject: [...failed.inject],
+    /** @param {Context} ctx */
+    async apply(ctx) { await failed.setup(ctx, { signal: t.signal }) },
+  })
+  await assert.rejects(rejected.await(), error => error === failure)
+  assert.equal(disposed.mock.callCount(), 2)
+})
 
 test('an already rejected initial parser remains visible when its view starts unloading', { timeout: 5_000 }, async t => {
   const { app, options } = await startWatch(t)

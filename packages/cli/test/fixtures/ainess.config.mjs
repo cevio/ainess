@@ -2,16 +2,16 @@ import { defineApp, use } from '@ainess/framework'
 import { http, httpListener } from '@ainess/http'
 
 export default defineApp({
-  plugins: {
-    http: use(http),
-    routes: use(Object.assign(
+  plugins: [
+    use(http),
+    use(Object.assign(
       /** @param {import('@deepseek-ai/cordis').Context} ctx */
       (ctx) => { ctx.http.route('GET', '/status', (request) => { request.body = 'ready' }) },
       { inject: ['http'] },
     )),
-  },
-  entries: {
-    web: use(httpListener, {
+  ],
+  entries: [
+    use(httpListener, {
       host: '127.0.0.1',
       port: 0,
       prepare(server, handle) {
@@ -22,5 +22,5 @@ export default defineApp({
         return { handle, dispose: () => { console.log('listener disposed') } }
       },
     }),
-  },
+  ],
 })

@@ -143,9 +143,9 @@ async function openMicro(t, directories) {
 async function startApplication(builds, assets) {
   let origin = ''
   const app = defineApp({
-    plugins: {
-      http: use(http),
-      web: use({
+    plugins: [
+      use(http),
+      use({
         inject: ['http'],
         /** @param {import('@deepseek-ai/cordis').Context} ctx */
         async apply(ctx) {
@@ -185,8 +185,8 @@ async function startApplication(builds, assets) {
           ctx.effect(() => () => mounted.close())
         },
       }),
-    },
-    entries: { listener: use(httpListener, { host, port: 0 }) },
+    ],
+    entries: [use(httpListener, { host, port: 0 })],
   })
   const running = await app.start({ signal: AbortSignal.timeout(5_000) })
   const address = running.ctx.http.address()

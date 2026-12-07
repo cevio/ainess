@@ -6,7 +6,7 @@
 
 在应用中安装 `@ainess/rsc-client`、`@ainess/rsc`、`@ainess/framework`、`@ainess/http`、Cordis、React、React DOM 和版本匹配的 `react-server-dom-webpack`。发布入口从应用的依赖中解析 `@ainess/rsc` 和 React 运行时。应用在 `src/controllers/` 维护 TSX Controller，在 `src/web/layout.tsx` 默认导出接收 `children` 的布局组件。
 
-开发依赖安装 `@ainess/rsc-site-build`，从该包导入 `buildWeb()` 生成 `./release`。旧入口 `@ainess/rsc-client/build` 的相同函数会拒绝并提供迁移指引。发布方和运行端可从 `@ainess/rsc-client/manifest` 读取及验证网站清单，页面列表须有完整条目，资产路径须能逐段编码。使用同一模式运行构建和服务端，构建目录需要能解析应用外置的依赖。启动时在 HTTP 监听前装配网站插件。 [构建脚本](rsc-site-build.md)
+开发依赖安装 `@ainess/rsc-site-build`，从该包导入 `buildWeb()` 生成 `./release`。旧入口 `@ainess/rsc-client/build` 的相同函数会拒绝并提供迁移指引。发布方和运行端可从 `@ainess/rsc-client/manifest` 读取及验证网站清单，页面列表须有完整条目，资产路径须能逐段编码。使用同一模式运行构建和服务端，构建目录需要能解析应用外置的依赖。启动时在 HTTP 监听前装配网站插件。 [可复制的两页站点](../samples/rsc-site/README.md) · [构建选项](rsc-site-build.md)
 
 ```js
 import { defineApp, use } from '@ainess/framework'
@@ -14,8 +14,8 @@ import { http, httpListener } from '@ainess/http'
 import { rscClient } from '@ainess/rsc-client'
 
 export default defineApp({
-  plugins: { http: use(http), site: use(rscClient({ directory: './release' })) },
-  entries: { listener: use(httpListener, { host: '127.0.0.1', port: 3000 }) },
+  plugins: [use(http), use(rscClient({ directory: './release' }))],
+  entries: [use(httpListener, { host: '127.0.0.1', port: 3000 })],
 })
 ```
 
@@ -29,6 +29,26 @@ export default defineApp({
 
 网站插件与 HTTP 宿主解析到同一 `@ainess/rsc` 模块实例时复用一次验件结果。宿主解析到另一实例时按发布目录重新验件。
 
-构建发布中的浏览器资产和应用公开资产分别位于 `client/` 和 `public/`，资产的真实路径须在各自子目录内。`buildWeb()` 从 JSX 生成页面引用和 props，生成调用缺少 props 时报告类型错误。
+构建发布中的浏览器资产和应用公开资产分别位于 `client/` 和 `public/`，资产的真实路径须在各自子目录内。`buildWeb()` 从 JSX 生成页面引用和 props。生成调用缺少 props 时，运行期的 `renderPage()` 以 `TypeError` 拒绝。
 
 也可用同一 `httpListener` 接入 `httpNext()`，由 HTTP Controller 提供命中的 RSC 页面，由 Next 处理其余路由。 [同端口示例](https://github.com/cevio/ainess/blob/main/packages/framework/README.md#在同一端口接入-rsc)
+
+## 配置中心
+
+安装 `@ainess/config-center-client`。在已启动的配置中心目录创建 `site.config.yaml`，内容为 `metadata: { title: 商品目录, lang: zh-CN }`。上例保留 HTTP 插件和监听器，导入以下入口，并使用 `plugins` 中的装配。
+
+```js
+import { configCenter } from '@ainess/config-center-client'
+import { rscClientFromConfig } from '@ainess/rsc-client/config-center'
+
+const plugins = [
+  use(configCenter({ address: { host: '127.0.0.1', port: 9910 } })),
+  use(http),
+  use(rscClientFromConfig({ namespace: 'site', paths: [['metadata']] }), {
+    directory: './release',
+    title: '商城',
+  }),
+]
+```
+
+将 `plugins` 交给 `defineApp()`。该插件等待首份有效配置。`use()` 的第二个参数保留发布目录、依赖和回调，也可以补充或覆盖 `title`、`lang`。本地 `undefined` 沿用 YAML。修改配置文件的 `lang` 后重新请求页面，可从 HTML 的 `lang` 验证更新。适配器通过 `applyWithConfig()` 更新元数据，校验失败会报告错误并保留最近的有效值。请求进入站点的页面登记时获取快照，更新复用站点 Worker、路由和 HTTP 监听。应用停止时释放订阅。站点版本仍通过构建新发布目录和部署切换。 [配置中心启动](config-center-client.md#运行-micro-和配置中心)

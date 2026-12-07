@@ -16,7 +16,8 @@ import type {
 } from './types.js'
 
 export const createIngress = Symbol.for('@ainess/websocket/create-ingress/v1')
-const startListener = Symbol.for('@ainess/websocket/start-listener/v1')
+export const startListener = Symbol.for('@ainess/websocket/start-listener/v1')
+export const listenerState = Symbol.for('@ainess/websocket/listener-state/v1')
 
 interface Route {
   readonly endpoint: TransportRoute<unknown>
@@ -100,6 +101,10 @@ export class Websocket extends Service {
   address(): AddressInfo | null {
     const address = this.state.listener?.server.address()
     return address && typeof address !== 'string' ? address : null
+  }
+
+  [listenerState](): { listener?: ReturnType<typeof createListener> } {
+    return this.state
   }
 
   [createIngress](timeoutMs: number | null = this.options.closeTimeoutMs): Ingress {

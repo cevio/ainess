@@ -22,107 +22,14 @@
 
 同一 Node.js 运行环境中的同版本安装可以组合 HTTP 服务、Controller 目录插件和监听器，按装配插件的 Fiber 注册和撤销路由。
 
+需要配置中心时，先装配 `configCenter()`，从 `@ainess/http/config-center` 使用 `use(httpFromConfig(location), overrides?)` 和 `use(httpListenerFromConfig(location), overrides?)`。`location` 指明 `namespace` 与 `paths`。本地覆盖可补充 Controller 目录、路由器参数或 `prepare` 回调。插件切换候选路由时继续使用原 TCP 入口。`httpFromConfig` 的本地 `switchTimeoutMs` 分别限制候选路由的准备和旧请求排空，原生回退的响应由当前监听器管理。`httpListenerFromConfig` 的本地 `replacementTimeoutMs` 限制运行期间候选监听的绑定与准备，失败保留原入口。两项默认 `30_000` 毫秒。两个配置插件可独立与固定参数入口组合。 [配置中心装配示例](https://github.com/cevio/ainess/blob/main/packages/http/README.md#从配置中心装配) · [配置中心客户端](config-center-client.md)
+
+## 运行 HTTP 与 WebSocket
+
+复制 [HTTP 和 WebSocket 共用端口示例](../samples/http-websocket/README.md)。两份应用配置复用 Controller 和 WebSocket 路由文件。固定参数用 `httpListener`。配置中心用 `httpListenerFromConfig()` 读取共享地址并处理变更。本地选项提供各 Loader 的目录 URL，并覆盖 YAML 的关闭期限。运行示例中的 smoke 检查真实 HTTP 和 WebSocket 请求。
+
 ## 运行 HTTP、Model 和 TypeORM
 
-宿主提供 `@ainess/framework`、`@ainess/http`、`@ainess/model`、`@ainess/typeorm`、`@deepseek-ai/cordis`、`typeorm` 和 `sql.js`。通过命令启动时，在同一应用中安装 `@ainess/cli`。这组 `.mjs` 文件使用内存 SQLite 验证端到端请求。
-
-在 `note-entity.mjs` 声明应用实体。
-
-```js
-import { EntitySchema } from 'typeorm'
-
-export const note = new EntitySchema({
-  name: 'Note',
-  columns: {
-    id: { type: Number, primary: true },
-    text: { type: String },
-  },
-})
-```
-
-在 `models/notes.model.mjs` 定义领域。`find` 声明自己的数据库依赖，Schema 把字符串转成整数，并由调用方在入口执行一次。
-
-```js
-import { defineModel, defineModelOperation } from '@ainess/model'
-import { note } from '../note-entity.mjs'
-
-export default defineModel('notes', {
-  find: defineModelOperation({
-    schema: {
-      '~standard': {
-        version: 1,
-        vendor: 'notes-example',
-        validate(value) {
-          if (typeof value === 'string' && /^[1-9][0-9]*$/.test(value)) {
-            const id = Number(value)
-            if (Number.isSafeInteger(id)) return { value: id }
-          }
-          return { issues: [{ message: 'Expected a positive integer ID' }] }
-        },
-      },
-    },
-    inject: ['typeorm'],
-    execute(id, { signal }, { typeorm }) {
-      signal?.throwIfAborted()
-      return typeorm.getRepository(note).findOneBy({ id })
-    },
-  }),
-})
-```
-
-在 `controllers/notes/[id].controller.mjs` 装配 HTTP 方法。这个公开查询用例传入 `caller: null`。其他应用应从登录或服务身份取得方法要求的 `caller`。
-
-```js
-import { defineController } from '@ainess/http'
-import { getHttpRequestSignal } from '@ainess/http/request-signal'
-
-export default (ctx) => ({
-  method: 'GET',
-  middlewares: [defineController(async (request, { params }) => {
-    const find = ctx.models.notes.find
-    const parsed = await find.inputSchema['~standard'].validate(params.id)
-    if (parsed.issues) return request.throw(400, 'Invalid note ID', { issues: parsed.issues })
-
-    const note = await find(parsed.value, { caller: null, signal: getHttpRequestSignal() })
-    if (!note) return request.throw(404, 'Note not found')
-    return note
-  })],
-})
-```
-
-在 `ainess.config.mjs` 装配提供者和入口。`http.controllers.inject` 声明 Controller 所需的方法，`seed` 初始化示例数据，框架会等 `plugins` 都就绪后再监听。
-
-```js
-import { defineApp, use } from '@ainess/framework'
-import { http, httpListener } from '@ainess/http'
-import { models } from '@ainess/model'
-import { typeorm } from '@ainess/typeorm'
-import { note } from './note-entity.mjs'
-
-export default defineApp({
-  plugins: {
-    database: use(typeorm, { type: 'sqljs', entities: [note], synchronize: true }),
-    models: use(models, { directory: new URL('./models/', import.meta.url) }),
-    http: use(http, {
-      controllers: {
-        directory: new URL('./controllers/', import.meta.url),
-        prefix: '/api',
-        inject: ['models', 'models.notes', 'models.notes.find'],
-      },
-    }),
-    seed: use({
-      inject: ['typeorm'],
-      async apply(ctx) {
-        await ctx.typeorm.getRepository(note).insert({ id: 1, text: 'Ainess' })
-      },
-    }),
-  },
-  entries: {
-    web: use(httpListener, { host: '127.0.0.1', port: 3000 }),
-  },
-})
-```
-
-在应用目录运行 `pnpm exec ainess start`。CLI 读取 `ainess.config.mjs` 并启动框架应用。省略 `startupTimeoutMs` 时，应用持续等待插件和入口就绪。`GET /api/notes/1` 返回 `{"id":1,"text":"Ainess"}`，`GET /api/notes/bad` 返回 `400`，`GET /api/notes/2` 返回 `404`。用 `SIGINT` 或 `SIGTERM` 验证进程退出。程序入口也可调用 `const running = await app.start()` 并等待 `running.stop()`。
+复制 [HTTP、Model 和 TypeORM 示例](../samples/http-model-typeorm/README.md) 可用内存 SQLite 验证依赖注入、请求校验和清理。`http.controllers.inject` 声明 Controller 所需的 Model 方法，入口校验方法的 Schema 后传入解析结果和请求取消信号。`pnpm verify` 实际请求有效 ID、无效 ID 和不存在的记录，并等待监听器与数据源关闭。
 
 项目已有 Cordis 宿主时，将提供者和消费插件挂到现有 Context。等路由及依赖就绪再挂载监听器，先等待监听 Fiber 的 `dispose()`，再等待根 Fiber 的 `dispose()`。 [CLI 启停](cli.md) · [Model 声明与类型生成](model.md) · [TypeORM 事务](typeorm.md)

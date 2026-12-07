@@ -1,0 +1,13 @@
+{
+  "name": "ainess-sample-redis-cache",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "^22.13.0 || >=24.11.0" },
+  "scripts": { "check": "node check.mjs" },
+  "dependencies": {
+    "@ainess/framework": "^4.0.0",
+    "@ainess/ioredis": "^4.0.0",
+    "@deepseek-ai/cordis": "4.1.0",
+    "ioredis": "^6.1.0"
+  }
+}

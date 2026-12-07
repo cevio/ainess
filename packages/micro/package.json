@@ -1,6 +1,6 @@
 {
   "name": "@ainess/micro",
-  "version": "1.5.0",
+  "version": "4.0.0",
   "publishConfig": {
     "access": "public"
   },
@@ -14,6 +14,10 @@
     "./controllers": {
       "types": "./dist/controllers.d.ts",
       "default": "./dist/controllers.js"
+    },
+    "./config-center": {
+      "types": "./dist/config-center.d.ts",
+      "default": "./dist/config-center.js"
     }
   },
   "scripts": {
@@ -29,9 +33,16 @@
     "internal-ip": "^9.0.0"
   },
   "peerDependencies": {
+    "@ainess/config-center-client": "workspace:^",
     "@deepseek-ai/cordis": "catalog:"
   },
+  "peerDependenciesMeta": {
+    "@ainess/config-center-client": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@ainess/config-center-client": "workspace:*",
     "@ainess/framework": "workspace:*",
     "@deepseek-ai/cordis": "catalog:"
   }

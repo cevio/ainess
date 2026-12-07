@@ -74,6 +74,18 @@ test('binds and releases a listener with a registration-only adapter', async (t)
   await rebound.close()
 })
 
+test('a pre-aborted native listener leaves lazy Registry discovery untouched', async () => {
+  const reason = new Error('cancel before startup')
+  await assert.rejects(listenMicro({
+    ...listenerOptions,
+    signal: AbortSignal.abort(reason),
+    registry: {
+      localAddress: undefined,
+      get discovery() { return assert.fail('Registry was read after cancellation') },
+    },
+  }), { code: 'CANCELLED', cause: reason })
+})
+
 test('an explicit null host does not fall back to the listener environment', async t => {
   process.env.MICRO_HOST = '127.0.0.1'
   const register = t.mock.fn(async () => ({ registered: [] }))

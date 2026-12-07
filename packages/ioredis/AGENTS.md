@@ -3,6 +3,7 @@
 连接配置和消费示例见[使用手册](README.md)。
 
 - `src/index.ts` 导出 Cordis 运行时插件 `ioredis`。宿主用原生 `RedisOptions` 接入单节点或 Sentinel，用 `{ startupNodes, clusterOptions? }` 接入 Redis Cluster。两种配置互斥。消费插件声明 `inject: ['ioredis']`，通过 `ctx.ioredis` 使用原生 `Redis` 或 `Cluster`。调用模式专用 API 前用 `instanceof` 缩窄类型。
+- `/config-center` 公开 `ioredisFromConfig({ namespace, paths })`，返回接收可选 `Partial<IoredisOptions>` 的 Cordis 插件。共享配置适配器先合并 YAML 和应用选项，本地字段可覆盖或补充，`undefined` 沿用 YAML，回调保留引用。Redis 校验合并后的连接与模式字段，再用原生 `ioredis` 提供者在隔离作用域预连。可选宿主依赖配置中心客户端负责 Watch、合并候选、串行发布和停机收尾。只有生效选项变化才尝试切换，候选失败时保留既有客户端。旧绑定退出时复用原生提供者的排空行为，依赖方清理后关闭旧连接。真实 Redis 测试验证覆盖、回调保留、切换、失败、清理期间断线和停机。
 - 同一个 Cordis 隔离作用域由一个 Fiber 提供 `ioredis` 服务。插件控制 `lazyConnect`，在 `ctx.effect()` 中发起 `connect()`，失败时关闭连接并回滚服务注册。Cordis 在首次连接就绪后才向消费者注入客户端，并通过 `Fiber.await()` 传播启动错误。原生 `connect()` 只报告连接关闭时，优先保留该次握手已报告的错误。已收到的握手错误在启动同期被卸载时交给 Cordis 日志。
 - 首次连接阶段暂停 `retryStrategy`、`sentinelRetryStrategy` 或 `clusterRetryStrategy`，就绪后恢复原生策略。Sentinel 首次发现尝试可遍历配置的发现节点。连接和缓存目录通过 `@ainess/runtime/cordis` 跟踪 Fiber 生命周期。启动期间卸载或替换当前启动会中断旧连接。Redis Cluster 也处理发现未完成或就绪检查失败时原生 `connect()` 仍在等待的情况。退出时保留就绪连接供消费插件清理，并终止失联客户端或 Cluster 节点的队列与重连。Cluster 退出期间停止对失联节点的故障转移等待，健康分片继续提供命令连接。已结束的 Cluster 在依赖方清理期间维持终止状态，最终原生清理前关闭离线排队。提供者等待已打开的节点命令连接关闭。迟到的就绪检查和槽位刷新回调触发的连接与定时器由插件再次清理。
 - Cordis 和 ioredis 由宿主提供为 peer dependencies。客户端类型来自宿主所用的 ioredis 版本。工作区使用 ioredis 6.1.0 验证。与 TypeORM 1.1.3 同用时选择受双方支持的 ioredis 5。构建产物 `dist/` 是包的运行时入口和类型声明来源，也是 `pnpm pack` 的文件清单。

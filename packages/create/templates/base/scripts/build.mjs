@@ -76,7 +76,8 @@ async function compileServer(release, env, signal) {
   const output = join(release, 'server')
   await runCompiler(await command('typescript', 'tsc'), ['-p', 'tsconfig.json', '--outDir', output], env, signal)
   await access(join(output, 'ainess.config.js'))
-  await Promise.all(['controllers', 'models'].map(directory => mkdir(join(output, directory), { recursive: true })))
+  await Promise.all(['controllers', 'models', 'services']
+    .map(directory => mkdir(join(output, directory), { recursive: true })))
 }
 
 async function compileNext(project, env, signal) {

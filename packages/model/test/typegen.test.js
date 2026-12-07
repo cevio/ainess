@@ -1183,6 +1183,222 @@ test('the dev hook tracks Model changes until its cleanup function runs', { time
   assert.equal(await readFile(output, 'utf8'), declaration)
 })
 
+test('stopping Model watch finishes the manifest for an already published declaration', { timeout: 5_000 }, async t => {
+  const project = await mkdtemp(fileURLToPath(new URL('.typegen-', import.meta.url)))
+  t.after(() => rm(project, { recursive: true, force: true }))
+  const config = join(project, 'ainess.models.json')
+  const source = join(project, 'src')
+  const directory = join(source, 'models')
+  const declaration = join(source, 'models.generated.d.ts')
+  const manifest = join(project, 'dist', 'models', '.ainess-models.dev.json')
+  await mkdir(directory, { recursive: true })
+  await writeFile(config, '{}')
+
+  const events = new EventEmitter()
+  let release = () => {}
+  const staging = new Promise(resolve => { release = () => resolve(undefined) })
+  const nativeWrite = files.writeFile
+  const stage = t.mock.method(files, 'writeFile', async (/** @type {Parameters<typeof nativeWrite>} */ ...args) => {
+    const [filename, content] = args
+    await nativeWrite(...args)
+    if (isModelStage(filename, content, 'manifest') && String(content).includes('last.model.js')) {
+      events.emit('staged')
+      await staging
+    }
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    stage.mock.restore()
+    syncBuiltinESMExports()
+  })
+  const errors = /** @type {unknown[]} */ ([])
+  const stop = await watchModelTypes(config, error => errors.push(error))
+  try {
+    const staged = once(events, 'staged', { signal: t.signal })
+    await writeFile(join(directory, 'last.model.ts'), 'export default {}')
+    await staged
+    assert.match(await readFile(declaration, 'utf8'), /last\.model\.js/)
+    assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')).files, [])
+    let stopped = false
+    const stopping = stop().then(() => { stopped = true })
+    await writeFile(join(directory, 'after-stop.model.ts'), 'export default {}')
+    assert.equal(stopped, false)
+    release()
+    await stopping
+    assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')).files, ['last.model.js'])
+    assert.deepEqual(errors, [])
+  } finally {
+    release()
+    await stop()
+  }
+})
+
+for (const during of ['lock acquisition', 'declaration staging', 'manifest staging', 'lock ownership check']) {
+  test(`retries a source root replaced during ${during}`, { timeout: 5_000 }, async t => {
+    const project = await mkdtemp(fileURLToPath(new URL('.typegen-', import.meta.url)))
+    t.after(() => rm(project, { recursive: true, force: true }))
+    const config = join(project, 'ainess.models.json')
+    const source = join(project, 'src')
+    const directory = join(source, 'models')
+    const release = join(project, 'replacement')
+    const manifest = join(project, 'dist', 'models', '.ainess-models.dev.json')
+    await mkdir(directory, { recursive: true })
+    await mkdir(join(release, 'models'), { recursive: true })
+    await writeFile(join(directory, 'first.model.ts'), 'export default {}')
+    await writeFile(join(release, 'models', 'replacement.model.ts'), 'export default {}')
+    await writeFile(config, '{}')
+
+    const physicalSource = await realpath(source)
+    const { default: lockfile } = await import('proper-lockfile')
+    const nativeLock = lockfile.lock
+    let refreshing = false
+    const nativeStat = files.stat
+    const nativeWrite = files.writeFile
+    let staged = false
+    let moved = false
+    async function replaceRoot() {
+      moved = true
+      await rename(source, join(project, 'retired'))
+      await rename(release, source)
+    }
+    const stage = t.mock.method(files, 'writeFile', async (/** @type {Parameters<typeof nativeWrite>} */ ...args) => {
+      const [filename, content] = args
+      await nativeWrite(...args)
+      if (during === 'declaration staging' && !moved && isModelStage(filename, content)
+        && String(content).includes('pending.model.js')) {
+        await replaceRoot()
+      }
+      if (!moved && isModelStage(filename, content, 'manifest') && String(content).includes('pending.model.js')) {
+        staged = true
+        if (during === 'manifest staging') await replaceRoot()
+      }
+    })
+    const stats = t.mock.method(files, 'stat', async (/** @type {Parameters<typeof nativeStat>} */ ...args) => {
+      const result = await nativeStat(...args)
+      if (during === 'lock ownership check' && staged && !moved && args[0] === physicalSource) await replaceRoot()
+      return result
+    })
+    const lock = t.mock.method(lockfile, 'lock', async (/** @type {Parameters<typeof nativeLock>} */ ...args) => {
+      if (during !== 'lock acquisition' || !refreshing || moved) return nativeLock(...args)
+      moved = true
+      await rename(source, join(project, 'retired'))
+      try {
+        return await nativeLock(...args)
+      } finally {
+        await rename(release, source)
+      }
+    })
+    syncBuiltinESMExports()
+    t.after(() => {
+      stage.mock.restore()
+      stats.mock.restore()
+      lock.mock.restore()
+      syncBuiltinESMExports()
+    })
+    const errors = /** @type {unknown[]} */ ([])
+    const stop = await watchModelTypes(config, error => errors.push(error))
+    /** @param {string[]} expected */
+    async function waitForManifest(expected) {
+      for (;;) {
+        const { files: published } = JSON.parse(await readFile(manifest, 'utf8'))
+        if (JSON.stringify(published) === JSON.stringify(expected)) return
+        await delay(20, undefined, { signal: t.signal })
+      }
+    }
+    try {
+      await writeFile(join(directory, 'pending.model.ts'), 'export default {}')
+      refreshing = true
+      await waitForManifest(['replacement.model.js'])
+      if (during === 'declaration staging') {
+        assert.deepEqual(
+          (await files.readdir(join(project, 'retired'))).filter(name => name.startsWith('.ainess-model-tmp-')),
+          [],
+        )
+      }
+      assert.equal(moved, true)
+      assert.match(await readFile(join(source, 'models.generated.d.ts'), 'utf8'), /replacement\.model\.js/)
+      await writeFile(join(directory, 'recent.model.ts'), 'export default {}')
+      await waitForManifest(['recent.model.js', 'replacement.model.js'])
+      assert.deepEqual(errors, [])
+    } finally {
+      await stop()
+    }
+  })
+}
+
+for (const selection of ['source root', 'Model directory']) {
+  test(`does not publish a replaced ${selection} while native notifications are delayed`, { timeout: 5_000 }, async t => {
+    const project = await mkdtemp(fileURLToPath(new URL('.typegen-', import.meta.url)))
+    t.after(() => rm(project, { recursive: true, force: true }))
+    const config = join(project, 'ainess.models.json')
+    const source = join(project, 'src')
+    const directory = join(source, 'models')
+    const replacement = join(project, 'replacement')
+    const freshModels = selection === 'source root' ? join(replacement, 'models') : replacement
+    const manifest = join(project, 'dist', 'models', '.ainess-models.dev.json')
+    await mkdir(directory, { recursive: true })
+    await mkdir(freshModels, { recursive: true })
+    await writeFile(join(directory, 'first.model.ts'), 'export default {}')
+    await writeFile(join(freshModels, 'replacement.model.ts'), 'export default {}')
+    // The output lock stays valid throughout a replacement of either input directory.
+    await writeFile(config, JSON.stringify({ declaration: '../types/models.generated.d.ts' }))
+
+    const nativeWatch = nativeFs.watch
+    const nativeWrite = files.writeFile
+    const nativeRename = files.rename
+    const events = new EventEmitter()
+    let holdNotifications = false
+    let replaced = false
+    const watch = t.mock.method(nativeFs, 'watch', (/** @type {unknown[]} */ ...args) => {
+      const notify = /** @type {(event: string, filename?: string) => void} */ (args.at(-1))
+      /** @type {typeof notify} */
+      const relay = (event, filename) => {
+        if (!holdNotifications) notify(event, filename)
+      }
+      return Reflect.apply(nativeWatch, nativeFs, [...args.slice(0, -1), relay])
+    })
+    const write = t.mock.method(files, 'writeFile', async (/** @type {Parameters<typeof nativeWrite>} */ ...args) => {
+      await nativeWrite(...args)
+      const [filename, content] = args
+      if (!replaced && isModelStage(filename, content, 'manifest') && String(content).includes('pending.model.js')) {
+        replaced = holdNotifications = true
+        const active = selection === 'source root' ? source : directory
+        await nativeRename(active, join(project, 'retired'))
+        await nativeRename(replacement, active)
+      }
+    })
+    const publish = t.mock.method(files, 'rename', async (/** @type {Parameters<typeof nativeRename>} */ ...args) => {
+      await nativeRename(...args)
+      if (replaced && basename(String(args[1])) === basename(manifest)) {
+        events.emit('published', JSON.parse(await readFile(manifest, 'utf8')).files)
+      }
+    })
+    syncBuiltinESMExports()
+    t.after(() => {
+      watch.mock.restore()
+      write.mock.restore()
+      publish.mock.restore()
+      syncBuiltinESMExports()
+    })
+
+    const errors = /** @type {unknown[]} */ ([])
+    const stop = await watchModelTypes(config, error => errors.push(error))
+    try {
+      const first = once(events, 'published', { signal: t.signal })
+      await writeFile(join(directory, 'pending.model.ts'), 'export default {}')
+      assert.deepEqual((await first)[0], ['replacement.model.js'])
+      assert.deepEqual(errors, [])
+
+      holdNotifications = false
+      const next = once(events, 'published', { signal: t.signal })
+      await writeFile(join(directory, 'recent.model.ts'), 'export default {}')
+      assert.deepEqual((await next)[0], ['recent.model.js', 'replacement.model.js'])
+    } finally {
+      await stop()
+    }
+  })
+}
+
 test('initial Model generation rejects after repeated watcher attachment races', async t => {
   const project = await mkdtemp(fileURLToPath(new URL('.typegen-', import.meta.url)))
   t.after(() => rm(project, { recursive: true, force: true }))
@@ -1686,14 +1902,12 @@ for (const failStaging of [false, true]) {
     await writeFile(config, JSON.stringify({ declaration: 'types/' + output }))
     await writeFile(join(models, 'first.model.ts'), 'export default {}')
 
-    const firstTarget = await realpath(first)
     const failure = Object.assign(new Error('Unable to write initial declaration'), { code: 'EROFS' })
     const nativeWrite = files.writeFile
     let switched = false
     const stage = t.mock.method(files, 'writeFile', async (/** @type {Parameters<typeof nativeWrite>} */ ...args) => {
       const [filename, content] = args
-      if (!switched && typeof filename === 'string' && dirname(filename) === firstTarget
-        && isModelStage(filename, content)) {
+      if (!switched && isModelStage(filename, content)) {
         switched = true
         if (process.platform === 'win32') await rm(link)
         await rename(replacement, link)
@@ -1901,6 +2115,7 @@ test('development Model manifest publication survives an output link switch duri
     } while (Date.now() < deadline)
     assert.equal(switched, true)
     assert.deepEqual(selected, ['first.model.js', 'second.model.js'])
+    assert.deepEqual(JSON.parse(await readFile(previousManifest, 'utf8')).files, selected)
     assert.equal(await realpath(runtime), await realpath(current))
     assert.deepEqual(await files.readdir(join(previous, 'models')), [manifestName])
     assert.deepEqual(await files.readdir(join(current, 'models')), [manifestName])
@@ -1909,3 +2124,53 @@ test('development Model manifest publication survives an output link switch duri
     await stop()
   }
 })
+
+for (const failWrite of [false, true]) {
+  test(`development Model manifest handles a replaced runtime directory ${failWrite ? 'with a write failure' : 'during staging'}`,
+    { timeout: 5_000 }, async t => {
+      const project = await mkdtemp(fileURLToPath(new URL('.typegen-', import.meta.url)))
+      t.after(() => rm(project, { recursive: true, force: true }))
+      const config = join(project, 'ainess.models.json')
+      const models = join(project, 'src', 'models')
+      const runtime = join(project, 'dist', 'models')
+      const retired = join(project, 'retired')
+      const manifestName = '.ainess-models.dev.json'
+      const manifest = join(runtime, manifestName)
+      await mkdir(models, { recursive: true })
+      await mkdir(runtime, { recursive: true })
+      await writeFile(config, '{}')
+      await writeFile(join(models, 'first.model.ts'), 'export default {}')
+
+      const failure = Object.assign(new Error('Unable to stage Model manifest'), { code: 'EROFS' })
+      const nativeWrite = files.writeFile
+      let switched = false
+      const stage = t.mock.method(files, 'writeFile', async (/** @type {Parameters<typeof nativeWrite>} */ ...args) => {
+        await nativeWrite(...args)
+        if (switched || !isModelStage(args[0], args[1], 'manifest')) return
+        switched = true
+        await rename(runtime, retired)
+        await mkdir(runtime)
+        if (failWrite) throw failure
+      })
+      syncBuiltinESMExports()
+      t.after(() => {
+        stage.mock.restore()
+        syncBuiltinESMExports()
+      })
+
+      if (failWrite) {
+        await assert.rejects(watchModelTypes(config), error => error === failure)
+        await assert.rejects(readFile(manifest, 'utf8'), { code: 'ENOENT' })
+      } else {
+        const stop = await watchModelTypes(config)
+        try {
+          assert.equal(switched, true)
+          assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')).files, ['first.model.js'])
+        } finally {
+          await stop()
+        }
+      }
+      assert.deepEqual(await files.readdir(retired), [])
+      assert.deepEqual(await files.readdir(dirname(runtime)), ['models'])
+    })
+}

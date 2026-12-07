@@ -10,6 +10,8 @@
 pnpm exec ainess start
 ```
 
+固定参数应用和配置中心应用都通过 `ainess start` 启动。固定参数和 YAML 订阅均在应用的 `defineApp()` 配置中装配。使用 YAML 时，可用本包的 `registry` 和 `config-center` 子命令先启动服务。 [固定参数示例](../framework/README.md#快速开始) · [配置中心客户端](../config-center-client/README.md)
+
 ## 命令
 
 | 命令 | 行为 |
@@ -23,6 +25,8 @@ pnpm exec ainess start
 | `ainess config-center --registry-port <port> [--registry-host <host>] [--host <host>] [--port <port>] [--directory <path>]` | 在前台运行 YAML 配置中心，启动后登记到 Registry。 |
 
 `--config-file` 接受工作目录相对路径或绝对路径，例如 `--config-file ./dist/ainess.config.js`。文件以 ESM 加载，默认导出 `defineApp()` 的结果。文件内的相对导入按 Node.js ESM 规则解析。文件名以 `-` 开头时，用 `--config-file=--local.mjs` 或 `--config-file ./--local.mjs` 显式传入路径。
+
+命令行发布入口是 `bin.ainess`。自建命令需要复用应用加载及进程生命周期时，使用公开的 `@ainess/app-start/command`。应用的服务和 Controller 文件由应用装配的 Loader 发现。配置中心命令加载的 `*.config.yaml` 文件由服务端解析，文件格式和推送边界见对应手册。 [命令装配 API](../app-start/README.md#命令入口和装配) · [YAML 文件契约](../config-center-server/README.md#文件与推送)
 
 `--env-file` 也接受工作目录相对路径或绝对路径。传入后，CLI 在导入应用配置前调用 `process.loadEnvFile()`，把变量载入当前进程的 `process.env`。进程中已有的环境变量优先。指定文件无法读取时，CLI 报错并以非零状态退出。 [Node.js 环境文件接口](https://nodejs.org/api/process.html#processloadenvfilepath)
 
@@ -48,7 +52,7 @@ pnpm exec ainess registry --port 9900
 
 ## 启动配置中心
 
-Registry 就绪后运行以下命令。`--registry-host` 默认 `127.0.0.1`，`--registry-port` 是 Registry 的实际监听端口。CLI 把目录与监听选项交给 Server 包，省略 `--directory` 时读取 `~/.registry/configs`。
+Registry 就绪后运行以下命令。`--registry-host` 默认 `127.0.0.1`，必填的 `--registry-port` 是 Registry 的实际监听端口，取值为 1–65535。CLI 把目录与监听选项交给 Server 包，省略 `--directory` 时读取 `~/.registry/configs`。
 
 ```sh
 pnpm exec ainess config-center --registry-port 9900 --directory ./configs

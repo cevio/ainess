@@ -84,6 +84,33 @@ test('monotonic deadlines expire at their boundary and can be unbounded', async 
   assert.equal(deadlineReached(Infinity), false)
 })
 
+test('TCP binding comparison can pin the actual address and port selected at startup', async () => {
+  const { matchesTcpBinding } = await import('@ainess/runtime')
+  const bound = { address: '127.0.0.1', port: 42_000 }
+  const previous = { host: 'localhost', port: 0 }
+  assert.equal(matchesTcpBinding(bound, previous, { host: bound.address, port: bound.port }), true)
+  assert.equal(matchesTcpBinding(bound, previous, previous), true)
+  assert.equal(matchesTcpBinding(bound, previous, { host: '0.0.0.0', port: bound.port }), false)
+  assert.equal(matchesTcpBinding(bound, previous, { ...previous, port: 42_001 }), false)
+})
+
+test('temporary startup cancellation is isolated from a successfully started resource', async () => {
+  const { waitForSignal, withStartupSignal } = await import('@ainess/runtime/abort')
+  const controller = new AbortController()
+  const resource = await withStartupSignal(controller.signal, signal => Promise.resolve(signal))
+  controller.abort()
+  assert.equal(resource.aborted, false)
+  await assert.rejects(withStartupSignal(controller.signal, () => {
+    assert.fail('Should not start with an already cancelled signal')
+  }), error => error === controller.signal.reason)
+
+  const pending = new AbortController()
+  const waiting = withStartupSignal(pending.signal, signal => waitForSignal(new Promise(() => {}), signal))
+  const reason = new Error('startup interrupted')
+  pending.abort(reason)
+  await assert.rejects(waiting, reason)
+})
+
 for (const entry of ['@ainess/runtime', '@ainess/runtime/abort']) {
   test(`${entry} stops waiting on abort and observes the task's late rejection`, async () => {
     /** @type {typeof import('@ainess/runtime')} */

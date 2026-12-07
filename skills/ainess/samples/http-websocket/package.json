@@ -1,0 +1,21 @@
+{
+  "name": "ainess-http-websocket-example",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.13.0 || >=24.11.0"
+  },
+  "scripts": {
+    "start": "ainess-start",
+    "start:config": "ainess-start --config-file ainess.config-center.mjs",
+    "smoke": "node smoke.mjs",
+    "smoke:config": "node smoke.mjs --config-center"
+  },
+  "dependencies": {
+    "@ainess/app-start": "^4.0.0",
+    "@ainess/framework": "^4.0.0",
+    "@ainess/http": "^4.0.0",
+    "@ainess/websocket": "^4.0.0",
+    "@deepseek-ai/cordis": "4.1.0"
+  }
+}

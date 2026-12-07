@@ -118,8 +118,8 @@ test('shared Controller middleware publishes pages for static and lazy callers',
   })
   const manifest = await buildWeb(options)
   const app = await defineApp({
-    plugins: { http: use(http), site: use(rscClient({ directory: options.outputDir })) },
-    entries: { listener: use(httpListener, { host: '127.0.0.1', port: 0 }) },
+    plugins: [use(http), use(rscClient({ directory: options.outputDir }))],
+    entries: [use(httpListener, { host: '127.0.0.1', port: 0 })],
   }).start()
   t.after(() => app.stop())
   const address = app.ctx.http.address()
@@ -191,7 +191,7 @@ for (const target of ['layout', 'Controller']) {
     const manifest = await buildWeb(options)
     assert.equal(manifest.pages.length, 1)
     const app = await defineApp({
-      plugins: { http: use(http), site: use(rscClient({ directory: options.outputDir })) },
+      plugins: [use(http), use(rscClient({ directory: options.outputDir }))],
     }).start()
     await app.stop()
   })
@@ -525,8 +525,8 @@ test('keeps TypeScript page types out of Controller runtime imports', async t =>
   assert.match(await readFile(join(compiled, 'live.controller.js'), 'utf8'), /runtime page import/)
 
   const app = await defineApp({
-    plugins: { http: use(http), site: use(rscClient({ directory: options.outputDir })) },
-    entries: { listener: use(httpListener, { host: '127.0.0.1', port: 0 }) },
+    plugins: [use(http), use(rscClient({ directory: options.outputDir }))],
+    entries: [use(httpListener, { host: '127.0.0.1', port: 0 })],
   }).start()
   t.after(() => app.stop())
   const address = app.ctx.http.address()
@@ -689,10 +689,10 @@ test('aborting startup stops waiting for the layout module to finish evaluation'
     export default function Layout() { return null }
   `)
   const cancel = new AbortController()
-  const app = defineApp({ plugins: {
-    http: use(http),
-    website: use(rscClient({ directory: options.outputDir, signal: cancel.signal })),
-  } })
+  const app = defineApp({ plugins: [
+    use(http),
+    use(rscClient({ directory: options.outputDir, signal: cancel.signal })),
+  ] })
   const entered = once(process, 'ainess:web:test:layout-started', { signal: AbortSignal.timeout(3000) })
   const starting = app.start()
   const failed = assert.rejects(starting, error => error instanceof Error && error.cause === cancel.signal.reason)

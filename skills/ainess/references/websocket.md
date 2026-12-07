@@ -10,7 +10,11 @@
 
 独立模式用主入口的 `websocketListener`，`ctx.websocket.address()` 返回实际地址。它自己绑定端口，宿主提供 Cordis，`ws` 由包提供。挂载模式同时装配 `@ainess/http` 和 `@ainess/websocket/http` 的 `websocketHttp`，然后用 `httpListener` 开启共享端口。业务处理函数可同时服务两个入口。浏览器重连使用独立的客户端包。 [WebSocket 客户端](websocket-client.md)
 
+配置中心用法从 `@ainess/websocket/config-center` 导入 `websocketFromConfig()` 和 `websocketListenerFromConfig()`。在应用挂载 `configCenter()`，分别用 `{ namespace, paths }` 选择服务和监听选项。可用 `use(plugin, overrides)` 提供目录 URL 和其他本地值，本地指定字段优先，普通对象递归合并，数组整体替换，`undefined` 沿用 YAML。有效路由或传输配置变化在现有端口发布，旧连接以 `1001` 收尾。`websocketFromConfig` 的本地 `switchTimeoutMs` 默认 `30_000` 毫秒，候选准备超时后保留活动路由并继续处理排队的最新配置。独立监听地址的候选绑定失败时保留原地址。共用 HTTP 端口时，仍用 `websocketHttp` 搭配 HTTP 入口。 [配置中心示例](https://github.com/cevio/ainess/blob/main/packages/websocket/README.md#从配置中心装配)
+
 ## 运行两种入口
+
+只使用一个共享端口时，可直接复制 [HTTP 和 WebSocket 共用端口示例](../samples/http-websocket/README.md)。两种应用配置都把 `websocketHttp` 装进 `plugins`，并在 `entries` 只挂 HTTP 监听器。配置中心版用 `websocketFromConfig()` 读取 WebSocket 路由选项，地址由 HTTP 的 `httpListenerFromConfig()` 管理。
 
 示例需要 `@ainess/framework`、`@ainess/websocket`、`@deepseek-ai/cordis` 和用于挂载演示的 `@ainess/http`。将代码保存为 `echo.mjs`，运行 `node echo.mjs`。它在两个空闲端口使用同一个端点，验证回显和关闭握手。
 
@@ -24,11 +28,11 @@ import { websocketHttp } from '@ainess/websocket/http'
 
 const host = '127.0.0.1'
 const app = defineApp({
-  plugins: {
-    http: use(http),
-    websocket: use(websocket),
-    mounted: use(websocketHttp),
-    echo: use({
+  plugins: [
+    use(http),
+    use(websocket),
+    use(websocketHttp),
+    use({
       inject: ['websocket'],
       apply(ctx) {
         ctx.websocket.route('/ws/echo', {
@@ -36,11 +40,11 @@ const app = defineApp({
         })
       },
     }),
-  },
-  entries: {
-    web: use(httpListener, { host, port: 0 }),
-    socket: use(websocketListener, { host, port: 0 }),
-  },
+  ],
+  entries: [
+    use(httpListener, { host, port: 0 }),
+    use(websocketListener, { host, port: 0 }),
+  ],
 })
 
 const running = await app.start()
@@ -62,7 +66,7 @@ try {
 }
 ```
 
-仅启动独立入口时，装配 `websocket`、`echo` 和 `socket`。将业务 WebSocket 与 Next.js 共用端口时，为 `web` 加上 `prepare: httpNext(...)`，端口归 `httpListener`。等待 `running.stop()` 或各入口的 `Fiber.dispose()`，再卸载应用。撤销路由会取消在途握手并关闭它在两个入口上的连接。 [Next.js](http-next.md) · [框架生命周期](framework.md)
+只使用独立入口时，在 `plugins` 保留 `websocket` 和业务路由注册，在 `entries` 保留 `websocketListener`。将业务 WebSocket 与 Next.js 共用端口时，把 `prepare: httpNext(...)` 交给 `httpListener`。Framework 的 `running.stop()` 先清理入口再卸载应用。直接使用 Cordis 时，先等待各入口的 `Fiber.dispose()`，再释放根 Fiber。撤销路由会取消在途握手并关闭它在两个入口上的连接。 [Next.js](http-next.md) · [框架生命周期](framework.md)
 
 ## 按文件装配命名端点
 

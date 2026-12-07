@@ -14,6 +14,9 @@ import {
   type HttpRouter, type RouteOptions,
 } from './route.js'
 import { waitForFiberActivation, watchStartupInterruption } from '@ainess/runtime/cordis'
+import {
+  adapterAccess, resolveRouteFallback, startListener, type AdapterListener, type HttpAdapterAccess,
+} from './adapter-access.js'
 
 export { defineController, type HttpControllerInput, type HttpControllerOptions } from './controller.js'
 export type {
@@ -34,8 +37,6 @@ export interface HttpOptions {
     'caseSensitive' | 'ignoreTrailingSlash' | 'ignoreDuplicateSlashes' | 'maxParamLength'>
   controllers?: HttpControllerDirectoryOptions
 }
-
-const startListener = Symbol.for('@ainess/http/start-listener/v1')
 
 function canUseRouteFallback(request: Koa.Context): boolean {
   // Koa's initial 404 leaves this flag unset. Assigning ctx.status claims the response.
@@ -94,6 +95,8 @@ class Http extends Service {
   private readonly state: {
     chain: Koa.Middleware
     listener?: ReturnType<typeof createListener>
+    adapterListener?: AdapterListener
+    onUpgradeChange?: (id: symbol, registered: boolean) => void
   } = { chain: (_request, next) => next() }
 
   constructor(ctx: Context, options: HttpOptions = {}) {
@@ -114,7 +117,8 @@ class Http extends Service {
         missed = true
         return next()
       })
-      const fallback = missed && canUseRouteFallback(request) ? listener?.onRouteMiss : undefined
+      const fallback = missed && canUseRouteFallback(request)
+        ? resolveRouteFallback(request.req, listener?.onRouteMiss) : undefined
       if (fallback) {
         request.respond = false
         // Reset Koa's default status and let Node choose the final reason phrase.
@@ -211,7 +215,7 @@ class Http extends Service {
   }
 
   address(): AddressInfo | null {
-    const address = this.state.listener?.address()
+    const address = (this.state.listener ?? this.state.adapterListener)?.address()
     return address && typeof address !== 'string' ? address : null
   }
 
@@ -219,24 +223,45 @@ class Http extends Service {
     if (typeof handle !== 'function') throw new TypeError('HTTP upgrade handler must be a function')
     const id = Symbol()
     const { state, upgrades } = this
+    const refreshUpgrade = () => (state.listener ?? state.adapterListener)?.refreshUpgrade()
     return this.ctx.effect(() => {
       upgrades.set(id, handle)
       try {
-        state.listener?.refreshUpgrade()
+        refreshUpgrade()
+        state.onUpgradeChange?.(id, true)
       } catch (error) {
         upgrades.delete(id)
+        state.onUpgradeChange?.(id, false)
         throw error
       }
       return () => {
         upgrades.delete(id)
-        state.listener?.refreshUpgrade()
+        refreshUpgrade()
+        state.onUpgradeChange?.(id, false)
       }
     }, 'http.registerUpgrade()')
   }
 
+  /** @internal Used by the optional listening and routing adapter. */
+  [adapterAccess](): HttpAdapterAccess {
+    const { state } = this
+    return {
+      identity: state,
+      handle: this.handle,
+      upgrades: this.upgrades,
+      claim(listener) {
+        if (state.listener || state.adapterListener) throw new Error('The HTTP service already has a listener')
+        state.adapterListener = listener
+        return () => { state.adapterListener = undefined }
+      },
+      refreshUpgrade() { state.adapterListener?.refreshUpgrade() },
+      onUpgradeChange(observer) { state.onUpgradeChange = observer },
+    }
+  }
+
   async [startListener](ctx: Context, options: HttpListenerOptions): Promise<() => Promise<void>> {
     const { state } = this
-    if (state.listener) throw new Error('The HTTP service already has a listener')
+    if (state.listener || state.adapterListener) throw new Error('The HTTP service already has a listener')
 
     const reportError = (error: unknown) => ctx.logger.error(error)
     const listener = createListener(options, reportError, this.upgrades)

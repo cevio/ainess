@@ -2,16 +2,22 @@
 
 为 Ainess 运行 TCP 注册与发现服务。监听器维护内存目录，通过 RPC 连接管理登记归属。应用可以直接启动监听器，或用 Cordis 插件托管它。客户端应用可使用 [`@ainess/registry-client`](../registry-client/README.md)。
 
+## 配置与接入
+
+固定部署时，通过 `RegistryServer.listen({ host, port })`、Cordis 的 `registryServer` 插件或 `ainess registry` 命令指定监听地址。Registry 常作为配置中心的启动依赖，可先独立启动。由 Micro 托管的 Registry 则可以随 Micro 的配置适配器更新，首份配置由独立可达的配置中心提供。 [独立 Registry 命令](../cli/README.md#启动注册中心) · [Micro 的配置中心接入](../micro/README.md#从配置中心装配)
+
+业务服务通过 RPC 登记或用 Registry Client 调用登记接口。监听器维护内存目录，业务目录和方法文件交给调用方的 Loader。 [Micro RPC 文件示例](../micro/README.md#按目录装配-rpc-方法)
+
 ## 公开接口
 
 从 `@ainess/registry-server` 导入以下入口。
 
 | 入口 | 契约 |
 | --- | --- |
-| `RegistryServer.listen({ host, port }, { signal }?)` | 等 TCP 监听就绪，返回 `Promise<RegistryServer>`。`port: 0` 由系统分配端口。监听地址沿用 RPC 校验，无效值以 `INVALID_ARGUMENT` 拒绝。实际绑定失败原样传播。可用 `signal` 取消启动，此时以 `CANCELLED` 拒绝，错误的 `cause` 保留信号原因。成功返回后的监听由 `server.close()` 关闭。 |
+| `RegistryServer.listen({ host, port }, { signal }?)` | `host` 和 `port` 必填，指定绑定的主机与 0–65535 的整数端口。程序化调用可传空字符串绑定通配地址，`port: 0` 由系统分配端口。返回监听就绪后的 `Promise<RegistryServer>`。无效地址以 `INVALID_ARGUMENT` 拒绝，实际绑定失败原样传播。可用 `signal` 取消启动，此时以 `CANCELLED` 拒绝，错误的 `cause` 保留信号原因。成功返回后的监听由 `server.close()` 关闭。 |
 | `server.address` | 监听期间返回实际绑定的 `{ host, port }`。监听关闭后读取会抛出 `UNAVAILABLE`。 |
 | `server.close()` | 关闭监听和全部接入连接，返回 `Promise<void>`。重复调用等待同一次关闭。 |
-| `registryServer(ctx, { host, port })` | Cordis 插件。通过 `ctx.effect()` 托管监听器，绑定成功后提供 `ctx.registryServer`。启动期间卸载插件或应用会取消尚未完成的绑定，独立的绑定错误仍向调用方传播。 |
+| `registryServer(ctx, { host, port })` | 返回 `Promise<void>` 的 Cordis 插件。通过 `ctx.effect()` 托管监听器，绑定成功后提供 `ctx.registryServer`。启动期间卸载插件或应用会取消尚未完成的绑定，独立的绑定错误仍向调用方传播。 |
 
 主入口复用 `@ainess/rpc` 和 `@ainess/registry-shared`。使用插件的应用提供 `@deepseek-ai/cordis`，消费插件声明 `inject: ['registryServer']`。通过 `ctx.plugin(registryServer, address).await()` 等待监听就绪，应用退出时等待根 Fiber 清理。
 
@@ -32,7 +38,7 @@ Registry 接入的控制连接将 TCP KeepAlive 的初始空闲阈值配置为 5
 
 每个服务使用独立的轮询位置。`pick` 从当前位置起按地址插入顺序选择可用实例，下次从选中实例之后继续。排除按原始主机名和端口精确匹配，只作用于当前请求。省略 `exclude` 或传入空数组时直接选取当前位置。带排除条件时最多扫描一轮，若所有候选均被排除，返回 `null` 并保留当前位置。
 
-批量断线清理按该连接的登记数处理。`list` 生成该服务的地址快照，后续登记变化在下一次查询体现。取消响应流会结束本次查询。输入校验失败返回 `INVALID_ARGUMENT`。
+批量断线清理按该连接的登记数处理。`list` 生成该服务的地址快照，后续登记变化在下一次查询体现。取消响应流会结束本次查询。输入校验失败时向客户端返回 `INVALID_ARGUMENT` 和对应的错误消息。 [服务 ID 和地址的输入范围](../registry-shared/README.md#编解码和校验)
 
 ## 使用示例
 

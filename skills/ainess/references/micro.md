@@ -28,7 +28,7 @@ Micro 默认按服务和地址记录业务熔断。打开熔断后跳过该实�
 
 ## 启动业务监听器
 
-在 Framework 的 `plugins` 中用 `micro` 配置 Registry、`controllers` 和 `services`。在 `entries` 中用 `micro: use(microListener, { host: '127.0.0.1', port: 3001 })` 启动监听并登记。通配监听在绑定前选定用于登记的本机 IPv4。登记使用 `micro.services` 的服务 ID、绑定前确定的主机和实际绑定端口。`onPeer` 和 `keepAliveInitialDelayMs` 沿用 RPC 的选项。设 `registry.listen: true` 可让 `micro` 在同一进程启动 Registry，省略时连接配置中的实例。 [选项和生命周期](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#启动业务监听器)
+在 Framework 的 `plugins` 数组中用 `micro` 配置 Registry、`controllers` 和 `services`。在 `entries` 数组中放入 `use(microListener, { host: '127.0.0.1', port: 3001 })` 启动监听并登记。通配监听在绑定前选定用于登记的本机 IPv4。登记使用 `micro.services` 的服务 ID、绑定前确定的主机和实际绑定端口。`onPeer` 和 `keepAliveInitialDelayMs` 沿用 RPC 的选项。设 `registry.listen: true` 可让 `micro` 在同一进程启动 Registry，省略时连接配置中的实例。 [选项和生命周期](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#启动业务监听器)
 
 ## 通过 Micro 调用已登记服务
 
@@ -62,8 +62,8 @@ let consumer
 
 try {
   provider = await defineApp({
-    plugins: {
-      micro: use(micro, {
+    plugins: [
+      use(micro, {
         registry: address,
         services: ['orders'],
         controllers: {
@@ -71,13 +71,16 @@ try {
           prefix: 'orders',
         },
       }),
-    },
-    entries: {
-      orders: use(microListener, { host, port: 0 }),
-    },
+    ],
+    entries: [
+      use(microListener, { host, port: 0 }),
+    ],
   }).start()
 
-  const running = await defineApp({ plugins: { micro: use(micro, { registry: address }) } }).start()
+  const running = await defineApp({
+    services: false,
+    plugins: [use(micro, { registry: address })],
+  }).start()
   consumer = running
 
   const replies = await Promise.all(['first', 'second'].map(value =>
@@ -109,3 +112,11 @@ try {
 目录默认扫描 `*.rpc.js` 和 `*.rpc.mjs`。文件默认导出接收 `ctx` 的同步工厂，返回单个 `{ mode, handle }`。文件的静态段和可选前缀连成点分方法名，`(group)` 目录省略，`index` 表示所在目录。`services` 中的 ID 独立用于 Registry 选址。方法名和批次冲突先于导入检查。加载期间如果调用方失去必需服务，或调用方及其上层 Fiber 开始重启或卸载，加载以 `CANCELLED` 拒绝。运行时通过 `RpcServer.listen({ methods })` 一次注册全部方法。 [Controller 契约](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#按目录装配-rpc-方法) · [通用 Loader](loader.md)
 
 启动中用 `Fiber.update()` 切换目录时，新目录可以在旧原生模块仍求值期间完成装配。旧装配跳过后续文件和工厂。装配已经失败时，释放临时监听期间的卸载保留原失败。
+
+## 从配置中心装配
+
+在应用的 `plugins` 先装配独立可达的 `configCenter()`，再调用 `use(microFromConfig({ namespace: 'micro', paths: [['plugin']] }), overrides?)`。在 `entries` 用 `use(microListenerFromConfig({ namespace: 'micro', paths: [['listener']] }), overrides?)` 配置业务监听。两者从 `@ainess/micro/config-center` 导入。YAML 提供选项片段，本地参数可补充 Registry 超时、Controller 路径、服务 ID 和原生回调。也可省略 `controllers`，独立装配 `microControllers()`。监听器按 Cordis 作用域读取 Registry、Controller 和服务 ID。服务 ID 和 Controller 可在原监听上切换，新的地址和 Registry 完成候选绑定与登记再生效。 [Micro 手册](https://github.com/cevio/ainess/blob/main/packages/micro/README.md#从配置中心装配)
+
+新绑定的地址在切换提交前拒绝业务 RPC 连接。候选准备或登记失败时沿用当前入口。`switchTimeoutMs` 可用 `use()` 本地参数设置，默认 `30_000` 毫秒，限制运行期候选准备。初次装配使用应用启动期限。已注入的服务 ID 变化遇到临时 Registry 错误时会重试最新值。候选 Controller 注入同一候选的服务 ID 和嵌入式 Registry。监听地址不变时，已接受的入站调用继续使用原 Controller 和其依赖，后续配置可继续应用。停机先取消监听连接上的 RPC，再停止等待已退役调用。旧出站客户端关闭时取消其尚未完成的调用。
+
+关闭 `registry.listen` 时提供独立 Registry 的地址。Micro 拒绝指向本插件仍在监听的嵌入实例的外部地址，也包括等待旧 RPC 调用结束的嵌入实例。

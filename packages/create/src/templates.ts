@@ -70,7 +70,7 @@ async function renderPackage(name: string, selected: Selection, registry?: strin
 }
 
 function renderTsconfig(selected: Selection): string {
-  const include = ['src/ainess.config.ts', 'src/models/**/*.ts']
+  const include = ['src/ainess.config.ts', 'src/models/**/*.ts', 'src/services/**/*.ts', 'src/services/**/*.mts']
   if (selected.has('http') && !selected.has('rsc')) include.push('src/controllers/**/*.controller.ts')
   if (selected.has('micro')) include.push('src/controllers/**/*.rpc.ts')
   if (selected.has('websocket')) include.push('src/controllers/**/*.ws.ts')
@@ -101,6 +101,8 @@ function renderReadme(name: string, selected: Selection): string {
     `# ${name}`, '',
     '```sh', 'pnpm install', 'pnpm build', 'pnpm start', '```', '',
     '默认从 `src/models/` 编译 `*.model.ts` 并装配到 `ctx.models`。`pnpm build` 完成全部选中组件后更新 `dist/ainess.config.js`，供下次启动使用。', '',
+    '应用内服务放在 `src/services/`，以 `*.service.ts` 或 `*.service.mts` 默认导出 `defineService()`。启动时从本次发布目录装配。', '',
+    '`src/ainess.config.ts` 用数组声明插件和入口。框架先等 `plugins` 与目录服务整组就绪，再按 `entries` 顺序逐个启动入口并等待就绪。', '',
     '用 `pnpm run -- start --env-file .env` 传入环境文件。', '',
   ]
   if (selected.has('rsc') || selected.has('next')) {

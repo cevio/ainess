@@ -1,17 +1,22 @@
 import { randomUUID } from 'node:crypto'
 import fs, { type BigIntStats, type NoParamCallback, type TimeLike } from 'node:fs'
-import { lstat, mkdir, stat } from 'node:fs/promises'
+import { lstat, mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
-import { resolveModuleDirectory } from '@ainess/loader'
 import lockfile from 'proper-lockfile'
 import { readModelConfig, resolveModelSourcePaths, type ModelDirectoryConfig } from './config.js'
 import { writeModelDeclaration } from './declaration.js'
-import { scanModelFiles } from './files.js'
+import { findDirectory, sameDirectory, scanModelFiles, selectDirectory, type DirectorySelection } from './files.js'
 import { generatedFileLockPath, readGeneratedFile, resolveGeneratedFile } from './generated-file.js'
 import { runtimeModelPaths, scanRuntimeModels, writeModelManifest } from './manifest.js'
 import { watchModelDirectory } from './watch.js'
+
+class DeclarationDirectoryChangedError extends Error {
+  constructor(path: string) {
+    super(`Model declaration directory ${path} changed while holding its lock`)
+  }
+}
 
 function declarationLease(path: string) {
   let created: BigIntStats | undefined
@@ -74,31 +79,40 @@ function declarationLease(path: string) {
         whileOwned(() => fs.utimes(path, atime, mtime, callback), () => callback(lost('ENOENT')), callback)
       },
     },
-    async assertOwned() {
-      if (!sameDirectory(created, await readIdentity())) throw lost()
+    async checkOwnership() {
+      if (!sameDirectory(created, await readIdentity())) return lost()
     },
   }
 }
 
 async function withDeclarationLock<T>(file: string, work: (assertLocked: () => Promise<void>) => Promise<T>): Promise<T> {
   const parent = dirname(file)
-  const selected = await selectDirectory(parent)
+  const selected = await findDirectory(parent)
+  if (!selected) throw new DeclarationDirectoryChangedError(parent)
   const path = generatedFileLockPath(selected.path, selected.stats)
   const lease = declarationLease(path)
   let compromised: Error | undefined
+  const assertSelected = async () => {
+    if (!await stillSelected(parent, selected)) throw new DeclarationDirectoryChangedError(parent)
+  }
   const release = await acquireDeclarationLock(`${path}.${randomUUID()}`, {
     realpath: false,
     lockfilePath: path,
     fs: lease.fs,
     onCompromised(error) { compromised = error },
+  }).catch(async (error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') await assertSelected()
+    throw error
   })
   const assertLocked = async () => {
-    if (compromised) throw compromised
-    if (!await stillSelected(parent, selected)) {
-      throw new Error(`Model declaration directory ${parent} changed while holding its lock`)
+    await assertSelected()
+    let loss = compromised ?? await lease.checkOwnership()
+    loss ??= compromised
+    if (loss) {
+      // A directory move can also make the lock disappear from its former path.
+      await assertSelected()
+      throw loss
     }
-    await lease.assertOwned()
-    if (compromised) throw compromised
   }
   try {
     await assertLocked()
@@ -131,27 +145,8 @@ function modelSelection(config: ModelDirectoryConfig, relativePaths: readonly st
   }
 }
 
-interface DirectorySelection {
-  readonly path: string
-  readonly stats: BigIntStats
-}
-
-async function selectDirectory(location: string): Promise<DirectorySelection> {
-  const path = await resolveModuleDirectory(location)
-  return { path, stats: await stat(path, { bigint: true }) }
-}
-
-function findDirectory(location: string): Promise<DirectorySelection | undefined> {
-  return selectDirectory(location).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error
-    return undefined
-  })
-}
-
 async function stillSelected(location: string, selection: DirectorySelection | undefined): Promise<boolean> {
-  const current = await findDirectory(location)
-  return current?.path === selection?.path
-    && current?.stats.dev === selection?.stats.dev && current?.stats.ino === selection?.stats.ino
+  return sameDirectory(await findDirectory(location), selection)
 }
 
 export async function prepareModelBuild(location: string | URL): Promise<() => Promise<void>> {
@@ -226,15 +221,23 @@ export async function watchModelTypes(
 ): Promise<() => Promise<void>> {
   const config = await readModelConfig(location)
   return watchModelDirectory(config, async (file, directory, assertCurrent) => {
-    await withDeclarationLock(file, async assertLocked => {
-      const { sources, paths } = modelSelection(config, await scanModelSourcePaths(config, directory))
-      const beforeCommit = async () => {
-        await assertLocked()
+    try {
+      await withDeclarationLock(file, async assertLocked => {
+        const { sources, paths } = modelSelection(config, await scanModelSourcePaths(config, directory))
+        const beforeCommit = async () => {
+          await assertLocked()
+          await assertCurrent()
+        }
         await assertCurrent()
-      }
-      await assertCurrent()
-      await writeModelDeclaration(file, dirname(config.typegen.output), sources, paths, { beforeCommit })
-      await writeModelManifest(config.loader.directory, 'development', paths, beforeCommit)
-    })
+        await writeModelDeclaration(file, dirname(config.typegen.output), sources, paths, {
+          beforeCommit, stageInParent: true,
+        })
+        await writeModelManifest(config.loader.directory, 'development', paths, beforeCommit)
+      })
+      return true
+    } catch (error) {
+      if (error instanceof DeclarationDirectoryChangedError) return false
+      throw error
+    }
   }, reportError)
 }

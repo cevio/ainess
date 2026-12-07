@@ -331,6 +331,9 @@ importers:
 
   packages/framework:
     dependencies:
+      '@ainess/loader':
+        specifier: workspace:*
+        version: link:../loader
       '@ainess/runtime':
         specifier: workspace:*
         version: link:../runtime
@@ -360,6 +363,9 @@ importers:
         specifier: 3.3.0
         version: 3.3.0
     devDependencies:
+      '@ainess/config-center-client':
+        specifier: workspace:*
+        version: link:../config-center-client
       '@deepseek-ai/cordis':
         specifier: 'catalog:'
         version: 4.1.0
@@ -413,6 +419,9 @@ importers:
         specifier: 0.8.10
         version: 0.8.10(ioredis@6.1.0(supports-color@8.1.1))
     devDependencies:
+      '@ainess/config-center-client':
+        specifier: workspace:*
+        version: link:../config-center-client
       '@deepseek-ai/cordis':
         specifier: 'catalog:'
         version: 4.1.0
@@ -450,6 +459,9 @@ importers:
         specifier: ^9.0.0
         version: 9.0.0
     devDependencies:
+      '@ainess/config-center-client':
+        specifier: workspace:*
+        version: link:../config-center-client
       '@ainess/framework':
         specifier: workspace:*
         version: link:../framework
@@ -675,6 +687,9 @@ importers:
         specifier: 'catalog:'
         version: 19.3.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(webpack@5.113.0(esbuild@0.28.2)(postcss@8.5.23)(sharp@0.35.5(@types/node@26.6.6)))
     devDependencies:
+      '@ainess/config-center-client':
+        specifier: workspace:*
+        version: link:../config-center-client
       '@ainess/framework':
         specifier: workspace:^
         version: link:../framework
@@ -831,6 +846,9 @@ importers:
 
   packages/typeorm:
     devDependencies:
+      '@ainess/config-center-client':
+        specifier: workspace:*
+        version: link:../config-center-client
       '@deepseek-ai/cordis':
         specifier: 'catalog:'
         version: 4.1.0
@@ -859,6 +877,9 @@ importers:
         specifier: 8.23.0
         version: 8.23.0
     devDependencies:
+      '@ainess/config-center-client':
+        specifier: workspace:*
+        version: link:../config-center-client
       '@ainess/http':
         specifier: workspace:^
         version: link:../http

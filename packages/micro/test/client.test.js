@@ -516,7 +516,7 @@ test('Cordis injects registry discovery and releases the business peer on dispos
   const endpoint = await ownServer(t)
   await directory.client.discovery.register({ ...endpoint.address, services: ['orders'] })
   const consumer = await defineApp({
-    plugins: { micro: use(micro, { registry: directory.address }) },
+    plugins: [use(micro, { registry: directory.address })],
   }).start()
   t.after(() => consumer.stop())
   assert.equal(endpoint.peers.length, 0)

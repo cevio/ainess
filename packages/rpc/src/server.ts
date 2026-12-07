@@ -26,14 +26,16 @@ export class RpcServer {
   #methods = new MethodRegistry()
   #peers = new Set<RpcPeer>()
   #closing: Promise<void> | undefined
+  #keepAliveInitialDelayMs: number
 
   private constructor(keepAliveInitialDelayMs: number, onPeer?: (peer: RpcPeer) => void) {
+    this.#keepAliveInitialDelayMs = keepAliveInitialDelayMs
     this.#listener.on('connection', socket => {
       if (this.#closing) {
         socket.destroy()
         return
       }
-      const peer = RpcPeer.accept(socket, this.#methods, keepAliveInitialDelayMs, onPeer,
+      const peer = RpcPeer.accept(socket, this.#methods, this.#keepAliveInitialDelayMs, onPeer,
         () => { this.#peers.delete(peer) })
       this.#peers.add(peer)
     })
@@ -80,6 +82,11 @@ export class RpcServer {
   register(method: RpcMethod): () => Promise<void> {
     if (this.#closing) throw new RpcError('UNAVAILABLE', 'RPC server is closing or closed')
     return this.#methods.register(method)
+  }
+
+  setKeepAliveInitialDelay(delayMs?: number): void {
+    if (this.#closing) throw new RpcError('UNAVAILABLE', 'RPC server is closing or closed')
+    this.#keepAliveInitialDelayMs = resolveKeepAliveInitialDelay(delayMs)
   }
 
   close(): Promise<void> {

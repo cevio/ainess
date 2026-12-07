@@ -32,9 +32,9 @@ import { startRscWorker } from '@ainess/rsc/worker'
 
 const directory = fileURLToPath(new URL('./artifacts/first/', import.meta.url))
 const app = defineApp({
-  plugins: {
-    http: use(http),
-    catalog: use({
+  plugins: [
+    use(http),
+    use({
       inject: ['http'],
       /** @param {import('@deepseek-ai/cordis').Context} ctx */
       async apply(ctx) {
@@ -59,8 +59,8 @@ const app = defineApp({
         })
       },
     }),
-  },
-  entries: { web: use(httpListener, { host: '127.0.0.1', port: 0 }) },
+  ],
+  entries: [use(httpListener, { host: '127.0.0.1', port: 0 })],
 })
 
 const running = await app.start()

@@ -1,6 +1,6 @@
 {
   "name": "@ainess/websocket",
-  "version": "3.0.1",
+  "version": "4.0.0",
   "publishConfig": {
     "access": "public"
   },
@@ -10,6 +10,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./config-center": {
+      "types": "./dist/config-center.d.ts",
+      "default": "./dist/config-center.js"
     },
     "./http": {
       "types": "./dist/http.d.ts",
@@ -31,15 +35,20 @@
     "ws": "8.23.0"
   },
   "peerDependencies": {
+    "@ainess/config-center-client": "workspace:^",
     "@ainess/http": "workspace:^",
     "@deepseek-ai/cordis": "catalog:"
   },
   "peerDependenciesMeta": {
+    "@ainess/config-center-client": {
+      "optional": true
+    },
     "@ainess/http": {
       "optional": true
     }
   },
   "devDependencies": {
+    "@ainess/config-center-client": "workspace:*",
     "@ainess/http": "workspace:^",
     "@ainess/websocket-client": "workspace:^",
     "@deepseek-ai/cordis": "catalog:",

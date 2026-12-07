@@ -16,6 +16,9 @@
 - `onRouteMiss` 随监听 Fiber 生效。请求到达路由器且未匹配时，Koa 中间件链先完成。未接管响应且原始请求流未经消费时，HTTP 才把原生请求和响应交给回退函数。读完空请求也视为消费。匹配路由的响应和中间件主动设置的响应归 Koa 处理。
 - `ctx.http.registerUpgrade(handle)` 将协议处理器归属到调用方 Fiber。监听器按请求到达时的注册顺序分发原生 Upgrade，跳过已撤销的处理器。首个同步返回 `true` 的处理方接管 socket。`PreparedHttp.onUpgrade` 处理剩余 Upgrade，未认领的请求返回 `404`，处理器抛错或给出非布尔值时关闭 socket。协议可用共享监听器的 `signal` 感知排空开始。受管处理方可在监听器关闭期限内发送协议关闭帧。回退适配器连接随 HTTP 响应排空后关闭。受管分发独占 Node Server 的 `'upgrade'` 事件，适配器通过公开入口接入。
 - 监听 Fiber 管理 Node HTTP Server、连接和关闭期限。应用先等待监听 Fiber 排空并释放适配器，再卸载根 Fiber。启动失败时释放已获取的资源，保留原始错误。已退役的启动发生独立错误时，由 Cordis 日志报告。提供者在准备期间卸载时，监听 Fiber 回收已准备的处理函数。
+- `/config-center` 公开 `httpFromConfig(location)`、`httpListenerFromConfig(location)`、`HttpOverrides` 和 `HttpListenerOverrides`，使用可选 peer `@ainess/config-center-client`。`httpFromConfig()` 通过 `switchWithConfig()` 准备隔离的原生路由，适配器持有稳定的公开服务并在旧请求排空后卸载旧路由。`httpListenerFromConfig()` 通过 `applyWithConfig()` 管理入口，只在地址改变时绑定候选。发布候选地址前同步刷新 Upgrade 分发，处理 Node 监听事件回调同步造成的登记变化，再排空旧入口。候选失败保留现用资源。固定初始装配使用原生启动和清理。两种配置入口可以各自与固定参数入口组合。
+- 本地 `switchTimeoutMs` 分别限制 HTTP 候选路由准备和旧路由排空。回退处理器接管响应后，路由代际的排空等待即释放该响应，监听器仍持有其连接。本地 `replacementTimeoutMs` 限制后续候选监听的绑定和 `prepare`。两者默认 `30_000` 毫秒。候选超时会释放候选并报告失败，路由排空超时关闭承载未完成旧响应的连接。首次启动使用应用启动期限。监听器复用 Runtime 的绑定比较和启动信号辅助，监听器的响应排空期限仍由 `shutdownTimeoutMs` 控制。
+- 启动中撤销 `configCenter` 注入时，`httpFromConfig()` 取消正在等待的子 Fiber。配置中心恢复后，Cordis 可重新激活仍然挂载的适配器。
 - `@ainess/http/request-signal` 提供 Node 服务端的 `getHttpRequestSignal()`。监听器为每个请求创建一个信号，连接提前关闭时触发，响应正常完成时清理监听器。Koa 和原生适配器都只略过该请求信号本身造成的失败，独立错误沿各自入口报告。相同 Node 运行环境中的适配器和已打包模块共享同一个请求异步上下文。请求上下文之外返回 `undefined`。
 - 同一子路径的 `bindHttpResponseSignal(body, signal)` 记录 Node `Readable` 已使用的取消信号。对显式绑定且需发送响应体的流，由 HTTP 运行 Node pipeline，在其回调中识别取消引起的提前关闭。Koa 仍处理普通流、HEAD 和无响应体状态，以及应用独立的处理、上游和清理错误。
 - 共享中间件、显式路由和目录路由各自在注册入口校验中间件。每个请求执行它进入 Koa 链时选定的中间件，撤销只影响后续请求。中间件重复调用 `next()` 时，后一调用拒绝。

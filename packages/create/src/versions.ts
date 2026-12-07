@@ -192,6 +192,7 @@ export async function resolveVersions(
     const name = order[index]
     if (name === undefined) return
     const ranges = requirements(name, resolved, reactRuntime)
+    if (name === '@ainess/framework') ranges.push({ owner: '@ainess/create', range: '>=1.2.0' })
     if (name === 'react') ranges.push(...reactCaps)
     const exact = ranges.find(({ range }) => semver.valid(range))
     const incompatible = exact && ranges.find(({ range }) => !semver.satisfies(exact.range, range))

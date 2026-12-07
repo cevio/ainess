@@ -1,6 +1,6 @@
 # @ainess/ioredis
 
-宿主提供兼容的 ioredis 版本。用 `use(ioredis, options)` 安装，消费者声明 `inject: ['ioredis']` 并复用 `ctx.ioredis`。单节点或 Sentinel 直接传 `RedisOptions`。Cluster 使用 `{ startupNodes, clusterOptions }`，节点认证和 TLS 配置放入 `clusterOptions.redisOptions`。集群多键命令所用的键应在同一槽位。首次连接失败通过启动任务报告，保留客户端提供的具体握手错误。运行期按原生 ioredis 策略重连。卸载或替换仍在启动的提供者及上层插件时，提供者中断旧握手并关闭连接。 [ioredis 手册](https://github.com/cevio/ainess/blob/main/packages/ioredis/README.md)
+宿主提供兼容的 ioredis 版本。用 `use(ioredis, options?)` 安装，消费者声明 `inject: ['ioredis']` 并复用 `ctx.ioredis`。单节点或 Sentinel 直接传 `RedisOptions`，省略选项时沿用原生单节点默认值。Cluster 使用 `{ startupNodes, clusterOptions? }`，节点认证和 TLS 配置放入 `clusterOptions.redisOptions`。集群多键命令所用的键应在同一槽位。首次连接失败通过启动任务报告，保留客户端提供的具体握手错误。运行期按原生 ioredis 策略重连。卸载或替换仍在启动的提供者及上层插件时，提供者中断旧握手并关闭连接。 [ioredis 手册](https://github.com/cevio/ainess/blob/main/packages/ioredis/README.md)
 
 启动同期卸载时，卸载前已收到的握手错误交给 Cordis 日志。
 
@@ -47,6 +47,28 @@ ioredis 5.11.1 的 Cluster 启用 `stringNumbers` 时可能漏载槽位，同时
 
 TypeScript 应用使用 ioredis 6.1.0 且配置了 pnpm `hoist: false` 时，在宿主运行 `pnpm add -D @types/redis-errors`，供 ioredis 的公开错误声明解析。 [框架插件装配](framework.md) · [TypeORM 数据源](typeorm.md)
 
+从远端配置装配时，应用安装配置中心客户端并提供 `configCenter()`，再从 `@ainess/ioredis/config-center` 导入
+`ioredisFromConfig`。`redis.config.yaml` 的 `cache` 保存可序列化的原生 Redis 选项，例如 `host` 和 `port`。下例需要配置中心先监听 `127.0.0.1:9910`。 [为直连客户端固定地址](config-center-server.md#为直连客户端固定地址)
+
+```ts
+import { configCenter } from '@ainess/config-center-client'
+import { defineApp, use } from '@ainess/framework'
+import { ioredisFromConfig } from '@ainess/ioredis/config-center'
+
+const redis = use(ioredisFromConfig({ namespace: 'redis', paths: [['cache']] }), {
+  db: 1,
+  retryStrategy: attempts => Math.min(attempts * 100, 2_000),
+})
+export default defineApp({
+  plugins: [use(configCenter({ address: { host: '127.0.0.1', port: 9910 } })), redis],
+})
+```
+
+`use()` 的第二个参数可补充或覆盖选项。普通对象按字段合并，数组整体替换，`undefined` 沿用 YAML。省略第二个参数
+时仅使用已选的 YAML 选项。Redis 包校验合并结果，连接就绪后通过 `ctx.ioredis` 供消费者使用。合并后的选项变化时
+先建立候选连接，失败时保留旧客户端。切换后依赖方使用旧连接完成清理，再装配到新客户端。旧连接等清理结束后关闭，
+停机时取消在途握手与订阅。 [配置示例](https://github.com/cevio/ainess/blob/main/packages/ioredis/README.md#从配置中心装配) · [配置中心客户端](config-center-client.md)
+
 ## 在消费插件中使用锁、限流和幂等
 
 三个能力共用宿主创建的客户端。单节点或 Sentinel 使用 `keyPrefix`，Cluster 使用 `clusterOptions.keyPrefix`。键形如 `<keyPrefix>lock:…`、`<keyPrefix>rate-limit:…` 或 `<keyPrefix>idempotency:…`。启动本机 Redis 后，将示例保存为 `redis-operations.mjs`，运行 `node redis-operations.mjs` 应输出 `42`。
@@ -86,72 +108,7 @@ try {
 
 ## 按目录装配并调用缓存
 
-应用安装 `@ainess/framework`、`@ainess/ioredis`、`@deepseek-ai/cordis` 和兼容版本的 ioredis。将以下三个文件放在应用目录。Framework 启动时，`caches` 插件用 `@ainess/loader` 扫描并导入 `*.cache.js` 和 `*.cache.mjs` 定义。消费插件在缓存服务就绪后调用 `read`，未命中时才执行该定义的 `load`。
-
-### 缓存定义
-
-保存为 `caches/catalog-product.cache.mjs`。示例的 `catalogRepository` 由应用提供，作为商品查询接口注入。定义名产生服务键 `caches.catalogProduct`，也作为默认 Redis 命名空间。
-
-```js
-import { defineCache } from '@ainess/ioredis/cache'
-
-export default defineCache('catalogProduct', {
-  inject: ['catalogRepository'],
-  key: (id) => id,
-  ttlMs: 60_000,
-  negativeTtlMs: 5_000,
-  load(id, { catalogRepository }, signal) {
-    signal.throwIfAborted()
-    return catalogRepository.find(id)
-  },
-})
-```
-
-### Framework 应用配置
-
-在应用根目录保存 `ainess.config.mjs`。目录 URL 相对本文件解析。入口插件注入缓存定义对应的服务，并用同一个模块的默认导出取得句柄。
-
-```js
-import { defineApp, use } from '@ainess/framework'
-import { ioredis } from '@ainess/ioredis'
-import { caches } from '@ainess/ioredis/cache'
-import productCache from './caches/catalog-product.cache.mjs'
-
-export default defineApp({
-  plugins: {
-    redis: use(ioredis, { port: Number(process.env.REDIS_PORT ?? 6379), keyPrefix: 'demo:' }),
-    catalog: use({
-      apply(ctx) {
-        const products = new Map([['42', { id: '42', name: 'keyboard' }]])
-        ctx.provide('catalogRepository', { find: (id) => products.get(id) })
-      },
-    }),
-    caches: use(caches, { directory: new URL('./caches/', import.meta.url) }),
-  },
-  entries: {
-    readProduct: use({
-      inject: ['caches', productCache.serviceKey],
-      async apply(ctx) {
-        const products = ctx.caches.resolve(productCache)
-        await products.invalidate('42')
-        console.log((await products.read('42'))?.name)
-        await products.invalidate('42')
-      },
-    }),
-  },
-})
-```
-
-### 启动与清理
-
-在应用根目录保存 `run-cache.mjs`。启动本机 Redis 后运行 `node run-cache.mjs`，应输出 `keyboard`。使用其他端口时设置 `REDIS_PORT`。
-
-```js
-import app from './ainess.config.mjs'
-
-const running = await app.start()
-await running.stop()
-```
+示例从目录装配缓存定义，由业务服务提供数据源，启动后执行缓存读取和清理。Framework 启动时，`caches` 插件用 `@ainess/loader` 递归扫描指定目录并导入 `*.cache.js` 和 `*.cache.mjs` 的默认导出。消费插件等待该定义对应的服务就绪后调用 `read`，未命中时才执行该定义的 `load`。 [完整示例与验证命令](../samples/redis-cache/README.md)
 
 TypeScript 应用将业务服务类型合并进 Cordis 的 `Context`。目录装配先校验定义再注册，出现错误时启动失败并回滚。各条目独立等待自己的依赖，消费插件用定义的 `serviceKey` 等待该条目就绪。条目失活时拒绝新操作，向回源发出取消信号，并等待已接收的操作结束。
 

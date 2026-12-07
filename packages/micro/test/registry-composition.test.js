@@ -52,6 +52,32 @@ test('uses a Registry installed later and leaves it running when Micro stops', {
   await assert.rejects(client.request('echo', 'echo', bytes), { code: 'UNAVAILABLE', message: 'Micro client is closed' })
 })
 
+test('the native Micro listener only takes its binding from the injected Registry and Controller', {
+  timeout: 5_000,
+}, async t => {
+  const host = '127.0.0.1'
+  const server = await RegistryServer.listen({ host, port: 0 })
+  const app = new Context()
+  t.after(async () => {
+    await app.fiber.dispose()
+    await server.close()
+  })
+  await app.plugin(registry, { address: server.address }).await()
+  /** @type {import('@ainess/rpc').RpcMethod} */
+  const method = { name: 'native', mode: RpcMode.Unary, handle: ({ data }) => data }
+  await app.plugin(ctx => {
+    ctx.provide('microConfigRuntime', { description: 'application-owned metadata' })
+    ctx.provide('microControllers', [method])
+  }).await()
+  await app.plugin(microListener, { host, port: 0, services: ['native'] }).await()
+
+  const [address] = await app.registryClient.discovery.list({ service: 'native' })
+  assert.ok(address)
+  const peer = await RpcPeer.connect(address)
+  t.after(() => peer.close())
+  assert.equal(new TextDecoder().decode(await peer.request('native', new TextEncoder().encode('normal'))), 'normal')
+})
+
 for (const services of [undefined, ['fallback']]) {
   test(`follows the Micro services provider ${services ? 'with' : 'without'} a listener fallback`, {
     timeout: 5_000,

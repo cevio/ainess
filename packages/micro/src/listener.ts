@@ -1,15 +1,14 @@
 import { BlockList, isIPv4, isIPv6 } from 'node:net'
 import { networkInterfaces } from 'node:os'
-import { setTimeout as delay } from 'node:timers/promises'
 import type { RegistrationRequest, RegistryClient, RegistryDiscovery } from '@ainess/registry-client'
 import { parseRegistration, prepareRegistryRegistration } from '@ainess/registry-shared'
 import { RpcError, RpcServer, type RpcAddress, type RpcServerOptions } from '@ainess/rpc'
-import { backoffDelay } from '@ainess/runtime'
-import { isAbortFromSignal } from '@ainess/runtime/abort'
 import { watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import { internalIpV4 } from 'internal-ip'
-import { isTemporaryRegistryError } from './registry-errors.js'
+import type { ConfiguredMicroListener, ConfiguredMicroSource } from './config-listener.js'
+import { isMicroCancellation } from './registry-errors.js'
+import { reconcileServiceIds } from './service-ids.js'
 
 const benchmarking = new BlockList()
 benchmarking.addSubnet('198.18.0.0', 15)
@@ -32,6 +31,19 @@ export interface MicroServer {
 
 export interface MicroListenerOptions extends Omit<MicroServerOptions, 'methods' | 'signal' | 'services' | 'registry'> {
   services?: RegistrationRequest['services']
+}
+
+/** @internal The Registry provider may own the listener's binding lifecycle. */
+export const microListenerOwner = Symbol.for('@ainess/micro/listener-owner/v1')
+
+export interface MicroListenerOwner {
+  mount(ctx: Context, options: MicroListenerOptions): Promise<void>
+  manage(ctx: Context, listener: ConfiguredMicroListener): ConfiguredMicroSource
+}
+
+/** @internal */
+export function getMicroListenerOwner(registry: RegistryClient): MicroListenerOwner | undefined {
+  return (registry as RegistryClient & { [microListenerOwner]?: MicroListenerOwner })[microListenerOwner]
 }
 
 async function localIPv4(registryAddress?: string): Promise<string> {
@@ -58,18 +70,14 @@ function checkStartup(signal?: AbortSignal): void {
   }
 }
 
-function cancelledBy(error: unknown, signal?: AbortSignal): boolean {
-  return !!signal?.aborted && error instanceof RpcError
-    && error.code === 'CANCELLED' && Object.is(error.cause, signal.reason)
-}
-
 type MicroServices = RegistrationRequest['services']
 
-async function bindMicro(
+/** @internal */
+export async function openMicroEndpoint(
   { host, port = 0, registry, signal, ...options }: Omit<MicroServerOptions, 'services'>,
 ) {
   checkStartup(signal)
-  const { discovery, localAddress } = registry
+  const { localAddress } = registry
   const bindHost = host === undefined ? (process.env.MICRO_HOST?.trim() || await localIPv4(localAddress)) : host
   const wildcard = bindHost === '' || bindHost === '0.0.0.0'
     || (isIPv6(bindHost) && ipv6Wildcard.check(bindHost, 'ipv6'))
@@ -84,7 +92,22 @@ async function bindMicro(
     await closeAfterFailure(error, () => server.close())
     throw error
   }
-  const endpoint = { host: registrationHost, port: address.port }
+  return {
+    server,
+    address,
+    endpoint: { host: registrationHost, port: address.port },
+    endpointFor: async (next: MicroServerOptions['registry']) => ({
+      host: wildcard && next !== registry ? await localIPv4(next.localAddress) : registrationHost,
+      port: address.port,
+    }),
+  }
+}
+
+async function bindMicro(options: Omit<MicroServerOptions, 'services'>) {
+  const { registry, signal } = options
+  checkStartup(signal)
+  const { discovery } = registry
+  const { server, endpoint, address } = await openMicroEndpoint(options)
   const registrations = new Map<string, 'registered' | 'withdrawal-uncertain'>()
   let closing: Promise<void> | undefined
 
@@ -93,7 +116,7 @@ async function bindMicro(
     try {
       await discovery.unregister({ ...endpoint, services }, queueSignal && { queueSignal })
     } catch (error) {
-      if (!cancelledBy(error, queueSignal)) {
+      if (!isMicroCancellation(error, queueSignal)) {
         // Registry may have applied the withdrawal before the confirmation was lost.
         for (const service of services) registrations.set(service, 'withdrawal-uncertain')
       }
@@ -164,88 +187,48 @@ export const microListener = {
   name: 'micro-listener',
   inject: ['microControllers', 'registryClient'],
   async apply(ctx: Context, { services: listenerServices, ...options }: MicroListenerOptions = {}): Promise<void> {
+    const owner = getMicroListenerOwner(ctx.registryClient)
+    if (owner) {
+      await owner.mount(ctx, { ...options, services: listenerServices })
+      return
+    }
     const selected = () => ctx.get('microServices') ?? listenerServices
-    let desired = selected()
-    if (desired === undefined) throw new TypeError('micro.services is required to start a Micro listener')
+    const initial = selected()
+    if (initial === undefined) throw new TypeError('micro.services is required to start a Micro listener')
 
     await ctx.effect(async () => {
       const methods = ctx.microControllers
       const registry = ctx.registryClient
       let binding: Awaited<ReturnType<typeof bindMicro>> | undefined
-      let registered: MicroServices | undefined
-      let needsUpdate = false
-      let running: Promise<void> | undefined
       const startup = new AbortController()
       const { signal } = startup
-      let changing: AbortController | undefined
-
-      const interrupt = () => {
-        startup.abort()
-        changing?.abort()
-      }
+      const registrations = reconcileServiceIds(
+        initial, signal, (services, change) => binding!.setServices(services, change), true,
+      )
+      const interrupt = () => startup.abort()
       const stopWatchingStartup = watchStartupInterruption(ctx, interrupt)
       const stopWatchingServices = ctx.on('internal/service', (name) => {
         if (name === 'microControllers' && ctx.get(name) !== methods) interrupt()
         if (name === 'registryClient' && ctx.get(name) !== registry) interrupt()
         if (name !== 'microServices' || signal.aborted) return
-        const next = selected()
-        if (next === desired) return
-        desired = next
-        changing?.abort()
-        if (binding && !running) void refresh(true).catch(error => ctx.logger.error(error))
-      })
-
-      async function reconcile(retry: boolean) {
-        let attempts = 0
-        try {
-          while (!signal.aborted && binding && (needsUpdate || registered !== desired)) {
-            const services = desired
-            needsUpdate = true
-            const change = changing = new AbortController()
-            try {
-              if (await binding.setServices(services, change.signal)) {
-                registered = services
-                needsUpdate = false
-              }
-              attempts = 0
-            } catch (error) {
-              if (signal.aborted && (cancelledBy(error, signal) || cancelledBy(error, change.signal))) return
-              if (!signal.aborted && change.signal.aborted) {
-                attempts = 0
-                continue
-              }
-              if (!retry || !isTemporaryRegistryError(error)) throw error
-              const waiting = AbortSignal.any([signal, change.signal])
-              try {
-                await delay(backoffDelay(100, 1_000, attempts++), undefined, { signal: waiting, ref: false })
-              } catch (error) {
-                if (!isAbortFromSignal(error, waiting)) throw error
-                attempts = 0
-              }
-            } finally {
-              changing = undefined
-            }
-          }
-        } finally {
-          running = undefined
+        if (registrations.select(selected()) && binding && !registrations.running) {
+          void registrations.refresh(true).catch(error => ctx.logger.error(error))
         }
-      }
-
-      const refresh = (retry: boolean) => running ??= Promise.resolve().then(() => reconcile(retry))
+      })
       const close = async () => {
         interrupt()
         stopWatchingServices()
-        await running?.catch(() => {})
+        await registrations.running?.catch(() => {})
         await binding?.close()
       }
 
       try {
         binding = await bindMicro({ ...options, methods, registry, signal })
-        await refresh(false)
+        await registrations.refresh(false)
         if (signal.aborted) await close()
         return close
       } catch (error) {
-        const cancelled = cancelledBy(error, signal)
+        const cancelled = isMicroCancellation(error, signal)
         await closeAfterFailure(error, close)
         if (!cancelled) throw error
         return close

@@ -165,9 +165,9 @@ async function startHost(renderer, functions, artifacts, assets, streaming) {
   let markActionStarted = () => {}
   const actionStarted = new Promise(resolve => { markActionStarted = () => resolve(undefined) })
   const app = defineApp({
-    plugins: {
-      http: use(http),
-      pages: use({
+    plugins: [
+      use(http),
+      use({
         inject: ['http'],
         /** @param {import('@deepseek-ai/cordis').Context} ctx */
         apply(ctx) {
@@ -239,8 +239,8 @@ async function startHost(renderer, functions, artifacts, assets, streaming) {
           })
         },
       }),
-    },
-    entries: { listener: use(httpListener, { host, port: 0 }) },
+    ],
+    entries: [use(httpListener, { host, port: 0 })],
   })
   const running = await app.start({ signal: AbortSignal.timeout(5_000) })
   const address = running.ctx.http.address()

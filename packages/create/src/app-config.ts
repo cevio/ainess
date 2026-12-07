@@ -30,13 +30,13 @@ export function renderAppConfig(selected: Selection): string {
   if ((http && !rsc) || micro || websocket) {
     setup.push("const controllers = new URL('./controllers/', import.meta.url)")
   }
-  const plugins = ["models: use(models, { directory: new URL('./models/', import.meta.url) }),"]
+  const plugins = ["use(models, { directory: new URL('./models/', import.meta.url) }),"]
   const entries: string[] = []
   if (httpHost) {
     imports.push("import { http, httpListener } from '@ainess/http'")
     plugins.push(http && !rsc
-      ? 'http: use(http, { controllers: { directory: controllers } }),'
-      : 'http: use(http),')
+      ? 'use(http, { controllers: { directory: controllers } }),'
+      : 'use(http),')
     const options = [
       "  host: process.env.HTTP_HOST ?? '127.0.0.1',",
       "  port: port('HTTP_PORT', 3000),",
@@ -45,16 +45,16 @@ export function renderAppConfig(selected: Selection): string {
       imports.push("import { httpNext } from '@ainess/http-next'")
       options.push('  prepare: prepareNext,')
     }
-    entries.push(['http: use(httpListener, {', ...options, '}),'].join('\n'))
+    entries.push(['use(httpListener, {', ...options, '}),'].join('\n'))
   }
   if (rsc) {
     imports.push("import { rscClient } from '@ainess/rsc-client'")
-    plugins.push('rsc: use(rscClient({ directory: publication })),')
+    plugins.push('use(rscClient({ directory: publication })),')
   }
   if (micro) {
     imports.push("import { micro, microListener } from '@ainess/micro'",
       "import microService from '#micro-service' with { type: 'json' }")
-    plugins.push(`micro: use(micro, {
+    plugins.push(`use(micro, {
   registry: {
     host: process.env.REGISTRY_HOST ?? '127.0.0.1',
     port: port('REGISTRY_PORT', 9900),
@@ -63,7 +63,7 @@ export function renderAppConfig(selected: Selection): string {
   services: [microService.name],
   controllers: { directory: controllers },
 }),`)
-    entries.push(`micro: use(microListener, {
+    entries.push(`use(microListener, {
   host: process.env.MICRO_HOST ?? '127.0.0.1',
   port: port('MICRO_PORT', 3001),
 }),`)
@@ -72,12 +72,12 @@ export function renderAppConfig(selected: Selection): string {
     imports.push(httpHost
       ? "import { websocket } from '@ainess/websocket'"
       : "import { websocket, websocketListener } from '@ainess/websocket'")
-    plugins.push("websocket: use(websocket, { routes: { directory: controllers, prefix: '/ws' } }),")
+    plugins.push("use(websocket, { routes: { directory: controllers, prefix: '/ws' } }),")
     if (httpHost) {
       imports.push("import { websocketHttp } from '@ainess/websocket/http'")
-      plugins.push('websocketHttp: use(websocketHttp),')
+      plugins.push('use(websocketHttp),')
     } else {
-      entries.push(`websocket: use(websocketListener, {
+      entries.push(`use(websocketListener, {
   host: process.env.WEBSOCKET_HOST ?? '127.0.0.1',
   port: port('WEBSOCKET_PORT', 3002),
 }),`)
@@ -85,12 +85,13 @@ export function renderAppConfig(selected: Selection): string {
   }
 
   const indent = next ? '  ' : ''
-  const groups = indentLines(`  plugins: {
+  const groups = indentLines(`  services: new URL('./services/', import.meta.url),
+  plugins: [
 ${indentLines(plugins.join('\n'), '    ')}
-  },
-  entries: {
+  ],
+  entries: [
 ${indentLines(entries.join('\n'), '    ')}
-  },`, indent)
+  ],`, indent)
   const app = next
     ? `export default defineApp(() => {
   const dev = process.env.NODE_ENV === 'development'

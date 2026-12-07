@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
+import { EventEmitter, on, once } from 'node:events'
 import files, { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -10,13 +10,24 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { defineApp, use } from '@ainess/framework'
 import { http, httpListener } from '@ainess/http'
 import { renderPage, rscClient } from '@ainess/rsc-client'
+import { rscClientFromConfig } from '@ainess/rsc-client/config-center'
 import { parseWebManifest, WEB_MANIFEST } from '@ainess/rsc-client/manifest'
+import { configCenter } from '../../config-center-client/dist/index.js'
+import {
+  configMessageFrames, configWatchMethod, decodeConfigWatchRequest, encodeConfigMessage,
+} from '../../config-center-client/dist/protocol.js'
+import { RpcMode, RpcServer } from '../../rpc/dist/index.js'
 import { buildWeb } from '../../rsc-site-build/dist/index.js'
 import { Context } from '@deepseek-ai/cordis'
 import { createElement } from 'react'
 
 test('exports a Cordis plugin named rsc-client', () => {
   assert.equal(rscClient({ directory: './release' }).name, 'rsc-client')
+})
+
+test('exports a configuration center adapter for an RSC website', () => {
+  const plugin = rscClientFromConfig({ namespace: 'site', paths: [['metadata']] })
+  assert.equal(typeof plugin.apply, 'function')
 })
 
 test('rejects empty Controller injection slots before creating a Cordis plugin', () => {
@@ -38,7 +49,7 @@ test('rejects an invalid website manifest before installing Controller routes', 
   const directory = await mkdtemp(join(tmpdir(), 'ainess-web-manifest-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   await writeFile(join(directory, 'web-manifest.json'), JSON.stringify({ version: 0 }))
-  const app = defineApp({ plugins: { http: use(http), site: use(rscClient({ directory })) } })
+  const app = defineApp({ plugins: [use(http), use(rscClient({ directory }))] })
   await assert.rejects(app.start(), error => error instanceof Error &&
     error.cause instanceof TypeError && /web manifest/.test(error.cause.message))
 })
@@ -71,6 +82,386 @@ async function publishShop(t, publicFiles = {}) {
   await buildWeb({ root, outputDir: directory, layout: 'src/web/layout.tsx', moduleId: 'shop', buildId: 'abort' })
   return directory
 }
+
+const metadataSource = { namespace: 'site', paths: [['metadata']] }
+const metadataPath = metadataSource.paths[0]
+
+/** @param {import('node:test').TestContext} t @param {import('../../config-center-client/dist/index.js').ConfigValue} initial */
+async function watchWebsite(t, initial) {
+  const changes = new EventEmitter()
+  const events = new EventEmitter()
+  let current = initial
+  let requests = 0
+  const server = await RpcServer.listen({
+    host: '127.0.0.1', port: 0,
+    methods: [{
+      name: configWatchMethod,
+      mode: RpcMode.ServerStream,
+      async *handle({ data, signal }) {
+        requests++
+        assert.deepEqual(decodeConfigWatchRequest(data).subscriptions, [metadataSource])
+        const pending = on(changes, 'update', { signal })
+        let revision = 0
+        try {
+          yield* configMessageFrames(encodeConfigMessage({
+            type: 'snapshot', epoch: 'website', revision,
+            configs: [{ namespace: 'site', values: [{ path: metadataPath, value: current }] }],
+          }))
+          for await (const [value] of pending) {
+            yield* configMessageFrames(encodeConfigMessage({
+              type: 'delta', epoch: 'website', revision: ++revision, namespace: 'site',
+              changes: [{ op: 'set', path: metadataPath, value }],
+            }))
+          }
+        } catch (error) {
+          if (!signal.aborted) throw error
+        } finally {
+          await pending.return?.()
+          events.emit('watch closed')
+        }
+      },
+    }],
+  })
+  t.after(() => server.close())
+  return {
+    plugin: configCenter({ address: server.address, onError: error => events.emit('diagnosed', error) }),
+    get requests() { return requests },
+    /** @param {import('../../config-center-client/dist/index.js').ConfigValue} metadata */
+    publish(metadata) {
+      current = metadata
+      changes.emit('update', metadata)
+    },
+    diagnosed: () => once(events, 'diagnosed', { signal: t.signal }),
+    whenClosed: () => once(events, 'watch closed', { signal: t.signal }),
+  }
+}
+
+/** @param {string} origin @param {AbortSignal} signal @param {string} [path] */
+async function readWebsite(origin, signal, path = '/') {
+  const response = await fetch(origin + path, { signal })
+  assert.equal(response.status, 200)
+  return response.text()
+}
+
+/** @param {string} origin @param {AbortSignal} signal @param {RegExp} content */
+async function waitForWebsite(origin, signal, content) {
+  for (;;) {
+    const html = await readWebsite(origin, signal)
+    if (content.test(html)) return html
+    await delay(15, undefined, { signal })
+  }
+}
+
+function gate() {
+  let release = () => {}
+  const promise = new Promise(resolve => { release = () => resolve(undefined) })
+  return { promise, release }
+}
+
+test('fixed options retain metadata supplied during the request context callback', { timeout: 5_000 }, async t => {
+  const directory = await publishShop(t)
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  let title = 'Before context'
+  await app.plugin(http).await()
+  await app.plugin(rscClient({
+    directory,
+    get title() { return title },
+    context() { title = 'After context' },
+  })).await()
+  await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+  const address = app.http.address()
+  assert.ok(address)
+  assert.match(await readWebsite(`http://127.0.0.1:${address.port}`, t.signal), /<title>After context<\/title>/)
+})
+
+test('applies updated website metadata to new requests and keeps the configuration already chosen for a request', {
+  timeout: 12_000,
+}, async t => {
+  const directory = await publishShop(t, { 'status.txt': 'ready' })
+  const watch = await watchWebsite(t, { title: 'Remote title', lang: 'en' })
+  const entered = gate()
+  const held = gate()
+  let publicationReads = 0
+  class SiteOptions {
+    #directory = directory
+    #held = held
+
+    get directory() {
+      publicationReads++
+      return this.#directory
+    }
+    get title() { return 'Local title' }
+
+    /** @param {Parameters<NonNullable<import('@ainess/rsc-client').WebOptions['context']>>[0]} request */
+    async context(request) {
+      if (request.query.hold) {
+        entered.release()
+        await this.#held.promise
+      }
+      return null
+    }
+  }
+  const app = await defineApp({
+    services: false,
+    plugins: [
+      use(http),
+      use(watch.plugin),
+      use(rscClientFromConfig(metadataSource), Object.freeze(new SiteOptions())),
+    ],
+    entries: [use(httpListener, { host: '127.0.0.1', port: 0, shutdownTimeoutMs: 0 })],
+  }).start({ signal: t.signal })
+  try {
+    const address = app.ctx.http.address()
+    assert.ok(address)
+    const origin = `http://127.0.0.1:${address.port}`
+    const initial = await readWebsite(origin, t.signal)
+    assert.match(initial, /<html lang="en"><head><title>Local title<\/title>/)
+    const readsAtStartup = publicationReads
+
+    const previous = readWebsite(origin, t.signal, '/?hold=1')
+    await Promise.race([entered.promise, previous.then(() => assert.fail('The held request completed too soon'))])
+    watch.publish({ title: 'Another remote title', lang: 'fr' })
+
+    const updated = await waitForWebsite(origin, t.signal, /<html lang="fr">/)
+    assert.match(updated, /<html lang="fr"><head><title>Local title<\/title>/)
+    assert.deepEqual(app.ctx.http.address(), address)
+    held.release()
+    assert.match(await previous, /<html lang="en"><head><title>Local title<\/title>/)
+
+    watch.publish({ lang: 'ja' })
+    await waitForWebsite(origin, t.signal, /<html lang="ja">/)
+    assert.equal(publicationReads, readsAtStartup)
+
+    const invalid = watch.diagnosed()
+    watch.publish({ lang: 1 })
+    assert.match(String((await invalid)[0]), /lang/)
+    assert.match(await readWebsite(origin, t.signal), /<html lang="ja"><head><title>Local title<\/title>/)
+
+    const unknown = watch.diagnosed()
+    watch.publish({ directory: './another-release', lang: 'de' })
+    assert.match(String((await unknown)[0]), /directory/)
+    assert.match(await readWebsite(origin, t.signal), /<html lang="ja">/)
+    assert.equal(await readWebsite(origin, t.signal, '/status.txt'), 'ready')
+    assert.equal(watch.requests, 1)
+
+    const closed = watch.whenClosed()
+    await app.stop()
+    await closed
+    await assert.rejects(fetch(origin, { signal: t.signal }), { name: 'TypeError' })
+  } finally {
+    held.release()
+    await app.stop()
+  }
+})
+
+test('selects website metadata after preceding HTTP middleware has finished', { timeout: 10_000 }, async t => {
+  const directory = await publishShop(t)
+  const importStarted = 'ainess:web:test:metadata-import-started'
+  await pauseImport(join(directory, 'layout.mjs'), importStarted)
+  const watch = await watchWebsite(t, { lang: 'en' })
+  const app = new Context()
+  const entered = gate()
+  const held = gate()
+  try {
+    await app.plugin(http).await()
+    await app.plugin(watch.plugin).await()
+    const importing = once(process, importStarted, { signal: t.signal })
+    const site = app.plugin(rscClientFromConfig(metadataSource), { directory })
+    const [resume] = await Promise.race([importing, site.await().then(() => assert.fail('Started before import'))])
+    try {
+      app.http.use(async (request, next) => {
+        if (request.query.hold) {
+          entered.release()
+          await held.promise
+        }
+        return next()
+      })
+    } finally {
+      resume()
+    }
+    await site.await()
+    await app.plugin(httpListener, { host: '127.0.0.1', port: 0, shutdownTimeoutMs: 0 }).await()
+    const address = app.http.address()
+    assert.ok(address)
+    const origin = `http://127.0.0.1:${address.port}`
+    const pending = readWebsite(origin, t.signal, '/?hold=1')
+    await Promise.race([entered.promise, pending.then(() => assert.fail('Request passed the middleware'))])
+    watch.publish({ lang: 'fr' })
+    await waitForWebsite(origin, t.signal, /<html lang="fr">/)
+    held.release()
+    assert.match((await pending).slice(0, 120), /<html lang="fr">/)
+  } finally {
+    held.release()
+    await app.fiber.dispose()
+  }
+})
+
+test('keeps metadata bindings isolated when two hosted sites share a configuration Watch', {
+  timeout: 10_000,
+}, async t => {
+  const directory = await publishShop(t)
+  const watch = await watchWebsite(t, { title: 'Remote site', lang: 'en' })
+  const app = new Context()
+  try {
+    await app.plugin(watch.plugin).await()
+    const site = rscClientFromConfig(metadataSource)
+    const mount = async (/** @type {string | undefined} */ lang) => {
+      const scope = app.isolate('http')
+      await scope.plugin(http).await()
+      await scope.plugin(site, { directory, lang }).await()
+      await scope.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+      const address = scope.http.address()
+      assert.ok(address)
+      return `http://127.0.0.1:${address.port}`
+    }
+    const first = await mount('ja')
+    const second = await mount(undefined)
+    assert.match(await readWebsite(first, t.signal), /<html lang="ja">/)
+    assert.match(await readWebsite(second, t.signal), /<html lang="en">/)
+    watch.publish({ title: 'Updated site', lang: 'fr' })
+    await waitForWebsite(first, t.signal, /<html lang="ja"><head><title>Updated site<\/title>/)
+    await waitForWebsite(second, t.signal, /<html lang="fr"><head><title>Updated site<\/title>/)
+    assert.equal(watch.requests, 1)
+  } finally {
+    await app.fiber.dispose()
+  }
+})
+
+test('waits for locally declared services and withdraws the website when they are removed', {
+  timeout: 12_000,
+}, async t => {
+  const directory = await publishShop(t)
+  const watch = await watchWebsite(t, { title: 'Injected site' })
+  const app = new Context()
+  try {
+    await app.plugin(http).await()
+    await app.plugin(watch.plugin).await()
+    await app.plugin(httpListener, { host: '127.0.0.1', port: 0, shutdownTimeoutMs: 0 }).await()
+    const address = app.http.address()
+    assert.ok(address)
+    const origin = `http://127.0.0.1:${address.port}`
+    const site = app.plugin(rscClientFromConfig(metadataSource), { directory, inject: ['websiteAuditToken'] })
+
+    const request = async () => {
+      const response = await fetch(origin, { signal: t.signal })
+      return { status: response.status, body: await response.text() }
+    }
+    assert.equal((await request()).status, 404)
+    const mountProvider = () => app.plugin(ctx => { ctx.provide('websiteAuditToken', true) }).await()
+    const provider = await mountProvider()
+    await site.await()
+    assert.match(await readWebsite(origin, t.signal), /<title>Injected site<\/title>/)
+    watch.publish({ title: 'Updated document' })
+    await waitForWebsite(origin, t.signal, /<title>Updated document<\/title>/)
+
+    const closed = watch.whenClosed()
+    await provider.dispose()
+    await closed
+    assert.equal((await request()).status, 404)
+
+    await mountProvider()
+    let resumed = await request()
+    while (resumed.status === 404) {
+      await delay(15, undefined, { signal: t.signal })
+      resumed = await request()
+    }
+    assert.equal(resumed.status, 200)
+    assert.match(resumed.body, /<title>Updated document<\/title>/)
+  } finally {
+    await app.fiber.dispose()
+  }
+})
+
+test('application cancellation ends a pending local dependency before starting the website Watch', {
+  timeout: 5_000,
+}, async t => {
+  const watch = await watchWebsite(t, { title: 'Pending site' })
+  const configured = rscClientFromConfig(metadataSource)
+  const entered = gate()
+  const startup = new AbortController()
+  const reason = new Error('Cancelled before the local website dependency')
+  /** @type {typeof configured} */
+  const observed = {
+    ...configured,
+    apply(ctx, options) {
+      const pending = configured.apply(ctx, options)
+      entered.release()
+      return pending
+    },
+  }
+  const app = defineApp({
+    services: false,
+    plugins: [
+      use(http),
+      use(watch.plugin),
+      use(observed, { directory: './unused-release', inject: ['websiteAuditToken'] }),
+    ],
+    entries: [use(() => assert.fail('A pending website must prevent entries from starting'))],
+  })
+  const starting = app.start({ signal: AbortSignal.any([startup.signal, t.signal]) })
+  const rejected = assert.rejects(starting, error => error === reason)
+  await Promise.race([entered.promise, rejected.then(() => assert.fail('The website did not start waiting'))])
+  startup.abort(reason)
+  await rejected
+  assert.equal(watch.requests, 0)
+})
+
+test('rejects invalid initial metadata before opening the publication or listener', { timeout: 5_000 }, async t => {
+  const watch = await watchWebsite(t, { lang: true })
+  const app = defineApp({
+    services: false,
+    plugins: [
+      use(http),
+      use(watch.plugin),
+      use(rscClientFromConfig(metadataSource), { directory: './unused-release' }),
+    ],
+    entries: [use(() => assert.fail('Invalid metadata must prevent entries from starting'))],
+  })
+  const closed = watch.whenClosed()
+  await assert.rejects(app.start({ signal: t.signal }), error => error instanceof Error &&
+    error.cause instanceof TypeError && /lang/.test(error.cause.message))
+  await closed
+})
+
+test('withdraws a configured site while its native layout is loading and remounts when configuration returns', {
+  timeout: 10_000,
+}, async t => {
+  const directory = await publishShop(t)
+  const importStarted = 'ainess:web:test:config-import-started'
+  await pauseImport(join(directory, 'layout.mjs'), importStarted)
+  const watch = await watchWebsite(t, { title: 'Loaded site' })
+  const app = new Context()
+  try {
+    await app.plugin(http).await()
+    const center = app.plugin(watch.plugin)
+    await center.await()
+    const entered = once(process, importStarted, { signal: t.signal })
+    const site = app.plugin(rscClientFromConfig(metadataSource), { directory })
+    const [release] = await Promise.race([entered, site.await().then(() => assert.fail('Started before import'))])
+    const deadline = new AbortController()
+    const closed = watch.whenClosed()
+    const disposing = center.dispose()
+    try {
+      await Promise.race([Promise.all([disposing, closed]), delay(1_000, undefined, { signal: deadline.signal }).then(() => {
+        assert.fail('Configuration withdrawal still waiting for module evaluation')
+      })])
+    } finally {
+      deadline.abort()
+      release()
+      await disposing
+    }
+    await app.plugin(watch.plugin).await()
+    await site.await()
+    await app.plugin(httpListener, { host: '127.0.0.1', port: 0 }).await()
+    const address = app.http.address()
+    assert.ok(address)
+    assert.match(await readWebsite(`http://127.0.0.1:${address.port}`, t.signal), /<title>Loaded site<\/title>/)
+    assert.equal(watch.requests, 2)
+  } finally {
+    await app.fiber.dispose()
+  }
+})
 
 test('the public website manifest parser rejects missing page entries and non-Unicode asset paths', async t => {
   const directory = await publishShop(t, { 'cart-🛒.txt': 'ready' })
@@ -239,7 +630,7 @@ test('default site startup reads its RSC manifest once in the host', async t => 
     syncBuiltinESMExports()
   })
 
-  const app = await defineApp({ plugins: { http: use(http), site: use(rscClient({ directory })) } }).start()
+  const app = await defineApp({ plugins: [use(http), use(rscClient({ directory }))] }).start()
   t.after(() => app.stop())
   assert.equal(reads, 1)
 })
@@ -247,7 +638,7 @@ test('default site startup reads its RSC manifest once in the host', async t => 
 test('rejects an invalid layout export during startup', async t => {
   const directory = await publishShop(t)
   await writeFile(join(directory, 'layout.mjs'), "export default { $$typeof: Symbol.for('audit.invalid') }\n")
-  const app = defineApp({ plugins: { http: use(http), site: use(rscClient({ directory })) } })
+  const app = defineApp({ plugins: [use(http), use(rscClient({ directory }))] })
   await assert.rejects(app.start(), error => error instanceof Error &&
     error.cause instanceof TypeError && /default component/.test(error.cause.message))
 })
@@ -261,9 +652,9 @@ test('public assets preserve literal and URI-escaped URL segments for GET and HE
     'manual/head:override.txt': 'asset with a separate HEAD route',
   })
   const app = await defineApp({
-    plugins: {
-      http: use(http),
-      head: use({
+    plugins: [
+      use(http),
+      use({
         inject: ['http'],
         apply(ctx) {
           ctx.http.route('HEAD', '/manual/head::override.txt', request => {
@@ -277,9 +668,9 @@ test('public assets preserve literal and URI-escaped URL segments for GET and HE
           })
         },
       }),
-      site: use(rscClient({ directory })),
-    },
-    entries: { listener: use(httpListener, { host: '127.0.0.1', port: 0 }) },
+      use(rscClient({ directory })),
+    ],
+    entries: [use(httpListener, { host: '127.0.0.1', port: 0 })],
   }).start()
   t.after(() => app.stop())
   const address = app.ctx.http.address()
@@ -324,11 +715,11 @@ test('encoded semicolons do not redirect public assets to a semicolon-delimited 
     /** @type {NonNullable<import('@ainess/http').HttpOptions['router']> & { useSemicolonDelimiter: boolean }} */
     const router = { useSemicolonDelimiter }
     const app = await defineApp({
-      plugins: {
-        http: use(http, { router }),
-        site: use(rscClient({ directory })),
-      },
-      entries: { listener: use(httpListener, { host: '127.0.0.1', port: 0 }) },
+      plugins: [
+        use(http, { router }),
+        use(rscClient({ directory })),
+      ],
+      entries: [use(httpListener, { host: '127.0.0.1', port: 0 })],
     }).start()
     try {
       const address = app.ctx.http.address()
@@ -364,7 +755,7 @@ for (const stage of ['application during layout import', 'plugin during Controll
     const abort = new AbortController()
     const reason = new Error('Startup cancelled')
     const site = rscClient({ directory, signal: viaApp ? undefined : abort.signal })
-    const app = defineApp({ plugins: { http: use(http), site: use(site) } })
+    const app = defineApp({ plugins: [use(http), use(site)] })
     const entered = once(process, importStarted, { signal: t.signal })
     const rejected = assert.rejects(app.start(viaApp ? { signal: abort.signal } : undefined),
       error => viaApp ? error === reason : error instanceof Error && error.cause === reason)

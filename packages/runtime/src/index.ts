@@ -19,6 +19,21 @@ export function deadlineReached(at: number): boolean {
   return at !== Infinity && performance.now() >= at
 }
 
+interface TcpBindingOptions {
+  readonly host?: string
+  readonly port: number
+}
+
+/** Allows a listener to retain its bind when new options pin the address or assigned port. */
+export function matchesTcpBinding(
+  bound: { readonly address: string; readonly port: number },
+  current: TcpBindingOptions,
+  next: TcpBindingOptions,
+): boolean {
+  return (current.host === next.host || bound.address === next.host)
+    && (current.port === next.port || bound.port === next.port)
+}
+
 function standardSchemaProperties(value: unknown): { validate?: unknown } | undefined {
   const schema = value as { '~standard'?: { validate?: unknown } } | null | undefined
   return schema?.['~standard']

@@ -17,16 +17,16 @@ test('Cordis applications discover and call a service over TCP, then remove its 
 
   const host = '127.0.0.1'
   const directory = await defineApp({
-    entries: { registryServer: use(registryServer, { host, port: 0 }) },
+    entries: [use(registryServer, { host, port: 0 })],
   }).start()
   cleanup.push(directory.stop)
 
   const address = directory.ctx.registryServer.address
   const query = { service: 'orders' }
   const provider = await defineApp({
-    plugins: { registry: use(registry, { address }) },
-    entries: {
-      orders: use({
+    plugins: [use(registry, { address })],
+    entries: [
+      use({
         inject: ['registryClient'],
         /** @param {import('@deepseek-ai/cordis').Context} ctx */
         async apply(ctx) {
@@ -54,11 +54,11 @@ test('Cordis applications discover and call a service over TCP, then remove its 
           })
         },
       }),
-    },
+    ],
   }).start()
   cleanup.push(provider.stop)
 
-  const consumer = await defineApp({ plugins: { registry: use(registry, { address }) } }).start()
+  const consumer = await defineApp({ plugins: [use(registry, { address })] }).start()
   cleanup.push(consumer.stop)
   const providerClient = provider.ctx.registryClient
   const discovery = consumer.ctx.registryClient.discovery

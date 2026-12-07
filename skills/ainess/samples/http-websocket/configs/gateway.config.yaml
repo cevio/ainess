@@ -1,0 +1,10 @@
+http:
+  controllers:
+    prefix: /api
+websocket:
+  routes:
+    prefix: /ws
+listener:
+  host: 127.0.0.1
+  port: 3100
+  shutdownTimeoutMs: 30000

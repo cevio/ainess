@@ -5,6 +5,7 @@ import type { Duplex } from 'node:stream'
 import { isPromise } from 'node:util/types'
 import { isTimerDelay, maximumTimerDelay } from '@ainess/runtime'
 import { isAbortFromSignal } from '@ainess/runtime/abort'
+import type { UpgradeTable } from './adapter-access.js'
 import { requestSignalStorage } from './request-signal-storage.js'
 
 export type HttpHandler = (request: IncomingMessage, response: ServerResponse) => void | Promise<void>
@@ -39,6 +40,13 @@ export interface HttpListenerOptions {
   host?: string
   shutdownTimeoutMs?: number
   prepare?: HttpPrepare
+}
+
+function prepareShutdownTimeout(value = 30_000): number {
+  if (!isTimerDelay(value, 0)) {
+    throw new RangeError(`shutdownTimeoutMs must be an integer from 0 to ${maximumTimerDelay}`)
+  }
+  return value
 }
 
 function bindPreparedMethod<Key extends keyof PreparedHttp>(
@@ -81,12 +89,10 @@ async function prepareListener(
 export function createListener(
   options: HttpListenerOptions,
   reportError: (error: unknown) => void,
-  upgrades: ReadonlyMap<symbol, HttpUpgradeHandler>,
+  upgrades: UpgradeTable,
 ) {
-  const { port, host, prepare, shutdownTimeoutMs = 30_000 } = options
-  if (!isTimerDelay(shutdownTimeoutMs, 0)) {
-    throw new RangeError(`shutdownTimeoutMs must be an integer from 0 to ${maximumTimerDelay}`)
-  }
+  const { port, host, prepare } = options
+  let shutdownTimeoutMs = prepareShutdownTimeout(options.shutdownTimeoutMs)
 
   const server = createServer()
   const sockets = new Set<Socket>()
@@ -97,6 +103,7 @@ export function createListener(
   let draining = false
   let ready = false
   let upgradeListening = false
+  let refreshingUpgrade = false
   let prepared: PreparedHttp | undefined
   let closing: Promise<void> | undefined
 
@@ -150,21 +157,27 @@ export function createListener(
   })
 
   function refreshUpgrade(preparing = false) {
-    if ((!ready && !preparing) || draining) return
-    const enabled = preparing || upgrades.size > 0 || Boolean(prepared?.onUpgrade)
-    if (enabled === upgradeListening) return
-    if (!enabled) {
-      upgradeListening = false
-      server.off('upgrade', dispatchUpgrade)
-      return
-    }
-    // Registering an EventEmitter listener synchronously invokes user hooks.
-    upgradeListening = true
+    if ((!ready && !preparing) || draining || refreshingUpgrade) return
+    refreshingUpgrade = true
     try {
-      server.on('upgrade', dispatchUpgrade)
-    } catch (error) {
-      upgradeListening = false
-      throw error
+      // Node's listener observers can synchronously change the upgrade table.
+      while (true) {
+        const enabled = preparing || upgrades.size > 0 || Boolean(prepared?.onUpgrade)
+        if (enabled === upgradeListening) return
+        upgradeListening = enabled
+        if (!enabled) {
+          server.off('upgrade', dispatchUpgrade)
+          continue
+        }
+        try {
+          server.on('upgrade', dispatchUpgrade)
+        } catch (error) {
+          upgradeListening = false
+          throw error
+        }
+      }
+    } finally {
+      refreshingUpgrade = false
     }
   }
 
@@ -260,6 +273,9 @@ export function createListener(
     refreshUpgrade,
     get onRouteMiss() {
       return prepared?.onRouteMiss
+    },
+    setShutdownTimeout(value?: number) {
+      shutdownTimeoutMs = prepareShutdownTimeout(value)
     },
     close() {
       return closing ??= drain().finally(() => prepared?.dispose?.())

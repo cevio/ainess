@@ -1,0 +1,24 @@
+{
+  "name": "ainess-rsc-site-example",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "^22.13.0 || >=24.11.0" },
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "ainess-start"
+  },
+  "dependencies": {
+    "@ainess/app-start": "^4.0.0",
+    "@ainess/framework": "^4.0.0",
+    "@ainess/http": "^4.0.0",
+    "@ainess/rsc": "4.0.0",
+    "@ainess/rsc-client": "4.0.0",
+    "@deepseek-ai/cordis": "4.1.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-server-dom-webpack": "19.3.1"
+  },
+  "devDependencies": {
+    "@ainess/rsc-site-build": "4.0.0"
+  }
+}

@@ -6,7 +6,9 @@
 
 ## 快速开始
 
-先启动 Registry，并将下例中的地址改为实际 Registry 的监听地址。提供方应先绑定业务端口，再登记消费者能够拨号的地址。
+先启动 Registry，并将下例中的地址改为实际 Registry 的监听地址。应用可以直接传地址给 `RegistryClient.connect()` 或 Cordis 的 `registry` 插件。若宿主用配置中心更新 Registry 地址，可通过 Micro 的配置适配器提供 `ctx.registryClient`，业务代码继续消费同一个服务键。 [Micro 配置中心装配](../micro/README.md#从配置中心装配)
+
+Registry 客户端通过代码登记和发现服务。提供方应先绑定业务端口，再登记消费者能够拨号的地址。目录文件的发现与 RPC 方法定义由业务服务管理。 [Micro 目录示例](../micro/README.md#按目录装配-rpc-方法)
 
 ```js
 import { RegistryClient } from '@ainess/registry-client'
@@ -27,11 +29,11 @@ try {
 
 ## 公开接口
 
-从 `@ainess/registry-client` 导入 `RegistryClient`、`registry` 以及相关类型。地址采用 `RpcAddress` 的 `{ host, port }`。登记或部分注销采用 `RegistrationRequest` 的 `{ host, port, services }`。`list` 接受 `ServiceQuery` 的 `{ service }`，`pick` 接受 `PickQuery` 的 `{ service, exclude? }`。
+从 `@ainess/registry-client` 导入 `RegistryClient` 和 `registry`。`client.discovery` 实现 `RegistryDiscovery`。地址采用 `RpcAddress` 的 `{ host, port }`，其中 `port` 是已绑定端口。登记或部分注销采用 `RegistrationRequest` 的 `{ host, port, services }`，地址指向业务监听器，`services` 是该地址提供的服务 ID。`list` 接受 `ServiceQuery` 的 `{ service }`，`pick` 接受 `PickQuery` 的 `{ service, exclude? }`，两者均使用要发现的服务 ID。 [请求与响应类型](../registry-shared/README.md#方法和类型)
 
 | 接口 | 契约 |
 | --- | --- |
-| `RegistryClient.connect(address, options?)` | 建连并等待 RPC 握手，返回 `Promise<RegistryClient>`。首次失败直接拒绝，Registry 拨号地址无效时抛出 `TypeError`。可用 `options.signal` 取消首次建连。 |
+| `RegistryClient.connect(address, options?)` | 建连并等待 RPC 握手，返回 `Promise<RegistryClient>`。首次失败直接拒绝，Registry 拨号地址无效时以 `TypeError` 拒绝。可用 `options.signal` 取消首次建连，此时以 `CANCELLED` 拒绝，`cause` 保留信号原因。成功返回后由调用方 `close()`。 |
 | `client.discovery.register(request, options?)` | 将一批可装入单个 RPC 请求帧的服务提交给 Registry，确认后返回 `Promise<RegisterResponse>`。其中 `registered` 是本次确认的服务 ID。客户端按地址合并并保存已确认的登记。 |
 | `client.discovery.unregister(request, options?)` | 从本地恢复清单撤销指定服务。在线时按帧大小分批撤销，等待服务端确认，再完成 `Promise<void>`。离线时完成本地撤销。 |
 | `client.discovery.list(query)` | 收齐一次有限响应流，返回 `Promise<Readonly<RpcAddress>[]>`。Registry 无匹配项时返回空数组，流失败时拒绝。 |
@@ -39,9 +41,9 @@ try {
 | `client.state` | 只读的 `RegistryClientState`，值为 `ready`、`reconnecting` 或 `closed`。主动关闭或恢复遇到永久错误后进入 `closed`。 |
 | `client.localAddress` | 只读属性，控制连接就绪时为其本地 IP，重连或关闭时为 `undefined`。 |
 | `client.close()` | 取消拨号和退避等待，等待控制 socket 关闭和客户端清理，返回同一个 `Promise<void>`。Registry 在断线时清理连接的登记。 |
-| `registry(ctx, options)` | Cordis 插件，选项为 `RegistryOptions` 的 `{ address, timeoutMs? }`。握手完成后提供 `ctx.registryClient`。 |
+| `registry(ctx, options)` | 返回 `Promise<void>` 的 Cordis 插件，选项为 `RegistryOptions` 的 `{ address, timeoutMs? }`。握手完成后提供 `ctx.registryClient`。停用插件时取消尚未完成的首次拨号或清理已就绪的客户端。 |
 
-`RegistryClientOptions.timeoutMs` 设置单次 Registry RPC 的时限，包括重连后的每批登记，默认 `5000` 毫秒。接受 `1` 至 `2147483647` 的整数。首次建连时限由 RPC 握手约定决定。控制端点建立时应用默认调用时限。普通请求包含非法字段时抛出 `TypeError`，RPC 调用失败以 `RpcError` 报告。
+`RegistryClientOptions.timeoutMs` 设置单次 Registry RPC 的时限，包括重连后的每批登记，默认 `5000` 毫秒。接受 `1` 至 `2147483647` 的整数。首次建连有独立的 RPC 握手时限。普通请求包含非法字段时以 `TypeError` 拒绝，RPC 调用失败以 `RpcError` 报告。Registry 返回无效响应时以 `INTERNAL` 拒绝，并在 `cause` 保留解码或校验错误。
 
 `RegistryWriteOptions.queueSignal` 用于取消尚未开始的登记或注销。进入队列前已取消时立即拒绝，排队期间取消时在轮到该操作时以 `CANCELLED` 拒绝，`cause` 保留信号原因。取消的操作不会修改本地恢复清单或发起 RPC。队列开始处理某项写入后，该项使用正常的完成及错误处理规则，包括注销的全部分批请求。
 

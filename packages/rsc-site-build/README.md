@@ -4,6 +4,8 @@
 
 ## 构建
 
+通过代码传入源码目录、布局与目标发布目录。发布后需要从配置中心更新文档标题和语言时，在部署应用装配 `rscClientFromConfig()` 并传入这个发布目录。 [可复制的两页站点与构建脚本](../../skills/ainess/samples/rsc-site/README.md) · [两种网站启动配置](../rsc-client/README.md#启动)
+
 ```sh
 pnpm add -D @ainess/rsc-site-build
 ```
@@ -20,15 +22,15 @@ await buildWeb({
 })
 ```
 
-唯一公开入口导出 `buildWeb(options): Promise<WebManifest>`、`BuildWebOptions` 和 `WebManifest` 类型。从旧的 `@ainess/rsc-client/build` 迁移时，将构建脚本和类型的导入改到本包。
+唯一公开入口导出 `buildWeb(options: BuildWebOptions): Promise<WebManifest>`、`BuildWebOptions` 和 `WebManifest` 类型。在构建脚本中等待该函数发布完成后，再把新目录交给启动应用。从旧的 `@ainess/rsc-client/build` 迁移时，将构建脚本和类型的导入改到本包。 [WebManifest 字段](../rsc-client/README.md#网站清单)
 
 | 参数 | 含义 |
 | --- | --- |
 | `root?` | 应用目录，默认为当前工作目录。 |
 | `outputDir` | 绝对路径或相对于 `root` 的新目录，父目录需要已存在。 |
-| `controllers?` | Controller 目录，默认 `src/controllers`。使用发布链接时，目录选择沿用 Loader 的根路径解析。 |
-| `layout` | 默认导出客户端兼容 React 组件的布局模块，接收 `children`。支持 `memo()` 等 React 组件包装形式。 |
-| `publicDir?` | 静态文件目录，默认 `public`。布局样式可以从该目录挂载，页面组件也可以使用 RSC 构建的样式。 |
+| `controllers?` | Controller 目录，相对路径以 `root` 为准，默认 `src/controllers`。使用发布链接时，目录选择沿用 Loader 的根路径解析。 |
+| `layout` | 默认导出客户端兼容 React 组件的布局模块，接收 `children`。相对路径以 `root` 为准，支持 `memo()` 等 React 组件包装形式。 |
+| `publicDir?` | 静态文件目录，相对路径以 `root` 为准，默认 `public`。布局样式可以从该目录挂载，页面组件也可以使用 RSC 构建的样式。 |
 | `moduleId`、`buildId` | 使用 RSC 的模块和构建标识符。一个发布目录对应一个构建。 |
 | `retainSsrCssAssets?` | 默认 `false`，发布浏览器样式及其资源，SSR 保留 JavaScript 依赖的文件。需要在 Node 动态读取旧的私有 SSR 样式或 CSS 资源时设置为 `true`。 |
 | `signal?` | 取消阻止提交本次构建，已开始的构建工作结束后清理暂存目录。仅由取消导致的失败以原始取消原因拒绝。独立编译诊断和公开资产复制错误按原失败报告。 |
@@ -42,6 +44,10 @@ Controller 和服务端布局都可导入本地 CommonJS 辅助模块。辅助�
 预检发现已有目标时，构建返回 `EEXIST`。同一目标只会保留一个完整的并发发布，后到的构建报告输出冲突。输出目录不能位于 Controller 或静态文件目录下。网站编译、RSC 构建、布局打包和静态文件复制在同一发布的暂存目录完成。清单和包元数据依次写入成功后，构建将完整目录原子发布。失败或取消只清理本次暂存目录，重新构建时用新的输出目录和构建 ID。构建和启动使用相同的生产或开发模式，部署时确保应用的外部依赖从产物目录可解析。
 
 ## Controller 示例
+
+### 源码文件
+
+构建器递归扫描 `controllers` 下的 `*.controller.{ts,tsx,js,jsx,mjs,mts}`。每个文件默认导出同步工厂 `(ctx) => definition`，返回一项或多项带有 `method` 和至少一个 `middlewares` 的定义。路由投影沿用 HTTP 的文件规则。页面文件通过 Controller 的静态导入选定，布局通过 `layout` 选定，公开文件按 `publicDir` 的相对路径复制。 [HTTP 文件路由](../http/README.md#按目录装配-controller) · [完整商店源码](../rsc-client/test/fixtures/shop/)
 
 `src/controllers/products/[id].controller.tsx` 对应 `/products/:id`。直接导入本地服务端组件，随后在 Controller 中计算它的 props。
 
@@ -60,6 +66,24 @@ const controller: HttpControllerModule = () => ({
 })
 
 export default controller
+```
+
+`src/pages/ProductDetail.tsx` 默认导出接收对应 props 的服务端组件。可在它内部导入带 `'use client'` 指令的交互组件。
+
+```tsx
+export default function ProductDetail({ id }: { id: string }) {
+  return <main>商品 {id}</main>
+}
+```
+
+`src/web/layout.tsx` 默认导出共享布局，浏览器和服务端共用它。
+
+```tsx
+import type { ReactNode } from 'react'
+
+export default function Layout({ children }: { children: ReactNode }) {
+  return <section>{children}</section>
+}
 ```
 
 构建器在 JSX 转换前识别对 `renderPage` 导入绑定的直接调用，支持导入别名和命名空间成员写法。调用可以放在 Controller 文件中，也可以放在该 Controller 打包依赖图内的本地中间件里，包括构建器能解析的懒加载模块，例如字面量 `import('./shared.js')`。运行时才能确定的导入目标由应用装配。清单为能到达该中间件的各个 Controller 路由登记同一个页面 ID，同一路由与页面的组合只记录一次。

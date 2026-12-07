@@ -18,7 +18,7 @@ export function createListener(
 ) {
   const { host, shutdownTimeoutMs: shutdownTimeout = 30_000 } = options
   const port = integerOption('port', options.port, 0, 65_535)
-  const shutdownTimeoutMs = timerOption('shutdownTimeoutMs', shutdownTimeout, 0)
+  let shutdownTimeoutMs = timerOption('shutdownTimeoutMs', shutdownTimeout, 0)
   const sockets = new Set<Socket>()
   const server = createServer((_request, response) => response.writeHead(404).end())
   let closing: Promise<void> | undefined
@@ -48,6 +48,9 @@ export function createListener(
 
   return {
     server,
+    setShutdownTimeout(value = 30_000) {
+      shutdownTimeoutMs = timerOption('shutdownTimeoutMs', value, 0)
+    },
     async open(signal: AbortSignal) {
       server.listen({ host, port, signal })
       try {

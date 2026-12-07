@@ -6,23 +6,45 @@ ioredis 6.1.0 的类型声明引用 `redis-errors`，本包依赖 `@types/redis-
 
 ## 快速开始
 
-在本机有 Redis 监听 `127.0.0.1:6379` 时，把以下内容保存为 `ping.mjs`，运行 `node ping.mjs` 应输出 `PONG`。应用配置也可在 `plugins` 组写 `use(ioredis, options)`。 [应用装配](../framework/README.md)
+两种装配方式都向消费者提供 `ctx.ioredis`。下面的示例使用 `@ainess/framework`，按连接选项的来源选择一个提供者。 [应用装配](../framework/README.md)
+
+| 配置来源 | 导入路径 | `plugins` 中的安装方式 |
+| --- | --- | --- |
+| [固定参数](#不使用配置中心) | `@ainess/ioredis` | `use(ioredis, options?)` |
+| [配置中心](#从配置中心装配) | `@ainess/ioredis/config-center` | `use(ioredisFromConfig({ namespace, paths }), overrides?)`，并挂载 `configCenter()` |
+
+| 业务入口 | 使用场景 |
+| --- | --- |
+| `@ainess/ioredis/lock` | `createRedisLock(redis, key, options)` 管理单键租约，返回 `RedisLock`。 |
+| `@ainess/ioredis/rate-limit` | `createRedisRateLimiter(redis, options)` 返回 `RedisRateLimiter`，按请求主体扣减配额。 |
+| `@ainess/ioredis/idempotency` | `createRedisIdempotency(redis, options?)` 为需要回放结果的操作返回幂等实例。 |
+| `@ainess/ioredis/cache` | `createRedisCache(redis, options)` 创建读穿缓存，`defineCache(name, options)` 与 `caches` 负责[按目录装配](#按目录装配缓存)。 |
+
+两种连接入口都由应用显式挂载。业务入口复用调用方传入的原生连接。需要从目录中发现缓存定义时，再装配 `caches` 插件。 [缓存目录装配](#按目录装配缓存)
+
+### 不使用配置中心
+
+直接把连接选项传给主入口的 `ioredis`。在本机有 Redis 监听 `127.0.0.1:6379` 时，把以下内容保存为 `ping.mjs`，运行 `node ping.mjs` 应输出 `PONG`。
 
 ```js
+import { defineApp, use } from '@ainess/framework'
 import { ioredis } from '@ainess/ioredis'
-import { Context } from '@deepseek-ai/cordis'
 
-const app = new Context()
+const running = await defineApp({
+  services: false,
+  plugins: [
+    use(ioredis, {
+      host: '127.0.0.1',
+      port: 6379,
+      db: 1,
+      retryStrategy: attempts => Math.min(attempts * 100, 2_000),
+    }),
+  ],
+}).start()
 try {
-  await app.plugin(ioredis, { host: '127.0.0.1', port: 6379 }).await()
-  await app.plugin({
-    inject: ['ioredis'],
-    async apply(ctx) {
-      console.log(await ctx.ioredis.ping())
-    },
-  }).await()
+  console.log(await running.ctx.ioredis.ping())
 } finally {
-  await app.fiber.dispose()
+  await running.stop()
 }
 ```
 
@@ -35,7 +57,7 @@ try {
 | 单节点或 Sentinel | 原生 `RedisOptions`。省略配置时使用原生单节点默认值。Sentinel 使用 `sentinels` 和 `name` 等原生字段。 |
 | Redis Cluster | `{ startupNodes, clusterOptions? }`。`startupNodes` 至少提供一个种子节点。集群路由策略放入 `clusterOptions`，节点认证和 TLS 等配置放入 `clusterOptions.redisOptions`。 |
 
-集群示例可替换上面的提供者安装语句。客户端从种子节点发现拓扑。
+插件函数 `ioredis(ctx, options?)` 接收 Cordis `Context` 和可选连接参数，返回等待初始化的 `Promise<void>`。直接使用 Cordis 时，通过 `ctx.plugin(ioredis, options)` 安装并等待返回的 Fiber。下面的集群示例要求 `app` 是 Cordis `Context`，客户端从种子节点发现拓扑。
 
 ```js
 await app.plugin(ioredis, {
@@ -47,6 +69,53 @@ await app.plugin(ioredis, {
 ```
 
 集群和单节点的顶层选项互斥。缺少 `startupNodes` 或在集群配置中混入单节点选项会导致启动错误。客户端仍来自 `ctx.ioredis`，调用 `nodes()` 等集群专用 API 时，从宿主的 `ioredis` 导入 `Cluster` 并用 `instanceof Cluster` 缩窄类型。`MGET` 等集群多键命令要求相关键位于同一槽位，可用一致的 hash tag 安排需要一起操作的键。 [ioredis Sentinel](https://github.com/redis/ioredis/blob/v5.11.1/README.md#sentinel) · [ioredis Cluster](https://github.com/redis/ioredis/blob/v5.11.1/README.md#cluster)
+
+## 从配置中心装配
+
+应用安装兼容的 `@ainess/config-center-client`，并在同一个 `plugins` 数组中挂载 `configCenter()` 和 `ioredisFromConfig({ namespace, paths })` 返回的插件。下面从 YAML 读取地址，本地指定 `db: 1` 并补充重连回调，连接选项与固定参数示例一致。先把配置中心启动到 `127.0.0.1:9910`，并在其配置目录的 `redis.config.yaml` 中保存以下配置。 [以固定地址启动配置中心](../config-center-server/README.md#为直连客户端固定地址)
+
+```yaml
+cache:
+  host: 127.0.0.1
+  port: 6379
+  db: 0
+```
+
+把下面的代码保存为 `ping-configured.mjs`，启动 Redis 后运行 `node ping-configured.mjs` 应输出 `PONG`。
+
+```js
+import { configCenter } from '@ainess/config-center-client'
+import { defineApp, use } from '@ainess/framework'
+import { ioredisFromConfig } from '@ainess/ioredis/config-center'
+
+const running = await defineApp({
+  services: false,
+  plugins: [
+    use(configCenter({ address: { host: '127.0.0.1', port: 9910 } })),
+    use(ioredisFromConfig({ namespace: 'redis', paths: [['cache']] }), {
+      db: 1,
+      retryStrategy: attempts => Math.min(attempts * 100, 2_000),
+    }),
+  ],
+}).start()
+try {
+  console.log(await running.ctx.ioredis.ping())
+} finally {
+  await running.stop()
+}
+```
+
+单条路径读取一组选项。多条路径各选择一个原生顶层字段，以路径末段为字段名，例如
+`[['cache', 'host'], ['cache', 'port']]`。YAML 支持可序列化的单节点、Sentinel 和 Cluster 选项。
+可选的 `overrides` 接收部分原生选项，可补上 `retryStrategy` 等 JavaScript 回调。普通对象逐字段合并，
+本地定义的值优先，`undefined` 沿用 YAML，数组整体替换。省略 `overrides` 时使用所选 YAML 选项。
+合并后校验地址、数据库编号、模式字段和节点形状。连接是否可用由原生 ioredis 初始化确认。
+
+首份配置校验后才开启连接。只有合并后的选项变化才会尝试切换。例如修改 YAML 中已被本地覆盖的 `db` 会继续使用当前客户端。
+有效选项变更通过配置客户端串行应用，中途新候选合并到最新一份。候选客户端在独立作用域建连，
+已发布的 `ctx.ioredis` 在预连期间继续工作。候选连接失败时报告错误并保留当前客户端。候选就绪后发布新客户端，依赖插件
+用旧客户端完成清理，再重新执行装配并注入新客户端。旧客户端在依赖方清理结束后关闭，清理期间掉线时会提前结束队列和重连。
+停机时取消订阅和未就绪的握手，等待依赖方清理并关闭连接。 [配置中心客户端](../config-center-client/README.md)
 
 ## 就绪与清理
 
@@ -63,29 +132,37 @@ await app.plugin(ioredis, {
 
 ### 租约锁
 
-从 `@ainess/ioredis/lock` 导入 `createRedisLock(redis, key, options)`。`key` 是非空资源键，`ttlMs` 是租约时长，接受从 `3` 到 `2_147_483_647` 的整数毫秒。需要续期时，租约时长最多为 24 小时。开启 `fencing: true` 后，租约键与计数器同槽，加锁时原子递增计数器。返回的 `fencingToken` 是十进制字符串，计数器的生命周期独立于租约。严格的业务写入由下游按数值大小原子比较 token。Redis 异步复制发生故障转移时，已确认的锁与计数器写入都可能丢失。 [redlock-universal](https://github.com/alexpota/redlock-universal) · [Redis 分布式锁](https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/)
+从 `@ainess/ioredis/lock` 导入 `createRedisLock(redis, key, options)`。用已就绪的 Redis 客户端、非空资源键和 `RedisLockOptions` 创建 `RedisLock`。`ttlMs` 是租约时长，接受从 `3` 到 `2_147_483_647` 的整数毫秒。需要续期时，租约时长最多为 24 小时。`fencing` 默认关闭。开启后，租约键与计数器同槽，加锁时原子递增计数器。`RedisLockLease.fencingToken` 是十进制字符串，关闭 fencing 时为 `undefined`，计数器的生命周期独立于租约。严格的业务写入由下游按数值大小原子比较 token。Redis 异步复制发生故障转移时，已确认的锁与计数器写入都可能丢失。 [redlock-universal](https://github.com/alexpota/redlock-universal) · [Redis 分布式锁](https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/)
 
-- `tryAcquire()` 只尝试获取一次，锁被占用时返回 `undefined`，Redis 错误抛出。手动持有的租约可用 `renew()` 续期，并在 `finally` 调用 `release()`。两者返回是否仍匹配持有者。续期确认耗时达到 `ttlMs` 时，`renew()` 返回 `false`。
-- `withLock(async ({ signal, fencingToken }) => ...)` 用单调时钟安排续期，并在回调结束后释放。自动续期所需的最小剩余 TTL 至少为 1 毫秒。默认额外重试次数 `retryAttempts` 为 `0`，`retryDelayMs` 为 `100`。获取重试只处理租约竞争。命令失败或重试次数用完时抛出 `LockAcquisitionError`，命令错误保存在 `cause`，`attempts` 记录已执行的获取次数。续期失败或已确认的租约到期时仍未收到续期确认，都会触发 `signal`。回调成功后，如果续期已失败或释放返回持有者不匹配，则抛出 `RedisLockOwnershipLostError`。续期失败的原因可从 `cause` 读取。释放成功的响应丢失后，客户端重发也可能收到持有者不匹配的结果。
+- `tryAcquire()` 只尝试获取一次，返回 `Promise<RedisLockLease | undefined>`。锁被占用时得到 `undefined`，Redis 错误抛出。手动持有的租约可用 `renew()` 续期，并在 `finally` 调用 `release()`。两者均返回表示持有者是否仍匹配的 `Promise<boolean>`。续期确认耗时达到 `ttlMs` 时，`renew()` 返回 `false`。
+- `withLock(task)` 接收由锁保护的函数，返回回调结果的 Promise。回调接收 `RedisLockScope` 的 `{ signal, fencingToken }`，关闭 fencing 时 token 为 `undefined`。锁用单调时钟安排续期，并在回调结束后释放。自动续期所需的最小剩余 TTL 至少为 1 毫秒。默认额外重试次数 `retryAttempts` 为 `0`，`retryDelayMs` 为 `100`。获取重试只处理租约竞争。命令失败或重试次数用完时抛出 `LockAcquisitionError`，命令错误保存在 `cause`，`attempts` 记录已执行的获取次数。续期失败或已确认的租约到期时仍未收到续期确认，都会触发 `signal`。回调成功后，如果续期已失败或释放返回持有者不匹配，则抛出 `RedisLockOwnershipLostError`。续期失败的原因可从 `cause` 读取。释放成功的响应丢失后，客户端重发也可能收到持有者不匹配的结果。
 - ioredis 重发同一获取命令时，仍有效的租约沿用原有效期和 fencing token。
 
 ### 限流
 
-从 `@ainess/ioredis/rate-limit` 导入 `createRedisRateLimiter(redis, options)`。用非空 `name` 标识策略，用正整数 `limit` 设置预算。默认 `fixed-window` 复用 redlimit，按 Redis 时间对齐窗口。`sliding-window` 逐个记录已放行的请求，两者均要求 `windowMs`。设置 `algorithm: 'token-bucket'` 时，`limit` 是容量，`refill: { amount, intervalMs }` 是补充速度。Redis 时钟回拨时，令牌桶可消耗已有余额，补充与过期继续按原补充时间计算。同名同算法的策略共享预算，使用方应采用一致的参数。 [redlimit](https://github.com/iruizsalinas/redlimit) · [Redis 限流算法](https://redis.io/docs/latest/develop/use-cases/rate-limiter/nodejs/)
+从 `@ainess/ioredis/rate-limit` 导入 `createRedisRateLimiter(redis, options)`。工厂接受已就绪的 Redis 客户端和 `RedisRateLimitOptions`，返回 `RedisRateLimiter`。用非空 `name` 标识策略，用正整数 `limit` 设置预算。默认 `fixed-window` 复用 redlimit，按 Redis 时间对齐窗口。`sliding-window` 逐个记录已放行的请求，两者均要求 `windowMs`。设置 `algorithm: 'token-bucket'` 时，`limit` 是容量，`refill: { amount, intervalMs }` 是补充速度。Redis 时钟回拨时，令牌桶可消耗已有余额，补充与过期继续按原补充时间计算。同名同算法的策略共享预算，使用方应采用一致的参数。 [redlimit](https://github.com/iruizsalinas/redlimit) · [Redis 限流算法](https://redis.io/docs/latest/develop/use-cases/rate-limiter/nodejs/)
 
-`consume(subject)` 为每次放行原子扣减一个单位。`consume(subject, { dryRun: true })` 查看当前预算。`dryRun` 接受布尔值，省略时为 `false`。结果包含 `allowed`、`limit`、`remaining`、Unix 毫秒时间 `resetAt` 和拒绝后的 `retryAfterMs`。`resetAt` 由 Redis 上的剩余时长换算到应用时钟。拒绝时它表示下次可尝试获取额度的时刻。放行时它表示固定窗口结束、滑窗最早命中过期或令牌桶补满的时刻。Redis 错误直接抛出。令牌桶只在键缺失时初始化，已有状态损坏时会报错并保留数据。
+`consume(subject)` 接收非空的请求主体标识，例如租户 ID，为每次放行原子扣减一个单位。`consume(subject, { dryRun: true })` 查看当前预算。`dryRun` 接受布尔值，省略时为 `false`。返回 `Promise<RedisRateLimitResult>`。`allowed` 表示能否放行，`limit` 为策略预算，`remaining` 为剩余额度，`resetAt` 是 Unix 毫秒时间，`retryAfterMs` 是拒绝后建议等待的毫秒数，放行时为 `0`。`resetAt` 由 Redis 上的剩余时长换算到应用时钟。拒绝时它表示下次可尝试获取额度的时刻。放行时它表示固定窗口结束、滑窗最早命中过期或令牌桶补满的时刻。Redis 错误直接抛出。令牌桶只在键缺失时初始化，已有状态损坏时会报错并保留数据。
 
 如果 Redis 已成功扣减配额，ioredis 因响应丢失而重发命令，固定窗口和令牌桶会再次尝试扣减。精确滑窗会识别仍在窗口内的同一命令重发，保留原有放行记录。
 
 ### 幂等
 
-从 `@ainess/ioredis/idempotency` 导入 `createRedisIdempotency(redis, options?)`，然后调用 `execute({ key, payload }, handler)`。同键同指纹回放成功结果，同键不同指纹抛出 `IdempotencyKeyReuseError`，回调失败后可以重新尝试。默认 `namespace` 为 `default`，`lockTtl` 为 30 秒，`resultTtl` 为 24 小时。时长接受毫秒或 `'30s'` 这类字符串。结果默认使用 JSON 编码，也可以传入 `codec: { encode, decode }`。 [Quayside](https://github.com/pinceladasdaweb/quayside)
+从 `@ainess/ioredis/idempotency` 导入 `createRedisIdempotency(redis, options?)`，传入已就绪的 Redis 客户端与可选 `RedisIdempotencyOptions`，再调用 `execute({ key, payload }, handler)`。同键同指纹回放成功结果，同键不同指纹抛出 `IdempotencyKeyReuseError`，回调失败后可以重新尝试。默认 `namespace` 为 `default`，`lockTtl` 为 30 秒，`resultTtl` 为 24 小时。时长接受毫秒或 `'30s'` 这类字符串。结果默认使用 JSON 编码，也可以传入 `codec: { encode, decode }`。 [Quayside](https://github.com/pinceladasdaweb/quayside)
 
 执行中的重复调用默认抛出 `ConcurrentExecutionError`。`onConflict` 支持 `reject` 和 `wait`，自定义 `codec` 必须同时提供 `encode` 和 `decode` 方法。工厂收到非法策略或编解码配置时抛出 `TypeError`。自定义 codec 使用构造时读取的方法，并保留该对象作为 `this`。`encode()` 的结果必须能无损编码为 UTF-8 字符串，违反该约束会抛出 `SerializationError` 并尝试释放占位。设置 `onConflict: 'wait'` 后，`waitTimeout` 是轮询预算，默认为 10 秒。预算耗尽且仍在等待时抛出 `WaitTimeoutError`。已发出的 Redis 命令受客户端的命令超时设置约束，读到完成记录时可回放结果。
 
 占位确认耗时达到 `lockTtl` 时，按持有者尝试释放本次占位，并在进入回调前抛出 `FencingError`。遇到 Redis 连接故障时，未能释放的占位由 TTL 回收。长任务可以调用回调参数的 `extend()`，旧执行者在租约过期后提交结果也会收到 `FencingError`。提交命令重发时，工厂根据主节点上同一持有者的已存结果确认完成。Redis 存储故障通过调用错误报告，数据库或外部服务的副作用由写入端按业务幂等键保护。
 
-工厂返回 Quayside 的 `Idempotency` 实例。`executeWithMetadata()` 可读取是否回放和记录时间，`get()` 可查询占位和结果，`wrap()` 可包装函数。`invalidate()` 会删除当前记录，允许下一次调用重新获取占位。
+工厂返回 Quayside 的 `Idempotency` 实例。`RedisIdempotencyInput` 可用字符串作显式键，也可用对象。对象的 `key` 是显式键，`payload` 用于生成指纹，未指定 `key` 时可据此派生键。`ignoreFields` 和 `pickFields` 分别用点分路径排除或选择参与指纹的字段。`resultTtl` 覆盖本次结果的回放期限。执行回调接收 `RedisIdempotencyContext`，可通过 `key`、`replayed`、`signal` 获取键、回放状态和取消信号，也可调用 `extend(ttl?)` 续期或用 `doNotStore()` 放弃本次结果的后续回放。 [Quayside 选项和上下文](https://github.com/pinceladasdaweb/quayside)
+
+| 方法 | 调用时机与结果 |
+| --- | --- |
+| `execute(input, handler)` | 执行或回放单次操作，返回回调结果的 Promise。 |
+| `executeWithMetadata(input, handler)` | 需要区分实时执行和回放时使用，返回 `Promise<{ value, replayed, storedAt }>`，其中 `storedAt` 为结果记录的时间。 |
+| `get(key)` | 排查或查询指定键的记录，返回包含状态、写入时间 `storedAt` 和到期时间 `expiresAt` 的记录，或 `null`。 |
+| `wrap(fn, { key })` | 用 `key(...args)` 为普通函数生成幂等键，返回接收原参数并产生 Promise 的包装函数。 |
+| `invalidate(key)` | 返回 `Promise<void>`。删除当前记录，下一次调用可重新获得占位。 |
 
 ### 装配示例
 
@@ -143,9 +220,9 @@ try {
 
 | 方法 | 契约 |
 | --- | --- |
-| `get(params)` | 读 Redis 一次，返回已缓存的值或 `undefined`。 |
-| `read(params)` | 命中时返回缓存结果。未命中时取得该键的租约，再从主节点查一次缓存。仍然未命中才调用 `load` 并回填。 |
-| `refresh(params)` | 取得同一租约后直接回源并替换缓存。回源返回 `undefined` 时按 `negativeTtlMs` 缓存缺失，或在省略该配置时删除原值。 |
+| `get(params)` | 读 Redis 一次，返回 `Promise<Value \| undefined>`。 |
+| `read(params)` | 返回 `Promise<Value \| undefined>`。未命中时取得该键的租约，再从主节点查一次缓存。仍然未命中才调用 `load` 并回填。 |
+| `refresh(params)` | 取得同一租约后直接回源并替换缓存，返回 `Promise<Value \| undefined>`。回源缺失时按 `negativeTtlMs` 缓存缺失，或在省略该配置时删除原值。 |
 | `invalidate(params)` | 取得同一租约后删除键，返回 `Promise<void>`。调用可能等待当前持有者完成回源。 |
 
 回填、刷新和失效复用已有租约的获取、续期与释放。值键和租约键共享 hash tag，当前 Redis 主节点在一条 Lua 命令中校验持有者并执行 `SET PX` 或 `DEL`，拒绝已丢失租约的请求提交。同一持有者的写入在租约有效期内重发时，值的 TTL 可从重新执行时起算。Redis 采用异步复制，故障转移时已确认的租约和缓存写入可能丢失。普通缓存读取沿用客户端的 `scaleReads`，启用副本读时会有复制延迟。需要在刷新或失效后立即看到主节点结果时，使用 `scaleReads: 'master'`。客户端 `keyPrefix` 作用于值键和租约键各一次。
@@ -191,7 +268,43 @@ try {
 
 每个缓存模块默认导出 `defineCache(name, options)` 返回的 `CacheDefinition<Name, Params, Value>`。定义名是非空且不含点号的服务名，`namespace` 默认取定义名。`inject` 列出回源依赖的 Cordis 服务，数组的每个位置须为非空服务名。目录定义的回源函数签名是 `load(params, dependencies, signal)`，`dependencies` 从 `inject` 推导。
 
-在 Framework 的 `plugins` 中配置 `use(ioredis, options)`、业务查询服务和 `use(caches, { directory })`。启动时 `caches` 通过 `@ainess/loader` 扫描并导入缓存定义，默认读取 `*.cache.js` 和 `*.cache.mjs`。`CacheDirectoryOptions.directory` 指向已存在的目录，接受工作目录相对路径、绝对路径或文件 URL，`extensions` 可替换默认扩展名列表。用 `new URL('./caches/', import.meta.url)` 可以从配置文件的位置定位编译后的目录。 [可运行的 Framework 目录示例](../../skills/ainess/references/ioredis.md#按目录装配并调用缓存)
+在示例配置旁边创建 `caches/price.cache.mjs`。在声明了 `"type": "module"` 的包里，也可保存为 `caches/price.cache.js`，并同步修改下方的导入路径。每个缓存定义保存一次。
+
+```js
+import { defineCache } from '@ainess/ioredis/cache'
+
+export default defineCache('price', {
+  ttlMs: 60_000,
+  key: (/** @type {string} */ sku) => sku,
+  load: sku => sku === 'demo' ? 42 : undefined,
+})
+```
+
+启动 Redis 后运行下列脚本，首次回源和命中时均可得到 `42`。
+
+```js
+import { defineApp, use } from '@ainess/framework'
+import { ioredis } from '@ainess/ioredis'
+import { caches } from '@ainess/ioredis/cache'
+import price from './caches/price.cache.mjs'
+
+const app = await defineApp({
+  services: false,
+  plugins: [
+    use(ioredis, { host: '127.0.0.1', port: 6379, keyPrefix: 'cache-example:' }),
+    use(caches, { directory: new URL('./caches/', import.meta.url) }),
+    use({
+      inject: ['caches', price.serviceKey],
+      async apply(ctx) {
+        console.log(await ctx.caches.resolve(price).read('demo'))
+      },
+    }),
+  ],
+}).start()
+await app.stop()
+```
+
+在 Framework 的 `plugins` 中配置 `use(ioredis, options)`、业务查询服务和 `use(caches, { directory })`。如果 Redis 连接来自配置中心，可使用本手册前面的 `ioredisFromConfig()` 入口，缓存目录仍由应用指定。启动时 `caches` 通过 `@ainess/loader` 递归扫描并导入缓存定义，默认读取 `*.cache.js` 和 `*.cache.mjs`。扫描按相对路径排序，包含隐藏目录并跳过目录内的符号链接。`CacheDirectoryOptions.directory` 必须指向已存在的目录，接受工作目录相对路径、绝对路径或文件 URL，`extensions` 可替换默认扩展名列表。用 `new URL('./caches/', import.meta.url)` 可以从配置文件的位置定位编译后的目录。 [可运行的 Framework 目录示例](../../skills/ainess/references/ioredis.md#按目录装配并调用缓存)
 
 目录装配先校验定义和名称冲突，再装配各定义的 `caches.<name>` 服务，并以 `caches` 提供 `CacheRegistry`。用原生 Cordis 安装时，`await app.plugin(caches, options).await()` 等待目录装配。每个缓存独立等待自己的业务依赖。消费插件从目录导入同一个定义，在 `inject` 中声明 `['caches', definition.serviceKey]`，再用 `ctx.caches.resolve(definition)` 取得带类型的句柄。解析未就绪或不属于当前目录装配的定义会抛出错误。调用 `read(params)` 且缓存未命中时，才执行对应的 `load`。在独立的 Cordis 作用域装配多套目录时，将 `caches` 和相应的 `caches.<name>` 服务一起隔离。Redis 键仍由客户端前缀和缓存命名空间等配置决定。
 

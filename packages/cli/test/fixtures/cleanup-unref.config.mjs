@@ -2,8 +2,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { defineApp, use } from '@ainess/framework'
 
 const app = defineApp({
-  plugins: {
-    worker: use(ctx => {
+  plugins: [
+    use(ctx => {
       const active = process.env.AINESS_TEST_IDLE === 'true' ? undefined : setInterval(() => {}, 1000)
       ctx.effect(() => async () => {
         clearInterval(active)
@@ -11,7 +11,7 @@ const app = defineApp({
         console.log('cleanup completed')
       })
     }),
-  },
+  ],
 })
 
 export default {

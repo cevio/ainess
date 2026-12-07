@@ -80,7 +80,7 @@ export async function writeGeneratedFile(
     throw new Error(`Refusing to overwrite ${filename}: it is not a generated Model file`)
   }
 
-  // A selected output directory can move during a production build. Keep staging in its parent if possible.
+  // A selected output directory can move during generation. Keep staging in its parent if possible.
   const stage = stageInParent ? await createParentStage(filename) : undefined
   if (stage && await replaceGeneratedFile(filename, content, beforeCommit, stage)) return
   if (stageInParent) await beforeCommit?.()

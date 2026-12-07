@@ -24,7 +24,7 @@ import { RpcMode, RpcPeer, RpcServer } from '@ainess/rpc'
 
 const host = '127.0.0.1'
 const directory = await defineApp({
-  entries: { registryServer: use(registryServer, { host, port: 0 }) },
+  entries: [use(registryServer, { host, port: 0 })],
 }).start()
 
 let provider
@@ -45,7 +45,7 @@ try {
   publisher = await RegistryClient.connect(address)
   await publisher.discovery.register({ host, port: provider.address.port, services: ['orders'] })
 
-  consumer = await defineApp({ plugins: { registry: use(registry, { address }) } }).start()
+  consumer = await defineApp({ plugins: [use(registry, { address })] }).start()
   const endpoint = await consumer.ctx.registryClient.discovery.pick({ service: 'orders' })
   if (!endpoint) throw new Error('No address registered for orders')
 

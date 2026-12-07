@@ -1,0 +1,18 @@
+{
+  "name": "ainess-sample-config-center",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "^22.13.0 || >=24.11.0" },
+  "scripts": {
+    "start": "ainess start",
+    "check": "node check.mjs"
+  },
+  "dependencies": {
+    "@ainess/cli": "^4.0.0",
+    "@ainess/config-center-client": "^4.0.0",
+    "@ainess/framework": "^4.0.0",
+    "@ainess/micro": "^4.0.0",
+    "@ainess/rpc": "^4.0.0",
+    "@deepseek-ai/cordis": "4.1.0"
+  }
+}

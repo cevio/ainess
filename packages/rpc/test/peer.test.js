@@ -567,6 +567,26 @@ test('TCP keepalive is enabled on both ends of a peer connection', { timeout: 5_
   assert.notEqual(keepalive.mock.calls[0].this, keepalive.mock.calls[1].this)
 })
 
+test('changing the listener keepalive applies to future peers on the same port', { timeout: 5_000 }, async t => {
+  const keepalive = t.mock.method(Socket.prototype, 'setKeepAlive')
+  const server = await RpcServer.listen({
+    host: '127.0.0.1', port: 0, keepAliveInitialDelayMs: 2_000,
+    methods: [{ name: 'echo', mode: RpcMode.Unary, handle: ({ data }) => data }],
+  })
+  t.after(() => server.close())
+  const first = await RpcPeer.connect(server.address)
+  t.after(() => first.close())
+  server.setKeepAliveInitialDelay(4_000)
+  assert.throws(() => server.setKeepAliveInitialDelay(999), { code: 'INVALID_ARGUMENT' })
+  const second = await RpcPeer.connect(server.address)
+  t.after(() => second.close())
+  const port = server.address.port
+  const accepted = keepalive.mock.calls.filter(call => call.this instanceof Socket && call.this.localPort === port)
+  assert.deepEqual(accepted.map(call => call.arguments), [[true, 2_000], [true, 4_000]])
+  assert.equal(decode(await first.request('echo', bytes('still active'))), 'still active')
+  assert.equal(decode(await second.request('echo', bytes('new peer'))), 'new peer')
+})
+
 test('invalid TCP keepalive delays reject during RPC startup', { timeout: 5_000 }, async () => {
   const host = '127.0.0.1'
   for (const keepAliveInitialDelayMs of [999, 1_000.5, 32_768_000, NaN]) {

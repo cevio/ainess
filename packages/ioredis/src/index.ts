@@ -1,6 +1,7 @@
 import { captureFiberScope, watchStartupInterruption } from '@ainess/runtime/cordis'
 import type { Context, FiberState } from '@deepseek-ai/cordis'
 import { Cluster, Redis, type ClusterNode, type ClusterOptions, type RedisOptions } from 'ioredis'
+import { redisClientDrains } from './lifecycle.js'
 
 export type IoredisOptions =
   | (RedisOptions & { startupNodes?: never; clusterOptions?: never })
@@ -163,9 +164,8 @@ export async function ioredis(ctx: Context, options: IoredisOptions = {}): Promi
     const closeIfOffline = () => {
       if (draining && client.status !== 'ready' && client.status !== 'end') void disconnect()?.catch(() => {})
     }
-    // Cordis announces retirement before waiting for the dependent effects.
-    ctx.on('internal/status', (fiber, previous) => {
-      if (draining || previous !== active || !scope.owns(fiber)) return
+    const beginDrain = () => {
+      if (draining) return
       draining = true
       if (client instanceof Cluster) {
         // Ready shards still service cleanup. A lost shard must finish its native queue without retrying.
@@ -174,9 +174,15 @@ export async function ioredis(ctx: Context, options: IoredisOptions = {}): Promi
         for (const node of client.nodes()) stopNodeRetry(node)
       }
       closeIfOffline()
+    }
+    redisClientDrains.set(client, beginDrain)
+    // Cordis announces retirement before waiting for the dependent effects.
+    ctx.on('internal/status', (fiber, previous) => {
+      if (previous === active && scope.owns(fiber)) beginDrain()
     })
     client.on('close', closeIfOffline)
     return async () => {
+      redisClientDrains.delete(client)
       client.off('close', closeIfOffline)
       if (client instanceof Cluster) client.off('+node', stopNodeRetry)
       await Promise.all([disconnect(), ...closingNodes.values()])

@@ -39,11 +39,18 @@ try {
 }
 ```
 
-框架应用可把 `http` 和路由插件放在 `plugins`，把 `httpListener` 放在 `entries`。独立使用 Cordis 时，宿主负责等待路由装配和监听完成。 [跨包装配示例](../../README.md#通过配置启动)
+框架应用可把 `http` 和路由插件放在 `plugins`，把 `httpListener` 放在 `entries`。独立使用 Cordis 时，宿主负责等待路由装配和监听完成。 [固定参数与配置中心示例](#应用装配)
 
 ## 路由和 Controller
 
-从 `@ainess/http` 导入 `http`、`httpListener`、`defineController` 以及以下类型。
+| 公开入口 | 使用场景 |
+| --- | --- |
+| `@ainess/http` | 安装 `http` 和 `httpListener`，用 `defineController()` 编写路由中间件。 |
+| `@ainess/http/controllers` | 在 Cordis 中独立装配目录，或在构建时把文件名投影为路由。 [Controller 目录](#按目录装配-controller) |
+| `@ainess/http/request-signal` | 在 Node 请求处理或原生适配器中取得取消信号、关联 Node 响应流。 [请求取消](#请求取消) |
+| `@ainess/http/config-center` | 从配置中心装配服务和监听器。 [应用装配](#应用装配) |
+
+从 `@ainess/http` 导入以下接口和类型。省略 `HttpOptions` 时应用 Koa 和 find-my-way 的默认选项，应用可按需装配 Controller。 [Koa 应用选项](https://koajs.com/#settings) · [find-my-way 路由器选项](https://github.com/delvedor/find-my-way#usage)
 
 | 接口或类型 | 契约 |
 | --- | --- |
@@ -51,8 +58,10 @@ try {
 | `HttpService` | 消费插件声明 `inject: ['http']` 后，通过 `ctx.http` 使用 `use()`、`route()`、`routeLiteral()`、`address()` 和 `registerUpgrade()`。 |
 | `HttpMethod` 和 `HttpRouteMiddleware` | 使用 find-my-way 的 HTTP 方法类型和带 `params: Record<string, string \| undefined>` 的 Koa 路由中间件类型。 |
 | `ctx.http.use(middleware)` | 注册全局 Koa 中间件，返回 `void`。用 `await next()` 进入后续中间件和路由。随调用方 Fiber 清理。 |
-| `ctx.http.route(method, path, ...middlewares)` | 路径以 `/` 开头，使用单个方法和至少一个中间件，返回可调用的撤销函数。路由随调用方 Fiber 清理，也可主动调用该函数撤销。 |
+| `ctx.http.route(method, path, ...middlewares)` | 路径以 `/` 开头，使用单个方法和至少一个中间件，返回可调用的撤销函数。路由随调用方 Fiber 清理，也可主动调用该函数撤销。重复注册同一方法和路由模式会抛错。 |
+| `ctx.http.routeLiteral(method, path, ...middlewares)` | 注册静态字面路径，沿用 `route()` 的参数和撤销函数。用于路径中的冒号或 URI 编码应作为字面字符的场景。 |
 | `ctx.http.address()` | 返回实际监听地址 `AddressInfo`，尚未监听或监听关闭时返回 `null`。 |
+| `ctx.http.registerUpgrade(handle)` | 注册原生协议升级处理器，返回撤销函数。回调控制是否接管升级请求。 [协议升级](#协议升级) |
 
 显式路由支持 `:param` 和末尾 `*`，分别从 `request.params.param` 和 `request.params['*']` 读取。注册路径使用路径部分，`?` 和 `#` 会被拒绝。`HEAD` 优先匹配显式路由，然后查找同路径的 `GET`。路由冲突在注册时报告。为全站共享的能力使用 `use()`，为只处理某些请求的校验、鉴权或请求体解析使用对应路由的中间件。 [Koa 中间件](https://koajs.com/#cascading)
 
@@ -103,10 +112,11 @@ await app.plugin(http, {
 | `@ainess/http/controllers` 接口 | 用法 |
 | --- | --- |
 | `httpControllers(options: HttpControllerDirectoryOptions)` | 返回 Cordis 插件，自动注入 `http`。`options.inject` 默认 `[]`，创建插件时检查数组的每个位置是否为非空服务名，遇到空槽时抛出 `TypeError`。 |
-| `loadHttpControllers(ctx, options: HttpControllersOptions): Promise<void>` | 在已有插件的 `apply()` 中返回或等待此任务。该插件同时声明 `http` 和工厂所需服务。 |
-| `HttpControllerModule`、`HttpControllerDefinition` | 为模块默认工厂和单条方法定义提供类型。 |
+| `loadHttpControllers(ctx, options: HttpControllersOptions): Promise<void>` | 在已有插件的 `apply()` 中等待目录注册完成。该插件同时声明 `http` 和工厂所需服务。 |
+| `resolveHttpFileRoute(stem, { prefix?, source? }?)` | 按文件路由语法返回 `{ path, catchAllName }`，无通配段时 `catchAllName` 为 `undefined`。传入不含文件后缀的相对文件 stem，`source` 可补充诊断来源。路径无效时抛错。 |
+| `HttpControllerModule`、`HttpControllerDefinition` | 为模块默认工厂和单条方法定义提供类型。`HttpControllersOptions` 包含 `directory`、`prefix?` 和 `extensions?`，`HttpControllerDirectoryOptions` 还接受 `inject?`。 |
 
-`http.controllers`、独立目录插件和 `loadHttpControllers()` 共用 `directory`（路径或 `file:` URL）、`extensions`（默认 `['.js', '.mjs']`）和 `prefix`（默认空）。默认匹配 `*.controller.js` 和 `*.controller.mjs`。TypeScript 应用通常扫描编译目录，宿主可直接导入 TypeScript 时可显式配置 `extensions: ['.ts']`。
+`http.controllers`、独立目录插件和 `loadHttpControllers()` 共用必填的 `directory`（路径或 `file:` URL）、`extensions`（默认 `['.js', '.mjs']`）和 `prefix`（默认空）。相对目录以工作目录为准。Loader 递归扫描目录中的普通文件，按相对路径顺序装配，默认匹配 `*.controller.js` 和 `*.controller.mjs`。两种扩展名使用上述相同的 ESM 默认导出写法。TypeScript 应用通常扫描编译目录，宿主可直接导入 TypeScript 时可显式配置 `extensions: ['.ts']`。
 
 同一 Node.js 运行环境中，Controller 目录插件和监听插件可从不同的同版本安装加载，仍使用当前 Context 的 HTTP 服务。路由撤销随装配插件执行。
 
@@ -119,8 +129,6 @@ await app.plugin(http, {
 如果更具体的文件通配路由没有剩余路径，继续按同一 HTTP 方法寻找匹配。例如同时声明 `files/[...parts]` 和 `files/images/[...images]` 时，`/api/files/images/` 由前者处理。相同方法和路由模式的显式通配与文件通配会报告注册冲突。
 
 装配先检查整批文件路径，再导入、调用同步工厂并注册。失败时报告来源文件，注册冲突回滚本批路由。路由归调用方 Fiber 所有。装配期间若作用域卸载、配置更新触发重启或必需服务被撤销，结束对旧模块导入的等待，跳过后续导入、工厂及本批注册。已开始的模块顶层代码仍会完成。工厂负责同步组装路由，连接和资源初始化交给已有的业务插件。 [文件路由语法](../loader/README.md#文件路由)
-
-需要生成构建清单时，可从 `@ainess/http/controllers` 调用 `resolveHttpFileRoute(stem, { prefix?, source? }?)`。传入扫描得到的文件 stem，返回路由 `path` 及可选 `catchAllName`，校验和投影规则与运行时 Controller 装配共用。
 
 ## 监听与适配器
 
@@ -152,6 +160,84 @@ await app.plugin(http, {
 分发按该次 Upgrade 到达时的注册顺序执行。分发中新注册的处理器从下一次 Upgrade 生效，已撤销的处理器会跳过。最后调用可选的 `PreparedHttp.onUpgrade`，其签名与注册处理器相同。启用分发时，未认领的 Upgrade 返回 `404`。适配器通过这些公开入口加入同一个 `httpListener` 的 Upgrade 分发器。受管分发独占 Node Server 的 `'upgrade'` 事件。原生监听器和受管分发的注册发生冲突时，后加入的一方会收到错误。
 
 `signal` 在监听器开始排空时中止。注册处理器接管的连接可在 `shutdownTimeoutMs` 内完成关闭握手。`PreparedHttp.onUpgrade` 接管的连接随普通 HTTP 响应排空后关闭。需要提供业务 WebSocket 时使用 `websocketHttp`。 [WebSocket 挂载示例](../websocket/README.md#挂载到-http)
+
+只使用一个端口时，在 Framework 的 `plugins` 同组挂载 HTTP、WebSocket 和 `websocketHttp`，`entries` 只启动 HTTP 监听器。配置中心版由 `httpListenerFromConfig()` 读取共享地址，并在该地址变更时同时切换两个协议的入口。 [可复制的固定参数与配置中心项目](../../skills/ainess/samples/http-websocket/README.md)
+
+## 应用装配
+
+以下两份 `ainess.config.mjs` 使用同一个 [Controller 目录](#按目录装配-controller)，并将服务和监听器分别放在 `plugins` 与 `entries`。
+
+### 使用固定参数
+
+从 `@ainess/http` 导入 `http` 和 `httpListener`，将选项直接交给 `use()`。应用只需装配 HTTP 服务和监听器。
+
+```js
+import { defineApp, use } from '@ainess/framework'
+import { http, httpListener } from '@ainess/http'
+
+export default defineApp({
+  plugins: [
+    use(http, {
+      router: { ignoreTrailingSlash: true, maxParamLength: 256 },
+      controllers: { directory: new URL('./controllers/', import.meta.url), prefix: '/api' },
+    }),
+  ],
+  entries: [
+    use(httpListener, { host: '127.0.0.1', port: 8080, shutdownTimeoutMs: 10_000 }),
+  ],
+})
+```
+
+### 从配置中心装配
+
+应用安装可选 peer `@ainess/config-center-client` 并挂载 `configCenter()`。从 `@ainess/http/config-center` 导入 `httpFromConfig(location)` 和 `httpListenerFromConfig(location)`，分别读取服务与监听器选项。两者各自接收 `{ namespace, paths }`，返回可通过 `use(plugin, overrides?)` 或 `ctx.plugin(plugin, overrides?)` 安装的插件。
+
+配置中心监听 `127.0.0.1:9910`，在它的配置目录中创建 `http.config.yaml`。 [配置中心启动](../config-center-server/README.md#启动)
+
+```yaml
+plugin:
+  router: { ignoreTrailingSlash: true, maxParamLength: 128 }
+listener:
+  host: '127.0.0.1'
+  port: 8080
+```
+
+```js
+import { configCenter } from '@ainess/config-center-client'
+import { defineApp, use } from '@ainess/framework'
+import { httpFromConfig, httpListenerFromConfig } from '@ainess/http/config-center'
+
+export default defineApp({
+  plugins: [
+    use(configCenter({ address: { host: '127.0.0.1', port: 9910 } })),
+    use(httpFromConfig({ namespace: 'http', paths: [['plugin']] }), {
+      router: { maxParamLength: 256 },
+      controllers: { directory: new URL('./controllers/', import.meta.url), prefix: '/api' },
+    }),
+  ],
+  entries: [
+    use(httpListenerFromConfig({ namespace: 'http', paths: [['listener']] }), {
+      shutdownTimeoutMs: 10_000,
+    }),
+  ],
+})
+```
+
+两份配置均可用 `ainess-start` 启动。请求 `http://127.0.0.1:8080/api/users/42` 应得到 `{"id":"42"}`。程序化启动时用 `await app.start()` 等待就绪，并用 `await running.stop()` 清理。 [启动和停止](../framework/README.md#就绪失败与停止)
+
+单条路径选取 YAML 对象，多条路径按末段命名各自的顶层字段。本地值覆盖或补充 YAML，普通对象逐字段合并，数组整体替换，`undefined` 沿用 YAML。示例的 `router.maxParamLength` 使用代码里的 `256`，`router.ignoreTrailingSlash` 沿用 YAML。`HttpOverrides` 允许局部覆盖 `HttpOptions`，包含 `controllers` 内的字段。监听器接受 `HttpListenerOverrides`，本地可传 `prepare` 回调。可以只接入其中一个配置插件，例如用 `httpFromConfig()` 配合固定参数的 `httpListener`，或用固定参数的 `http` 配合 `httpListenerFromConfig()`。
+
+启动等待首份生效配置。路由、Controller 和 Koa 选项变化时，先准备候选路由，再在现有 TCP 入口切换。已选定路由处理函数的请求可以在旧路由排空期限内完成。外部路由卸载时，各版本中尚未匹配的请求都停止使用该路由。外部中间件和 Upgrade 入口随所属 Fiber 存续，Upgrade 处理器继续按登记顺序分发。候选失败时保留当前路由。
+
+`httpFromConfig()` 的本地覆盖可设置 `switchTimeoutMs`，默认 `30_000` 毫秒，接受 `1` 到 `2_147_483_647`。热切换的候选准备和旧路由排空各有这段期限。候选超时会清理候选、报告错误并保留当前路由。旧路由排空到期会关闭承载未完成旧响应的连接（包括长时间 SSE），然后回收旧路由并继续处理最新配置。请求交给 Next.js 等原生回退后由所在监听器排空，可以跨路由切换继续完成。首次启动使用应用的启动期限。
+
+地址变化时，候选监听器成功绑定、完成 `prepare` 并接入当前已登记的 Upgrade 处理器后再切换，旧入口随后排空。候选绑定、适配器准备或 Upgrade 分发装配失败时，保留旧入口并报告错误。地址相同时，现有监听器使用新的 `shutdownTimeoutMs`，也可以将 `port: 0` 固定为当前实际分配的端口。停止时取消在途切换并关闭监听器、候选资源和 Watch。
+
+`httpListenerFromConfig()` 的本地 `replacementTimeoutMs` 限制运行期间候选监听的绑定和 `prepare`，默认 `30_000` 毫秒，接受 `1` 到 `2_147_483_647`。超时后关闭候选端口，回收迟到的适配器，并继续处理最新配置。原监听器保持可用。`shutdownTimeoutMs` 控制旧监听器排空，首次绑定使用应用启动期限。
+
+路由适配器使用配置中心的 `switchWithConfig()` 在隔离作用域准备原生 HTTP 路由。监听适配器使用 `applyWithConfig()` 管理地址绑定和排空。`HttpPrepare` 仍可按原有契约提供 Next.js 或其他原生回退。 [配置变更接口](../config-center-client/README.md) · [Next.js 适配器](../http-next/README.md)
+
+启动期间撤销配置中心服务时，路由适配器取消当前启动。配置中心恢复后，仍挂载的路由适配器会重新等待配置并启动。
 
 ## 请求取消
 

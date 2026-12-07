@@ -6,6 +6,9 @@
 - `WebSocketOptions.routes` 配置 `.ws` 目录和工厂所需的服务。`websocket` 复用目录插件，由 `@ainess/runtime/cordis` 校验显式注入名单，等待依赖和路由注册完成后对外提供服务。目录装配错误经 `Fiber.await()` 传播，启动期卸载或配置更新触发的重启会取消旧目录装配。
 - 目录装配取消后停止等待当前模块，跳过旧批次余下的导入、工厂和路由注册。Node 仍可完成已经开始的模块顶层执行。
 - 主入口导出 `websocketListener`。它用 Node 原生 HTTP Server 接收标准 WebSocket 握手并监听独立端口。应用等待监听 Fiber 的 `await()`，通过 `ctx.websocket.address()` 查询地址。传输使用 `ws`，公共帧使用 `@ainess/websocket-shared`，目录生命周期使用 `@ainess/runtime/cordis`，Cordis 由宿主提供。应用可用 Node.js 类型配置严格检查公开声明。
+- 可选入口 `/config-center` 提供 `websocketFromConfig({ namespace, paths })` 和 `websocketListenerFromConfig({ namespace, paths })`。宿主安装并装配 `@ainess/config-center-client`，再按需在 `use()` 或 `ctx.plugin()` 的第二个参数传入本地选项。配置客户端合并选项并管理 Watch、去重和串行应用。WebSocket 负责准备传输与目录、绑定独立监听地址及收尾。服务和监听器可分别采用固定或远端配置。
+- 配置适配器在隔离作用域装配原生 `websocket`。候选路由就绪后重放手动路由并发布，稳定入口委托当前实例完成握手，退役实例清理其连接。手动路由保留调用方 Fiber 的所有权，撤销时清理相关候选和活动实例上的登记。独立监听复用 Runtime 的绑定比较和启动信号辅助。地址变更先绑定候选再关闭旧监听，失败保留原地址。关闭期限变化在同一监听器上生效。停机取消候选并等待连接清理。真实配置中心用例验证同端口切换、路由冲突回退、嵌套参数合并和绑定失败。
+- `websocketFromConfig()` 的本地 `switchTimeoutMs` 默认 `30_000` 毫秒。后续候选的目录或依赖等待超时后，卸载候选并保留活动实例，已排队的最新配置可继续应用。首次装配使用应用的启动期限。
 - `@ainess/websocket/http` 导出 `websocketHttp`，它声明 `http` 和 `websocket` 两个注入。它在 HTTP 监听器上注册 Upgrade 处理器，匹配后由服务执行同一套握手。`@ainess/http` 由选择挂载的应用提供。端口、关闭期限和未命中回退由 HTTP 入口管理。
 - `authorize({ request, signal })` 在升级前执行，允许携带类型化状态，也可返回固定 HTTP 状态拒绝。握手超时、卸载和断连取消信号，异步完成的鉴权结果随已取消的握手作废。`ws` 管理 RFC 6455 校验、消息解析、帧写入和关闭握手。
 - 原生路由的 `onOpen` 与 `onMessage` 按单连接顺序执行，每连接拥有独立的有界队列。`send()` 等待本地写入回调。服务关闭时撤销入口和路由的接收能力，取消连接信号并发 `1001`，超过所属关闭期限则销毁 socket。收到和发送的消息均保持文本与二进制的区别。心跳定时器随服务 Fiber 清理。

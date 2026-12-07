@@ -1,6 +1,6 @@
 {
   "name": "@ainess/ioredis",
-  "version": "1.1.5",
+  "version": "4.0.0",
   "publishConfig": {
     "access": "public"
   },
@@ -26,6 +26,10 @@
     "./cache": {
       "types": "./dist/cache.d.ts",
       "default": "./dist/cache.js"
+    },
+    "./config-center": {
+      "types": "./dist/config-center.d.ts",
+      "default": "./dist/config-center.js"
     }
   },
   "scripts": {
@@ -40,10 +44,15 @@
     "redlock-universal": "0.8.10"
   },
   "peerDependencies": {
+    "@ainess/config-center-client": "workspace:^",
     "@deepseek-ai/cordis": "catalog:",
     "ioredis": "^5.11.1 || ^6.0.0"
   },
+  "peerDependenciesMeta": {
+    "@ainess/config-center-client": { "optional": true }
+  },
   "devDependencies": {
+    "@ainess/config-center-client": "workspace:*",
     "@deepseek-ai/cordis": "catalog:",
     "ioredis": "6.1.0"
   }

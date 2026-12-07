@@ -174,15 +174,25 @@ for (let mask = 1; mask < (1 << features.length); mask += 1) {
     assert.equal(manifest.imports?.['#micro-service'], micro ? './micro-service.json' : undefined)
     if (micro) {
       const identity = JSON.parse(await readFile(join(directory, 'micro-service.json'), 'utf8'))
+      const script = await readFile(join(directory, 'scripts/rpc-echo.mjs'), 'utf8')
       assert.deepEqual(identity, { name: 'test-app' })
+      assert.match(script, /services: false,/)
+      assert.match(script, /^ *plugins: \[$/m)
     }
     assert.ok(tsconfig.include.includes('src/models/**/*.ts'))
+    assert.ok(tsconfig.include.includes('src/services/**/*.ts'))
+    assert.ok(tsconfig.include.includes('src/services/**/*.mts'))
+    assert.match(config, /services: new URL\('\.\/services\//)
     assert.equal(tsconfig.include.includes('src/controllers/**/*.controller.ts'), http && !rsc)
     assert.equal(tsconfig.include.includes('src/controllers/**/*.rpc.ts'), micro)
     assert.equal(tsconfig.include.includes('src/controllers/**/*.ws.ts'), websocket)
+    assert.match(config, /^ *plugins: \[$/m)
+    assert.match(config, /^ *entries: \[$/m)
     assert.match(config, /use\(models, \{ directory: new URL\('\.\/models\//)
-    assert.equal([...config.matchAll(/use\(httpListener\b/g)].length, Number(httpHost))
-    assert.equal([...config.matchAll(/use\(microListener\b/g)].length, Number(micro))
+    assert.deepEqual([...config.matchAll(/use\((\w+Listener)\b/g)].map(([, listener]) => listener), [
+      ...(httpHost ? ['httpListener'] : []), ...(micro ? ['microListener'] : []),
+      ...(websocket && !httpHost ? ['websocketListener'] : []),
+    ])
     assert.equal(config.includes('use(rscClient('), rsc)
     assert.equal(config.includes("routing: 'koa-first'"), next)
     assert.equal(config.includes('use(websocketHttp)'), httpHost && websocket)
@@ -196,6 +206,17 @@ test('the default template is HTTP and an empty existing directory can be used',
   const directory = join(await temporaryDirectory(t), 'new-app')
   await mkdir(directory)
   assert.deepEqual((await createProject({ directory, registry })).templates, ['http'])
+})
+
+test('rejects a Framework release that cannot read the generated service directory and arrays', async t => {
+  const name = '@ainess/framework'
+  const original = latest[name]
+  latest[name] = { ...original, version: '1.1.0' }
+  t.after(() => { latest[name] = original })
+
+  const directory = join(await temporaryDirectory(t), 'old-framework')
+  await assert.rejects(createProject({ directory, registry }), /No compatible @ainess\/framework.*>=1\.2\.0/)
+  await assert.rejects(readFile(join(directory, 'package.json')), { code: 'ENOENT' })
 })
 
 test('reads the current latest tag again on the next creation', async t => {

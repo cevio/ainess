@@ -6,16 +6,16 @@ Ainess 是一个基于 `@deepseek-ai/cordis` 的 TypeScript ESM monorepo。Cordi
 
 | 包 | 用途 |
 | --- | --- |
-| [@ainess/framework](packages/framework/README.md) | 装配 Cordis 应用并管理启动、回滚与清理。 |
+| [@ainess/framework](packages/framework/README.md) | 定义和发现目录服务，装配 Cordis 应用并管理启动、回滚与清理。 |
 | [@ainess/app-start](packages/app-start/README.md) | 用 `ainess-start` 启动配置应用并管理进程退出。 |
 | [@ainess/cli](packages/cli/README.md) | 通过 `ainess` 命令启动应用、注册中心或配置中心并处理退出信号。 |
-| [@ainess/create](packages/create/README.md) | 多选组合 HTTP、RSC、Next.js、Micro 和 WebSocket，生成带 Model 的应用。 |
+| [@ainess/create](packages/create/README.md) | 多选组合 HTTP、RSC、Next.js、Micro 和 WebSocket，生成带 Model 和服务目录的应用。 |
 | [@ainess/http](packages/http/README.md) | 接入 Koa 中间件、路由、Controller 及监听器。 |
 | [@ainess/http-next](packages/http-next/README.md) | 通过同一监听器提供 Ainess API 和 Next.js 页面。 |
 | [@ainess/rsc](packages/rsc/README.md) | 加载独立的 React Server Components 构建，通过 Worker 或 Micro 流式渲染和调用 Server Functions。 |
 | [@ainess/rsc-build](packages/rsc-build/README.md) | 将命名 React 入口和 Server Functions 构建为可独立部署的 RSC 产物。 |
 | [@ainess/rsc-site-build](packages/rsc-site-build/README.md) | 在构建期将 Controller TSX 和布局编译成可部署的 RSC 站点。 |
-| [@ainess/rsc-client](packages/rsc-client/README.md) | 装配已发布的 Controller 站点，运行共享布局、SSR 与水合。 |
+| [@ainess/rsc-client](packages/rsc-client/README.md) | 装配已发布的 Controller 站点，运行共享布局、SSR 与水合，可从配置中心更新文档元数据。 |
 | [@ainess/rsc-host](packages/rsc-host/README.md) | 在现有 HTTP 服务挂载独立构建，首访流式 SSR，站内按页面或区块请求 Flight，并分派 Server Functions。 |
 | [@ainess/rsc-next](packages/rsc-next/README.md) | App Router 页面内嵌独立 RSC 构建及全页 HTML 脚本后置。 |
 | [@ainess/websocket](packages/websocket/README.md) | 注册或按目录装配 WebSocket 端点，提供命名方法、事件、流和中间件。 |
@@ -32,7 +32,7 @@ Ainess 是一个基于 `@deepseek-ai/cordis` 的 TypeScript ESM monorepo。Cordi
 | [@ainess/registry-client](packages/registry-client/README.md) | 复用 TCP 控制连接登记和发现服务，重连后恢复登记。 |
 | [@ainess/registry-shared](packages/registry-shared/README.md) | 维护 Registry 两端共用的 RPC 协议和控制连接参数。 |
 | [@ainess/config-center-server](packages/config-center-server/README.md) | 读取与监听 YAML，通过只读 RPC 向内部服务推送配置。 |
-| [@ainess/config-center-client](packages/config-center-client/README.md) | 发现配置中心，订阅多份配置并在启动前注入校验后的视图。 |
+| [@ainess/config-center-client](packages/config-center-client/README.md) | 发现配置中心，让服务声明订阅、等待首份配置并串行应用变更。 |
 | [@ainess/config-center-shared](packages/config-center-shared/README.md) | 维护配置订阅、快照、增量、路径及分帧协议。 |
 
 仓库内的 AI 开发入口见 [`llms.txt`](llms.txt)。
@@ -81,17 +81,17 @@ import { defineApp, use } from '@ainess/framework'
 import { http, httpListener } from '@ainess/http'
 
 export default defineApp({
-  plugins: {
-    http: use(http, {
+  plugins: [
+    use(http, {
       controllers: {
         directory: new URL('./dist/controllers/', import.meta.url),
         prefix: '/api',
       },
     }),
-  },
-  entries: {
-    web: use(httpListener, { host: '127.0.0.1', port: 3000 }),
-  },
+  ],
+  entries: [
+    use(httpListener, { host: '127.0.0.1', port: 3000 }),
+  ],
 })
 ```
 
@@ -108,7 +108,7 @@ export default () => ({
 
 在应用目录运行 `pnpm exec -- ainess-start`，请求 `http://127.0.0.1:3000/api` 应得到 `{"ok":true}`。用 `--config-file` 指定其他 ESM 配置文件，用 `--env-file` 在导入配置前加载环境变量。程序内可导入同一份配置，调用 `await app.start()`，并在结束时调用返回实例的 `await running.stop()`。 [应用启动手册](packages/app-start/README.md)
 
-`use()` 使用原生 Cordis 插件及其配置。所有 `plugins` 激活后，应用才挂载 `entries`，并等待全部入口激活后报告启动成功。省略 `startupTimeoutMs` 时持续等待就绪。关闭时入口先排空，根 Context 再释放服务。 [应用装配与生命周期](packages/framework/README.md)
+`use()` 使用原生 Cordis 插件及其配置。`plugins` 和 `entries` 都用数组声明。Framework 默认从 `src/services` 发现 `defineService()` 定义，与 `plugins` 同组挂载。整组就绪后，按数组顺序逐项启动 `entries` 并等待就绪。关闭时入口先排空，根 Context 再释放服务。 [应用装配与生命周期](packages/framework/README.md)
 
 `defineApp()` 也接受同步或异步配置工厂。Framework 在每次 `start()` 时读取工厂返回的配置，再启动插件和入口。 [配置工厂示例](packages/framework/README.md#配置工厂)
 
@@ -121,7 +121,10 @@ export default () => ({
 - 应用可以用 `RpcServer` 监听端口，用 `RpcPeer` 建立 TCP RPC 连接。连接两端都能调用对方的方法，传输通过字节窗口和 TCP 背压调度。Registry 和业务 RPC 的连接两端须使用相同的 `HELLO` 布局。Cordis 应用可由创建连接的插件托管其生命周期。 [RPC 协议](packages/rpc/README.md#传输协议) · [Cordis 装配示例](skills/ainess/references/rpc.md)
 - 可用 `pnpm exec ainess registry --port 9900` 启动独立 TCP 注册中心。业务 RPC 监听器启动后，用 Registry 客户端登记服务。消费方通过 `discovery.pick({ service, exclude? })` 取得一个地址，直接建立业务 RPC 连接。 [注册中心命令](packages/cli/README.md#启动注册中心) · [注册、发现和直连示例](skills/ainess/references/registry-client.md)
 - 在 `plugins` 中用 `micro` 配置 Registry、Controller 目录和服务 ID。应用已有 Registry 提供者时，用 `microWithRegistry()` 共享控制连接。在 `entries` 中用 `microListener` 绑定地址并登记实际端口，消费方通过 `ctx.micro.request()` 按服务名调用。 [同进程装配示例](packages/micro/README.md#快速开始) · [复用 Registry](packages/micro/README.md#复用-registry)
-- 用 `pnpm exec ainess config-center --registry-port 9900` 启动远端配置服务。Micro 通过 `watchConfig()` 声明文件和变量，在首份快照校验后再启动业务。 [启动命令](packages/cli/README.md#启动配置中心) · [跨包示例](skills/ainess/references/config-center-client.md#运行-micro-和配置中心)
+- 用 `pnpm exec ainess config-center --registry-port 9900` 启动远端配置服务。应用装配 `configCenter()`，目录服务通过 `subscribeConfig()` 声明文件、变量和解析规则，在首份快照校验后执行 `setup()`。需要切换在用资源时，可以用 `onApplyConfig()` 登记变更处理。 [启动命令](packages/cli/README.md#启动配置中心) · [跨包示例](skills/ainess/references/config-center-client.md#运行-micro-和配置中心) · [Worker 池示例](packages/config-center-client/README.md#串行应用配置变更)
+- TypeORM 和 Redis 可以从各自的 `/config-center` 入口按 `namespace` 和 `paths` 读取连接选项，并通过 `use()` 的第二个参数补充或覆盖。生效选项变化时先建立候选连接，就绪后切换注入并等待旧依赖清理。候选失败时继续使用原连接。 [TypeORM](packages/typeorm/README.md) · [Redis](packages/ioredis/README.md)
+- Micro、HTTP 和 WebSocket 的 `/config-center` 入口可分别读取插件配置和监听配置，沿用 `use()` 的本地覆盖规则。HTTP 和 WebSocket 先准备候选服务。Micro 一并校验 Registry、方法和监听器。地址不变时复用原监听，地址变化时先绑定候选。 [Micro](packages/micro/README.md) · [HTTP](packages/http/README.md) · [WebSocket](packages/websocket/README.md)
+- 已发布的 RSC 站点可以通过 `rscClientFromConfig()` 切换 `title` 和 `lang`。新请求读取生效值，在途请求沿用各自的快照。更新复用 Worker、路由和 HTTP 入口。站点版本由部署切换。 [RSC 网站配置](packages/rsc-client/README.md#从配置中心更新文档元数据)
 
 ## 安装 Agent 技能
 
@@ -131,4 +134,4 @@ export default () => ({
 npx skills add cevio/ainess --skill ainess
 ```
 
-测试本地版本时，将 `cevio/ainess` 换成 Ainess 仓库的本地路径。安装后从技能索引选择包，可直接读取该包的接入参考和可运行示例。 [技能索引](skills/ainess/SKILL.md#选择包) · [Skills CLI 安装说明](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add)
+测试本地版本时，将 `cevio/ainess` 换成 Ainess 仓库的本地路径。安装后可从技能索引查阅包级参考，也可复制完整项目，按示例 README 安装和运行。 [技能索引](skills/ainess/SKILL.md#选择包) · [可运行示例](skills/ainess/SKILL.md#可运行示例) · [Skills CLI 安装说明](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add)

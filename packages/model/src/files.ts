@@ -1,3 +1,4 @@
+import type { BigIntStats } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { resolveModuleDirectory, scanModules, type LoadModulesOptions } from '@ainess/loader'
 
@@ -10,6 +11,31 @@ export function resolveExistingPath(path: string): Promise<string | undefined> {
     if (error.code !== 'ENOENT') throw error
     return undefined
   })
+}
+
+interface DirectoryLocation {
+  readonly path: string
+  readonly stats?: Pick<BigIntStats, 'dev' | 'ino'>
+}
+
+export interface DirectorySelection extends DirectoryLocation {
+  readonly stats: BigIntStats
+}
+
+export async function selectDirectory(location: string): Promise<DirectorySelection> {
+  const path = await resolveModuleDirectory(location)
+  return { path, stats: await stat(path, { bigint: true }) }
+}
+
+export function findDirectory(location: string): Promise<DirectorySelection | undefined> {
+  return selectDirectory(location).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+    return undefined
+  })
+}
+
+export function sameDirectory(left: DirectoryLocation | undefined, right: DirectoryLocation | undefined): boolean {
+  return left?.path === right?.path && left?.stats?.dev === right?.stats?.dev && left?.stats?.ino === right?.stats?.ino
 }
 
 export function toJavaScriptPath(path: string): string {

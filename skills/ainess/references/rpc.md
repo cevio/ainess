@@ -6,6 +6,8 @@
 
 连接双方通过 16 字节 `HELLO` 交换帧大小与接收窗口，后续通过字节窗口和 TCP 背压调度传输。两端启用 TCP KeepAlive，初始空闲阈值默认为 30 秒。监听端和拨号端都可用 `keepAliveInitialDelayMs` 设置本端的阈值，实际探测受平台限制。对任一端点使用 `peer.onClose(listener)` 订阅一次异步关闭通知，已关闭的端点也会通知新订阅。监听器接收 `RpcCloseInfo` 的 `reason` 和 `error`，返回的取消订阅函数由调用方管理。应用可在通知时从连接表移除端点，并自行安排重连。 [传输协议](https://github.com/cevio/ainess/blob/main/packages/rpc/README.md#传输协议) · [连接保活和关闭通知](https://github.com/cevio/ainess/blob/main/packages/rpc/README.md#连接保活和关闭通知)
 
+调用 `server.setKeepAliveInitialDelay(delayMs?)` 为后续接入连接调整阈值。省略参数恢复 30 秒的默认值。用 `resolveKeepAliveInitialDelay(delayMs?)` 校验候选选项或读取默认值。
+
 调用选项 `onResponse` 可观察首个成功响应，`onFailure` 可观察已开始调用的失败来源、本端 `OPEN` 提交时间和流式响应是否已开始。由调用信号取消时，RPC 错误的 `cause` 保留信号原因。调用方通过 Promise 或迭代器接收调用结果。 [RPC 调用选项](https://github.com/cevio/ainess/blob/main/packages/rpc/README.md#发起调用)
 
 已有调用时限的上层可以通过 `openDeadline: { at, cause? }` 传入基于本进程 `performance.now()` 的绝对发送时限。RPC 在提交 `OPEN` 前检查此时限和 `timeoutMs`，过期帧直接丢弃。等待队列期间用 `timeoutMs` 或 `signal` 管理主动取消。拨号时配置 `defaultTimeoutMs` 可为该端点后续发起的请求和响应流提供默认时限，每次调用也可显式覆盖。 [RPC 调用选项](https://github.com/cevio/ainess/blob/main/packages/rpc/README.md#发起调用)
@@ -36,8 +38,8 @@ import { RpcMode, RpcPeer, RpcServer } from '@ainess/rpc'
 let address
 
 const app = defineApp({
-  entries: {
-    rpc: use(async (ctx) => {
+  entries: [
+    use(async (ctx) => {
       await ctx.effect(async () => {
         const server = await RpcServer.listen({
           host: '127.0.0.1',
@@ -54,7 +56,7 @@ const app = defineApp({
         return () => server.close()
       })
     }),
-  },
+  ],
 })
 
 const running = await app.start()

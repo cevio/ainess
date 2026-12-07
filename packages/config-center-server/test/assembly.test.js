@@ -180,17 +180,17 @@ test('starts and registers Micro only after the initial configuration is availab
   let initialized = false
   const definition = defineApp({
     startupTimeoutMs: 3000,
-    plugins: {
-      micro: use(micro, {
+    plugins: [
+      use(micro, {
         registry: registry.address,
         services: ['billing'],
         controllers: {
           directory: new URL('./fixtures/rpc/', import.meta.url), prefix: 'billing', inject: ['billingConfig'],
         },
       }),
-      marker: use({ inject: ['micro'], apply() { events.emit('registry') } }),
-      configuration: use(watchConfig('billingConfig', { address: config.address, subscriptions, parse: parseBilling })),
-      billing: use({
+      use({ inject: ['micro'], apply() { events.emit('registry') } }),
+      use(watchConfig('billingConfig', { address: config.address, subscriptions, parse: parseBilling })),
+      use({
         inject: ['micro', 'billingConfig'],
         /** @param {import('@deepseek-ai/cordis').Context} ctx */
         apply(ctx) {
@@ -198,9 +198,9 @@ test('starts and registers Micro only after the initial configuration is availab
           initialized = true
         },
       }),
-    },
-    entries: {
-      rpc: use({
+    ],
+    entries: [
+      use({
         inject: [...microListener.inject, 'billingConfig'],
         /** @param {import('@deepseek-ai/cordis').Context} ctx */
         async apply(ctx) {
@@ -209,7 +209,7 @@ test('starts and registers Micro only after the initial configuration is availab
           await ctx.plugin(microListener, { host: local.host, port }).await()
         },
       }),
-    },
+    ],
   })
   const startup = definition.start({ signal: t.signal })
   t.after(async () => {
@@ -236,16 +236,16 @@ test('rediscovers the config center after a port change and rebuilds the local v
   const address = server.address
   const snapshots = new EventEmitter()
   const app = await defineApp({
-    plugins: {
-      micro: use(micro, { registry: registry.address }),
-      configuration: use(watchConfig('billingConfig', {
+    plugins: [
+      use(micro, { registry: registry.address }),
+      use(watchConfig('billingConfig', {
         subscriptions,
         parse(snapshot) {
           snapshots.emit('decoded')
           return parseBilling(snapshot)
         },
       })),
-    },
+    ],
   }).start()
   t.after(async () => {
     await app.stop()
@@ -299,12 +299,12 @@ test('cancels the first snapshot wait when Framework startup times out', { timeo
   t.after(() => server.close())
   const app = defineApp({
     startupTimeoutMs: 200,
-    plugins: {
-      configuration: use(watchConfig('billingConfig', {
+    plugins: [
+      use(watchConfig('billingConfig', {
         address: server.address, subscriptions, parse: parseBilling, initialTimeoutMs: 3000,
       })),
-    },
-    entries: { rpc: use(() => assert.fail('Entry ran before configuration became ready')) },
+    ],
+    entries: [use(() => assert.fail('Entry ran before configuration became ready'))],
   })
   await assert.rejects(app.start(), /startup timed out/)
   await closed
@@ -416,15 +416,15 @@ test('rejects an asynchronous parser before starting application entries', { tim
   t.after(() => server.close())
   let started = false
   const app = defineApp({
-    plugins: {
-      configuration: use(watchConfig('billingConfig', {
+    plugins: [
+      use(watchConfig('billingConfig', {
         address: server.address,
         subscriptions,
         async parse(snapshot) { return parseBilling(snapshot) },
         onError: () => {},
       })),
-    },
-    entries: { rpc: use(() => { started = true }) },
+    ],
+    entries: [use(() => { started = true })],
   })
   await assert.rejects(app.start().then((running) => running.stop()), (error) =>
     error instanceof Error && error.cause instanceof Error && error.cause.cause instanceof TypeError
@@ -463,8 +463,8 @@ test('continues watching after a configuration error observer rejects', { timeou
   })
   t.after(() => server.close())
   const app = await defineApp({
-    plugins: {
-      configuration: use(watchConfig('billingConfig', {
+    plugins: [
+      use(watchConfig('billingConfig', {
         address: server.address,
         subscriptions,
         parse: parseBilling,
@@ -473,7 +473,7 @@ test('continues watching after a configuration error observer rejects', { timeou
           throw new Error('Diagnostic sink unavailable')
         },
       })),
-    },
+    ],
   }).start()
   t.after(() => app.stop())
   /** @type {import('@ainess/config-center-client').WatchedConfig<ReturnType<typeof parseBilling>>} */
