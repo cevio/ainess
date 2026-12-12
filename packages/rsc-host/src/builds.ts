@@ -1,11 +1,14 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { addAbortListener } from 'node:events'
 import { resolve } from 'node:path'
 import type { HttpRouteMiddleware } from '@ainess/http'
 import { RscFunctionError, type RscFunctionInvoker, type RscRenderer } from '@ainess/rsc'
 import { isVerifiedRscArtifact, openRscArtifact, type VerifiedRscArtifact } from '@ainess/rsc/artifact'
-import { createRscClientModuleLoader, type RscClientBuild } from '@ainess/rsc/flight/modules'
+import { createRscClientModuleLoader } from '@ainess/rsc/flight/modules'
 import { createRscAssetHandler } from '@ainess/rsc/http'
 import { isRscIdentifier, type RscManifest } from '@ainess/rsc/manifest'
 import { getRscBuildAssets, type RscBrowserBuild } from '@ainess/rsc/modules'
+import { waitForSignal } from '@ainess/runtime/abort'
 
 export interface RscHostBuild {
   readonly directory: string
@@ -19,6 +22,13 @@ interface BuildIdentity {
   readonly buildId: string
 }
 
+export type RscHostBuildResolver = (
+  target: BuildIdentity, options: { readonly signal: AbortSignal },
+) => Promise<RscHostBuild | undefined>
+
+type ClientModuleLoader = ReturnType<typeof createRscClientModuleLoader>
+const loadUnknownClientModule = createRscClientModuleLoader([])
+
 interface BuildRecord {
   readonly manifest: RscManifest
   readonly browser?: RscBrowserBuild
@@ -28,13 +38,32 @@ interface BuildRecord {
   readonly renderer: RscRenderer
   readonly functions?: RscFunctionInvoker
   readonly assets: HttpRouteMiddleware
-  readonly ssr?: RscClientBuild
+  readonly loadClientModule: ClientModuleLoader
+}
+
+type BuildOutcome = { build: BuildRecord | undefined } | { error: unknown }
+type BuildWaiters = Set<(outcome: BuildOutcome) => void>
+
+function waitForBuild(waiters: BuildWaiters, signal?: AbortSignal): Promise<BuildRecord | undefined> {
+  return new Promise((resolve, reject) => {
+    const subscription = signal && addAbortListener(signal, () => {
+      waiters.delete(settle)
+      reject(signal.reason)
+    })
+    function settle(outcome: BuildOutcome) {
+      subscription?.[Symbol.dispose]()
+      if ('error' in outcome) reject(outcome.error)
+      else resolve(outcome.build)
+    }
+    waiters.add(settle)
+  })
 }
 
 interface RscHostBuilds extends RscFunctionInvoker {
   lookup(target: BuildIdentity): BuildRecord | undefined
-  readonly loadClientModule: ReturnType<typeof createRscClientModuleLoader>
-  readonly assets: HttpRouteMiddleware
+  resolve(target: BuildIdentity, signal: AbortSignal): Promise<BuildRecord | undefined>
+  readonly loadClientModule: ClientModuleLoader
+  assets(...args: [...Parameters<HttpRouteMiddleware>, signal?: AbortSignal]): Promise<void>
 }
 
 export function assertRscHostLiteralPath(path: string, label: string): void {
@@ -46,27 +75,72 @@ export function assertRscHostLiteralPath(path: string, label: string): void {
 
 export async function prepareRscHostBuilds(
   builds: readonly RscHostBuild[], assetsPath: string, signal?: AbortSignal,
+  dynamic?: { readonly resolveBuild: RscHostBuildResolver; readonly signal: AbortSignal },
 ): Promise<RscHostBuilds> {
   signal?.throwIfAborted()
   assertRscHostLiteralPath(assetsPath, 'RSC host asset path')
   const records = new Map<string, BuildRecord>()
-  const ssrBuilds: RscClientBuild[] = []
+  const pending = new Map<string, BuildWaiters>()
   for (const build of builds) {
     const record = await loadBuild(build, assetsPath, signal)
     const key = buildKey(record.manifest)
     if (records.has(key)) throw new TypeError(`Duplicate RSC host build ${key}`)
     records.set(key, record)
-    if (record.ssr) ssrBuilds.push(record.ssr)
   }
   signal?.throwIfAborted()
+
+  // Shared resolution belongs to the host context, independently of the initiating HTTP request.
+  const startResolution = dynamic && AsyncLocalStorage.bind((target: BuildIdentity, key: string, waiters: BuildWaiters) => {
+    const { signal, resolveBuild } = dynamic
+    const work = Promise.resolve().then(async () => {
+      signal.throwIfAborted()
+      const registration = await resolveBuild(target, { signal })
+      signal.throwIfAborted()
+      if (registration === undefined) return undefined
+      const record = await loadBuild(registration, assetsPath, signal)
+      signal.throwIfAborted()
+      const actual = buildKey(record.manifest)
+      if (actual !== key) throw new TypeError(`RSC host resolved ${actual} for ${key}`)
+      records.set(key, record)
+      return record
+    })
+    function settle(outcome: BuildOutcome) {
+      pending.delete(key)
+      for (const notify of waiters) notify(outcome)
+      waiters.clear()
+    }
+    void waitForSignal(work, signal).then(build => settle({ build }), error => settle({ error }))
+  })
 
   function lookup(target: BuildIdentity): BuildRecord | undefined {
     return records.get(buildKey(target))
   }
 
+  async function resolveBuild({ moduleId, buildId }: BuildIdentity, caller?: AbortSignal) {
+    caller?.throwIfAborted()
+    if (!isRscIdentifier(moduleId) || !isRscIdentifier(buildId)) return undefined
+    const target = { moduleId, buildId }
+    const key = buildKey(target)
+    const record = records.get(key)
+    if (record || !startResolution) return record
+
+    let loading = pending.get(key)
+    if (!loading) {
+      loading = new Set()
+      pending.set(key, loading)
+      startResolution(target, key, loading)
+    }
+    return waitForBuild(loading, caller)
+  }
+
   return {
     lookup,
-    loadClientModule: createRscClientModuleLoader(ssrBuilds),
+    resolve: resolveBuild,
+    loadClientModule(id) {
+      // Route by build identity. The shared loader still validates the full Flight reference.
+      const [moduleId, buildId] = typeof id === 'string' ? id.split('/', 2) : []
+      return (lookup({ moduleId, buildId })?.loadClientModule ?? loadUnknownClientModule)(id)
+    },
     async invoke(request) {
       request.signal?.throwIfAborted()
       const build = lookup(request.target)
@@ -76,14 +150,16 @@ export async function prepareRscHostBuilds(
       }
       return build.functions.invoke(request)
     },
-    async assets(request, next) {
+    async assets(request, next, signal) {
       const target = assetTarget(request.path, assetsPath)
-      const build = target && lookup(target)
-      if (!build) return request.throw(404)
+      if (!target) return request.throw(404)
       const params = request.params
       const decodedPath = params['*']
-      const directory = `${buildKey(build.manifest)}/`
-      if (!decodedPath?.startsWith(directory)) return request.throw(404)
+      const directory = `${buildKey(target)}/`
+      if (!decodedPath?.startsWith(directory) || decodedPath.length === directory.length) return request.throw(404)
+      const build = await resolveBuild(target, signal)
+      if (signal?.aborted || request.res.destroyed) return
+      if (!build) return request.throw(404)
       request.params = { ...params, '*': decodedPath.slice(directory.length) }
       try {
         return await build.assets(request, next)
@@ -117,7 +193,7 @@ async function loadBuild(build: RscHostBuild, assetsPath: string, signal?: Abort
     renderer,
     functions,
     assets: createRscAssetHandler(root, manifest),
-    ssr: ssrBuild,
+    loadClientModule: ssrBuild ? createRscClientModuleLoader([ssrBuild]) : loadUnknownClientModule,
   }
 }
 
@@ -132,9 +208,7 @@ function assetTarget(pathname: string, assetsPath: string): BuildIdentity | unde
   const [module, build] = pathname.slice(prefix.length).split('/', 2)
   if (!module || !build) return undefined
   try {
-    const moduleId = decodeURIComponent(module)
-    const buildId = decodeURIComponent(build)
-    return isRscIdentifier(moduleId) && isRscIdentifier(buildId) ? { moduleId, buildId } : undefined
+    return { moduleId: decodeURIComponent(module), buildId: decodeURIComponent(build) }
   } catch {
     return undefined
   }

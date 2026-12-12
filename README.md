@@ -16,7 +16,7 @@ Ainess 是一个基于 `@deepseek-ai/cordis` 的 TypeScript ESM monorepo。Cordi
 | [@ainess/rsc-build](packages/rsc-build/README.md) | 将命名 React 入口和 Server Functions 构建为可独立部署的 RSC 产物。 |
 | [@ainess/rsc-site-build](packages/rsc-site-build/README.md) | 在构建期将 Controller TSX 和布局编译成可部署的 RSC 站点。 |
 | [@ainess/rsc-client](packages/rsc-client/README.md) | 装配已发布的 Controller 站点，运行共享布局、SSR 与水合，可从配置中心更新文档元数据。 |
-| [@ainess/rsc-host](packages/rsc-host/README.md) | 在现有 HTTP 服务挂载独立构建，首访流式 SSR，站内按页面或区块请求 Flight，并分派 Server Functions。 |
+| [@ainess/rsc-host](packages/rsc-host/README.md) | 在现有 HTTP 服务预挂载或按版本加载独立构建，提供流式 SSR、导航 Flight 和 Server Functions。 |
 | [@ainess/rsc-next](packages/rsc-next/README.md) | App Router 页面内嵌独立 RSC 构建及全页 HTML 脚本后置。 |
 | [@ainess/websocket](packages/websocket/README.md) | 注册或按目录装配 WebSocket 端点，提供命名方法、事件、流和中间件。 |
 | [@ainess/websocket-client](packages/websocket-client/README.md) | 在浏览器或 Node.js 中调用 WebSocket 方法、消费流、收发事件并自动重连。 |
@@ -68,7 +68,7 @@ pnpm test
 
 使用模块级 `'use server'` 对外提供经浏览器调用的函数。服务端组件经属性传递引用，宿主授权后将请求交给该引用所属的构建，结果沿用 Flight 流。 [表单示例](skills/ainess/references/rsc-build.md#从组件传递-server-functions) · [函数调用装配](skills/ainess/references/rsc.md#用-http-接入-server-functions)
 
-通过 `mountRscHost()` 将多个独立构建挂到现有 HTTP 服务。首访时 HTML 随各区块就绪陆续送达，组件脚本、Flight 数据和水合入口在正文之后。水合完成后，应用调用 `navigate()` 一次请求整页的多个 Flight 区块，或用 `refreshSlot()` 只更新一个区块。应用路由器管理链接和浏览器历史。 [宿主装配与浏览器调用](skills/ainess/references/rsc-host.md)
+通过 `mountRscHost()` 将多个独立构建挂到现有 HTTP 服务。配置 `resolveBuild` 后，宿主可在运行中按版本加载页面使用的构建和公开资源。首访时 HTML 随各区块就绪陆续送达，组件脚本、Flight 数据和水合入口在正文之后。水合完成后，应用调用 `navigate()` 一次请求整页的多个 Flight 区块，或用 `refreshSlot()` 只更新一个区块。应用路由器管理链接和浏览器历史。 [宿主装配与浏览器调用](skills/ainess/references/rsc-host.md)
 
 使用 Next.js App Router 的应用可以在页面里内嵌独立构建。共享监听器的 `withRscNextContentFirst()` 配合根布局的 `RscNextDocument`，让整页 HTML 脚本排到正文之后，并在水合前恢复节点位置。站内切换由 Next 路由处理。 [Next.js 装配](skills/ainess/references/rsc-next.md)
 

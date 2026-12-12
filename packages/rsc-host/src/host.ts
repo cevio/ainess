@@ -6,7 +6,9 @@ import { prepareRscHtmlScripts, type RscHtmlScriptOptions } from '@ainess/rsc/ht
 import { createRscFunctionHandler, type RscFunctionHandlerOptions } from '@ainess/rsc/http'
 import { createRscSsrDecoder } from '@ainess/rsc/flight/ssr'
 import { isAbortFromSignal, waitForSignal } from '@ainess/runtime/abort'
-import { assertRscHostLiteralPath, prepareRscHostBuilds, type RscHostBuild } from './builds.js'
+import {
+  assertRscHostLiteralPath, prepareRscHostBuilds, type RscHostBuild, type RscHostBuildResolver,
+} from './builds.js'
 import { defaultMaxInlineFlightBytes, openRscHostDocument, type RscHostDocumentOptions } from './document.js'
 import { rscNavigationMediaType, rscSlotHeader } from './navigation-shape.js'
 import { encodeRscNavigation } from './navigation-stream.js'
@@ -34,6 +36,7 @@ export interface RscHostActions extends Omit<RscFunctionHandlerOptions<unknown>,
 
 export interface RscHostRendererOptions extends RscHtmlScriptOptions {
   readonly builds: readonly RscHostBuild[]
+  readonly resolveBuild?: RscHostBuildResolver
   readonly assetsPath: string
   readonly action?: RscHostActions
   readonly maxInlineFlightBytes?: number
@@ -76,9 +79,15 @@ function validatePages(pages: readonly RscHostPage[]): void {
 
 type PreparedBuilds = Awaited<ReturnType<typeof prepareRscHostBuilds>>
 
-function requestLifetime(lifetime: AbortSignal): AbortSignal {
+async function runForRequest(lifetime: AbortSignal, run: (signal: AbortSignal) => Promise<void>): Promise<void> {
   const caller = getHttpRequestSignal()
-  return caller ? AbortSignal.any([caller, lifetime]) : lifetime
+  const signal = caller ? AbortSignal.any([caller, lifetime]) : lifetime
+  try {
+    signal.throwIfAborted()
+    await run(signal)
+  } catch (error) {
+    if (!isAbortFromSignal(error, signal)) throw error
+  }
 }
 
 function createPageRenderer(
@@ -86,9 +95,10 @@ function createPageRenderer(
   decode: RscHostDocumentOptions['decode'],
   documentOptions: Pick<RscHostDocumentOptions, 'actionPath' | 'maxInlineFlightBytes' | 'scripts'>,
 ) {
-  return (
-    request: HttpRequest, { slots, title, lang, nonce }: RscHostPageContent, page: RscHostPageOptions, signal: AbortSignal,
-  ): void => {
+  return async (
+    request: HttpRequest, { slots, title, lang, nonce }: RscHostPageContent,
+    page: RscHostPageOptions, signal: AbortSignal,
+  ): Promise<void> => {
     if (signal.aborted || request.res.destroyed) return
     request.vary('Accept')
     request.vary(rscSlotHeader)
@@ -105,17 +115,21 @@ function createPageRenderer(
     } else {
       indices = slots.map((_, index) => index)
     }
-    const selected = indices.map(index => {
+    const selection = new AbortController()
+    const selectionSignal = AbortSignal.any([signal, selection.signal])
+    const selected = await Promise.all(indices.map(async index => {
       const { target: { moduleId, buildId, entryId }, input, context } = slots[index]
       const target = { moduleId, buildId, entryId }
-      const build = builds.lookup(target)
+      const build = await builds.resolve(target, selectionSignal)
+      selectionSignal.throwIfAborted()
       if (!build?.entries.has(entryId)) return request.throw(404, 'RSC page entry not found')
       const open = async (streamSignal: AbortSignal) => {
         streamSignal.throwIfAborted()
         return build.renderer.render({ target, input, context, identifierPrefix: String(index), signal: streamSignal })
       }
       return { build, open }
-    })
+    })).finally(() => selection.abort())
+    if (signal.aborted || request.res.destroyed) return
     const buildsUsed = new Set(selected.map(({ build }) => build))
     const browserBuilds = [...buildsUsed].flatMap(({ browser }) => browser ? [browser] : [])
     const slotStyles = selected.map(({ build }) => build.styles)
@@ -170,7 +184,7 @@ async function mountHost(
   pages: readonly RscHostPage[],
 ): Promise<RscHostRenderer> {
   const {
-    builds: registrations, assetsPath, action, maxInlineFlightBytes = defaultMaxInlineFlightBytes, signal,
+    builds: registrations, resolveBuild, assetsPath, action, maxInlineFlightBytes = defaultMaxInlineFlightBytes, signal,
   } = options
   signal?.throwIfAborted()
   if (!Number.isSafeInteger(maxInlineFlightBytes) || maxInlineFlightBytes <= 0) {
@@ -178,9 +192,10 @@ async function mountHost(
   }
   if (action) assertRscHostLiteralPath(action.path, 'RSC host action path')
   const scripts = prepareRscHtmlScripts(options)
-  const builds = await prepareRscHostBuilds(registrations, assetsPath, signal)
-  signal?.throwIfAborted()
   const lifetime = new AbortController()
+  const dynamic = resolveBuild && { resolveBuild, signal: lifetime.signal }
+  const builds = await prepareRscHostBuilds(registrations, assetsPath, signal, dynamic)
+  signal?.throwIfAborted()
   const disposers: (() => void | Promise<void>)[] = []
   let closing: Promise<void> | undefined
   const close = () => closing ??= Promise.resolve().then(async () => {
@@ -198,9 +213,11 @@ async function mountHost(
   })
 
   try {
-    const assets = `${assetsPath}/*`
-    disposers.push(http.route('GET', assets, builds.assets))
-    disposers.push(http.route('HEAD', assets, builds.assets))
+    const assetsPathPattern = `${assetsPath}/*`
+    const assets: HttpRouteMiddleware = (request, next) =>
+      runForRequest(lifetime.signal, signal => builds.assets(request, next, signal))
+    disposers.push(http.route('GET', assetsPathPattern, assets))
+    disposers.push(http.route('HEAD', assetsPathPattern, assets))
     if (action) {
       const handle = createRscFunctionHandler(builds, {
         authorize: action.authorize, maxRequestBytes: action.maxRequestBytes, signal: lifetime.signal,
@@ -212,22 +229,16 @@ async function mountHost(
     })
     for (const page of pages) {
       signal?.throwIfAborted()
-      disposers.push(http.route('GET', page.path, async request => {
-        const requestSignal = requestLifetime(lifetime.signal)
-        try {
-          requestSignal.throwIfAborted()
-          const content = await waitForSignal(Promise.resolve(page.resolve(request, requestSignal)), requestSignal)
-          render(request, content, page, requestSignal)
-        } catch (error) {
-          if (!isAbortFromSignal(error, requestSignal)) throw error
-        }
-      }))
+      disposers.push(http.route('GET', page.path, request => runForRequest(lifetime.signal, async signal => {
+        const content = await waitForSignal(Promise.resolve(page.resolve(request, signal)), signal)
+        await render(request, content, page, signal)
+      })))
     }
     signal?.throwIfAborted()
     return {
       async renderPage(request, content, page) {
         validatePageOptions(page)
-        render(request, content, page, requestLifetime(lifetime.signal))
+        await runForRequest(lifetime.signal, signal => render(request, content, page, signal))
       },
       close,
     }

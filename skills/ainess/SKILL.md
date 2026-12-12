@@ -21,7 +21,7 @@ description: 按包选择、接入和验证 Ainess。用于生成项目、装配
 | [@ainess/rsc-build](references/rsc-build.md) | 将命名 React 入口与 Server Functions 构建和验证为可独立部署的 RSC 产物。 |
 | [@ainess/rsc-site-build](references/rsc-site-build.md) | 在构建期编译 Controller TSX 与布局，发布站点产物。 |
 | [@ainess/rsc-client](references/rsc-client.md) | 装配已编译的 Controller 站点，复用路由、布局和水合，可从配置中心更新文档元数据。 |
-| [@ainess/rsc-host](references/rsc-host.md) | 在现有 HTTP 服务挂载独立构建，首访流式 SSR，整页和区块切换走 Flight，并分派 Server Functions。 |
+| [@ainess/rsc-host](references/rsc-host.md) | 在现有 HTTP 服务预挂载或按版本加载独立构建，提供流式 SSR、导航 Flight 和 Server Functions。 |
 | [@ainess/rsc-next](references/rsc-next.md) | 在 App Router 页面嵌入独立构建，统一排序 Next 文档脚本。 |
 | [@ainess/websocket](references/websocket.md) | 按目录装配 `.ws` 端点，在独立或共享端口提供方法和流，支持配置中心切换。 |
 | [@ainess/websocket-client](references/websocket-client.md) | 从浏览器或 Node.js 调用 WebSocket 方法、接收流、收发事件和自动重连。 |
@@ -53,6 +53,7 @@ description: 按包选择、接入和验证 Ainess。用于生成项目、装配
 - 先用 `buildRscModule()` 构建命名 React 入口，再装配 Worker 或 Micro 渲染器。HTTP 宿主负责把请求映射到入口，提供方按构建版本产生 Flight。 [构建一个命名入口](references/rsc-build.md#构建一个命名入口) · [HTTP 与 Worker](references/rsc.md#用-http-和-worker-提供-flight)
 - 需要从水合页面调用 Server Function 时，在独立的 `'use server'` 模块导出异步函数。组件属性传递构建限定的引用。HTTP 宿主配置调用路径和授权。 [表单写法](references/rsc-build.md#从组件传递-server-functions) · [函数调用装配](references/rsc.md#用-http-接入-server-functions)
 - 需要在 HTTP 应用统一挂载构建、页面和函数时，使用 `mountRscHost()`。水合后，应用可在自己的路由器内调用 `navigate()` 或 `refreshSlot()`。 [宿主装配与路由接入](references/rsc-host.md)
+- 页面服务独立发布时，为 RSC Host 提供 `resolveBuild`，按模块和版本加载页面使用的构建及其公开资源。 [运行中接入构建](references/rsc-host.md#运行中接入构建)
 - 在 Controller 中直接写 `renderPage(request, <Page />)` 时，通过开发依赖 `@ainess/rsc-site-build` 的 `buildWeb()` 生成发布目录，在 `plugins` 装配 `rscClient()`，复用 HTTP 入口。 [Controller TSX 网站](references/rsc-client.md)
 - 已有 Next.js App Router 页面时，用 `prepareRscNextFragment()` 与 `RscNextIsland` 内嵌独立构建。启用全页脚本后置时，将 `withRscNextContentFirst()` 与根布局的 `RscNextDocument` 一起接入。 [Next.js 装配](references/rsc-next.md)
 - 在 `websocket` 的 `routes` 选项中装配 `.ws` 目录。独立服务安装 `websocketListener`，共用端口时在 HTTP 应用中安装 `websocketHttp`。客户端使用 `connectWebSocketEndpoint()` 调用命名端点。 [WebSocket 端到端](references/websocket.md#按文件装配命名端点) · [重连客户端](references/websocket-client.md)

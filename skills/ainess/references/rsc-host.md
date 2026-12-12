@@ -4,7 +4,7 @@
 
 已由 HTTP Controller 注册页面 URL 时，使用 `mountRscHostRenderer()` 准备构建及资源，再从 Controller 调用 `await host.renderPage(request, content, { path, clientEntry, importMap, layout })`。应用卸载时等待 `host.close()`，它撤销宿主路由并中断在途的 HTML、导航和函数响应。`mountRscHost()` 的页面解析等待，以及函数授权、开流和首字节等待也会结束。独立的解析、HTML 转换和流错误交给 HTTP。使用 Controller TSX 时，网站插件会完成这组装配。 [Controller TSX 网站](rsc-client.md)
 
-同一 `@ainess/rsc` 模块实例生成的句柄可作为 `builds[].artifact`，对应 `directory` 传 `artifact.root`。省略句柄或宿主解析到另一份安装时，宿主按配置的 `directory` 重新验件。
+预挂载和动态加载共用 `RscHostBuild`。同一 `@ainess/rsc` 模块实例生成的句柄可作为 `artifact`，对应 `directory` 传 `artifact.root`。省略句柄或宿主解析到另一份安装时，宿主按配置的 `directory` 重新验件。
 
 函数提供方使用另一份安装时，HTTP 仍把首个 Flight 字节前出现的已定义函数错误映射为 400 或 404。 [Server Functions](rsc.md#用-http-接入-server-functions)
 
@@ -52,6 +52,52 @@ export function pages({ builds, slots, origin, clientEntry, importMap }) {
 ```
 
 在应用入口按顺序启动 `http`、渲染器和页面插件，然后启动 `httpListener`。传给 `builds` 的每项包含 `{ directory, renderer, functions? }`。Worker 可提供 `renderer` 和 `worker.functions`。Micro 用 `createMicroRscRenderer()` 和 `createMicroRscFunctionInvoker()` 创建对应接口。`slots` 中的每项提供 `{ target: { moduleId, buildId, entryId }, input, context }`，宿主在设置响应前选定目标。应用卸载时关闭监听和宿主路由，再释放自己创建的 Worker 和 Micro 连接。 [框架生命周期](framework.md) · [运行时接入](rsc.md)
+
+## 运行中接入构建
+
+两种挂载函数都接受可选的 `resolveBuild(target, { signal })`。下面的应用先预挂载一个构建，后续由发布流程调用 `publish(release)`，传入新的构建 ID、已就绪的本地产物和渲染器。页面 resolver 选择当前版本，早期版本已发出的资源 URL 仍可以命中相应构建。用部署目录或应用服务查找产物时，可用解析器的 `signal` 取消 I/O。
+
+```js
+import { mountRscHost } from '@ainess/rsc-host'
+
+/** @typedef {import('@ainess/rsc-host').RscHostBuild} Build */
+/** @typedef {import('@ainess/rsc-host').RscHostPageContent['slots'][number]['target']} Target */
+/** @typedef {{ target: Target, build: Build }} Release */
+
+/**
+ * @param {Pick<import('@ainess/http').HttpService, 'route'>} http
+ * @param {Release} initial
+ * @param {string} clientEntry
+ */
+export async function mountCatalog(http, initial, clientEntry) {
+  /** @type {Map<string, Build>} */
+  const published = new Map()
+  let target = initial.target
+  const host = await mountRscHost(http, {
+    builds: [initial.build],
+    assetsPath: '/rsc-assets',
+    async resolveBuild({ moduleId, buildId }) {
+      return published.get(`${moduleId}/${buildId}`)
+    },
+    pages: [{
+      path: '/catalog',
+      clientEntry,
+      resolve: () => ({ slots: [{ target, input: null, context: null }] }),
+    }],
+  })
+  return {
+    /** @param {Release} release */
+    publish(release) {
+      const { moduleId, buildId } = release.target
+      published.set(`${moduleId}/${buildId}`, release.build)
+      target = release.target
+    },
+    close: host.close,
+  }
+}
+```
+
+页面或 GET、HEAD 资源请求首次遇到一个构建时，宿主按 `moduleId` 和 `buildId` 加载并核对清单。回调返回 `undefined` 时请求返回 404，回调拒绝或产物校验失败时沿用 HTTP 错误处理。后续请求可以再次解析该版本。并发请求共享一次加载，解析在宿主挂载时的异步上下文中运行。单个请求取消只结束自己的等待。卸载宿主会取消未完成的解析，应用随后释放自己创建的渲染器和连接。
 
 ## 接入浏览器路由
 

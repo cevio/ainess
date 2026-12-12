@@ -1,6 +1,6 @@
 # @ainess/rsc-host
 
-把独立发布的 React Server Components 构建装到一个现有 Ainess HTTP 服务。宿主通过同一份页面配置分派 Worker 或 Micro 渲染和 Server Functions，输出 SSR 文档并让浏览器水合。
+把独立发布的 React Server Components 构建装到一个现有 Ainess HTTP 服务。应用可以在启动时预挂载构建，也可以在运行中按版本接入新的构建。宿主通过应用提供的渲染器输出 SSR 文档和导航 Flight，并提供浏览器资源和可选的 Server Functions。
 
 ## 配置
 
@@ -20,7 +20,8 @@
 
 | 选项 | 契约 |
 | --- | --- |
-| `builds` | 每项为 `RscHostBuild`，用 `{ directory, renderer, functions?, artifact? }` 注册不可变产物。宿主可复用同一 `@ainess/rsc` 模块实例生成的句柄，此时 `directory` 需匹配 `artifact.root`。省略句柄或传入宿主无法识别的句柄时，宿主使用配置的 `directory` 重新验件。宿主从实际清单读取模块、构建、入口和函数 ID。同一个模块可以同时注册多个不同的构建。渲染器实现 `RscRenderer`，函数调用器实现 `RscFunctionInvoker`。 |
+| `builds` | 启动时预挂载的 `RscHostBuild` 列表，可以传 `[]`。每项以 `{ directory, renderer, functions?, artifact? }` 提供本地不可变产物。宿主可复用同一 `@ainess/rsc` 模块实例生成的句柄，此时 `directory` 需匹配 `artifact.root`。省略句柄或传入宿主无法识别的句柄时，宿主使用配置的 `directory` 重新验件。渲染器实现 `RscRenderer`，函数调用器实现 `RscFunctionInvoker`。 |
+| `resolveBuild` | 可选。接收只读的 `{ moduleId, buildId }` 和 `{ signal: AbortSignal }`，返回 `Promise<RscHostBuild \| undefined>`。首屏、导航和公开资源请求遇到尚未加载的构建时调用。 |
 | `assetsPath` | 公开资源的根相对路径，如 `/rsc-assets`。占用其下的 GET 和 HEAD，按版本提供清单中的公开文件。路径使用字母、数字、点、下划线、连字符和 `~`，每段有实际名称。 |
 | `pages` | 每项为 `RscHostPage`，指定 `path`、浏览器入口 `clientEntry` 和 `resolve(request, signal)`。该回调返回 `{ slots, title?, lang?, nonce? }` 或其 Promise。每个 slot 指定 `{ target: { moduleId, buildId, entryId }, input, context }`。宿主按 slot 的位置为每次渲染分配独立的 React ID 前缀。可选 `importMap` 解析浏览器裸模块名，可选 `layout(views)` 渲染有序的 slot。 |
 | `action` | 可选 `RscHostActions`，包含 `{ path, authorize, maxRequestBytes? }`。在这条 POST 路由上，宿主先调用 `authorize(request, target)`，再读取参数并分派到匹配的模块、构建和函数。回调返回服务端上下文或其 Promise，也可抛出 HTTP 错误。请求参数默认至多 64 KiB。 |
@@ -30,15 +31,23 @@
 
 页面的浏览器入口可用根相对路径或 HTTP URL。页面回调可读取应用自己的身份和输入，`context` 随该次服务端调用传递。省略 `title` 或 `lang` 时 HTML 省略对应的标题或语言属性。`nonce` 传给宿主生成的脚本以配合应用的 CSP。宿主从选中的构建生成资源位置，按清单的 `styles` 顺序加载样式表。省略 `styles` 或写 `[]` 表示该构建无需挂载样式。其他公开文件可通过资源 URL 获取。选中的入口未注册时返回 404，重复构建或冲突路由在挂载阶段报错。路由冲突会清理本次已注册的路由。
 
-Server Function 在发送首个 Flight 字节前报告参数错误时返回 400，构建或函数不可用时返回 404。由同一进程内另一份 `@ainess/rsc` 安装提供的已定义函数错误沿用这组状态码。
+Server Functions 按调用引用分派到已经加载的构建，包含通过页面或资源请求加载的版本。函数在发送首个 Flight 字节前报告参数错误时返回 400，构建或函数不可用时返回 404。由同一进程内另一份 `@ainess/rsc` 安装提供的已定义函数错误沿用这组状态码。
+
+## 运行中接入构建
+
+`mountRscHost()` 和 `mountRscHostRenderer()` 共用 `resolveBuild`。应用选择部署位置和查找方式，按构建标识返回对应版本的本地产物与渲染器。宿主按预挂载规则校验产物，核对清单的 `moduleId` 和 `buildId`，再将该版本登记到宿主实例。页面会继续检查 slot 的 `entryId`，并使用所选构建的 SSR 客户端模块、浏览器模块和样式。 [运行时注册示例](https://github.com/cevio/ainess/blob/main/skills/ainess/references/rsc-host.md#运行中接入构建)
+
+同一模块的多个版本可同时服务。已登记的版本在宿主生命周期内继续可用，部署方须保留其产物和渲染器。浏览器可直接请求 `<assetsPath>/<moduleId>/<buildId>/...`，也可在从未渲染过该页的宿主副本上先发 GET 或 HEAD。资源范围由清单的公开文件决定，默认缓存头为 `Cache-Control: public, max-age=31536000, immutable`。
+
+同一版本的并发首次请求共享一次构建解析与校验，解析使用宿主挂载时的异步上下文。返回 `undefined` 时页面和资源请求返回 404，回调拒绝或产物校验失败时按 HTTP 错误契约处理。后续请求可以再次尝试加载。请求取消只结束该请求的等待，宿主关闭时会取消共享解析，回调可使用其 `signal` 停止查找或准备工作。应用负责释放自己创建的渲染器、Worker 和 Micro 连接。
 
 ## 从 HTTP Controller 渲染
 
 `mountRscHostRenderer(http, options)` 使用 `RscHostRendererOptions`，即挂载选项中除 `pages` 外的配置。Controller 在本次请求中完成鉴权、参数校验和业务查询，然后调用 `host.renderPage(request, content, page)`。它使用与 `mountRscHost()` 相同的 HTML 和 Flight 协商、构建解析及流式输出。返回的 `Promise<void>` 在 HTTP 响应设置后完成，读取响应的过程继续由 HTTP 和宿主的流管理。
 
-`content` 是 `RscHostPageContent`，包含 `slots` 和可选的 `title`、`lang`、`nonce`。 `page` 是 `RscHostPageOptions`，包含 `path`、`clientEntry` 以及可选的 `importMap`、`layout`。例如参数化 Controller 可使用 `path: '/articles/:id'` 作为该页面的标识，实际参数从 `request.params` 读取。宿主在设置响应前选定已挂载的模块、构建和入口，延迟开流时使用那次选定的目标。请求断开会取消渲染。
+`content` 是 `RscHostPageContent`，包含 `slots` 和可选的 `title`、`lang`、`nonce`。 `page` 是 `RscHostPageOptions`，包含 `path`、`clientEntry` 以及可选的 `importMap`、`layout`。例如参数化 Controller 可使用 `path: '/articles/:id'` 作为该页面的标识，实际参数从 `request.params` 读取。宿主在设置响应前加载并选定对应的模块、构建和入口，延迟开流时使用那次选定的目标。请求断开会结束本次加载等待并取消渲染。
 
-在 Cordis 的清理函数中等待 `host.close()`。它释放宿主注册的资源和 Server Functions 路由，并取消在途渲染和函数响应。仍在等待页面解析、函数授权、开流或首个 Flight 字节的请求随之结束，迟到的流由 HTTP 适配关闭。已开始发送的 HTML、导航和函数响应会中断。与取消同时发生的独立 HTML 转换错误保留原始原因，独立的解析和流错误继续交给 HTTP。HTTP Controller 的 URL 及应用注入的渲染器由对应装配管理。 [真实 Controller 示例](test/host.test.js)
+在 Cordis 的清理函数中等待 `host.close()`。它释放宿主注册的资源和 Server Functions 路由，并取消共享构建解析、在途渲染和函数响应。仍在等待页面解析、函数授权、开流或首个 Flight 字节的请求随之结束，迟到的流由 HTTP 适配关闭。已开始发送的 HTML、导航和函数响应会中断。与取消同时发生的独立 HTML 转换错误保留原始原因，独立的解析和流错误继续交给 HTTP。HTTP Controller 的 URL 及应用注入的渲染器由对应装配管理。 [真实 Controller 示例](test/host.test.js)
 
 ## 输出与生命周期
 
@@ -50,7 +59,7 @@ SSR 页面默认采用 `Cache-Control: no-store`，可由现有 HTTP 中间件�
 
 水合、页面导航和局部刷新可在缺少原生 `AbortSignal.any()` 的浏览器中组合取消信号，保留触发取消的原始原因。水合失败会取消该次装配启动的操作。操作结束或根卸载时清理相应的取消监听。Chrome 115 的验证覆盖水合、沿用初始映射的页面导航和局部刷新，以及在途导航取消。
 
-按目录挂载时，宿主扫描和校验该构建一次。传入已验证句柄时，宿主复用原清单并检查运行时兼容性。宿主按实际请求加载构建的 SSR 客户端模块。宿主关闭时撤销路由并通知正在执行的页面和函数停止，连接和 Worker 由创建它们的 Fiber 管理。重新部署可以为新产物分配新构建 ID，同时显式注册仍有客户端引用的旧构建。
+按目录校验时，宿主扫描构建文件并校验其摘要。传入已验证句柄时，宿主复用原清单并检查运行时兼容性。宿主按实际请求加载构建的 SSR 客户端模块。部署新产物时分配新构建 ID，并继续提供仍有客户端引用的旧构建。
 
 水合入口先按文档基址检查初始 import map，通过后才解码 Flight、加载客户端构建、恢复脚本位置并挂载 React 根。校验失败时可以修正映射，再调用 `hydrateRscHostPage()`。客户端导航会在加载目标页面的构建前追加所需的映射。目标页面的 URL、相对模块键和 scope 按目标页面地址解析，裸模块名保持原名。相同 scope 内重复声明同一绑定会复用已有映射，改绑已有键会拒绝导航。新脚本沿用首份文档的 CSP nonce。应用应给独立构建使用各自的资源 scope，并把共享 React 指向同一份实例。浏览器已经解析的模块会沿用原结果，部署时须先登记新映射再首次加载对应模块。 [HTML 标准中的 import map 合并](https://html.spec.whatwg.org/multipage/webappapis.html#merge-existing-and-new-import-maps)
 
