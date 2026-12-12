@@ -36,9 +36,494 @@ test('the browser host reconciles concurrent page and slot navigation', { timeou
   await page.route(origin + '/**', route => {
     const path = new URL(route.request().url()).pathname
     if (path === '/browser.js') return route.fulfill({ contentType: 'text/javascript', body: bundle.outputFiles[0].text })
-    if (path.endsWith('.css')) return route.fulfill({ contentType: 'text/css', body: '' })
+    if (path.endsWith('.css')) {
+      const name = path.slice(1, -4)
+      const slot = name.match(/-(\d+)$/)?.[1]
+      const body = `:root { --${slot ? 'slot-' + slot : name}: ${name}; --has-${name}: 1 }`
+      return route.fulfill({ contentType: 'text/css', headers: { 'cache-control': 'no-store' }, body })
+    }
     return route.fulfill({ contentType: 'text/html', body: html })
   })
+
+  /** @param {string} path */
+  async function holdStylesheet(path) {
+    let receive = (/** @type {import('playwright-core').Route} */ _route) => {}
+    /** @type {Promise<import('playwright-core').Route>} */
+    const requested = new Promise(resolve => { receive = resolve })
+    await page.route(origin + path, route => receive(route), { times: 1 })
+    return { requested }
+  }
+
+  async function openStyledPage() {
+    await page.goto(origin + '/initial')
+    await page.evaluate(async url => {
+      const { root, visible } = /** @type {NavigationFixture} */ (await import(url))
+      await root.navigate('/target?id=base')
+      await visible('base-0base-1')
+    }, module)
+  }
+
+  async function displayedPage() {
+    return page.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      const css = getComputedStyle(document.documentElement)
+      const links = [...document.head.querySelectorAll('link')].map(link => link.getAttribute('href')).sort()
+      return { text: document.getElementById('ainess-rsc-root')?.textContent, links,
+        first: css.getPropertyValue('--slot-0'), second: css.getPropertyValue('--slot-1') }
+    })
+  }
+
+  const base = {
+    text: 'base-0base-1', links: ['/app.css', '/base-0.css', '/base-1.css'], first: 'base-0', second: 'base-1',
+  }
+
+  await t.test('activating a loaded sheet never fetches it again, including on browsers with moveBefore', async t => {
+    /** @type {string[]} */
+    const requests = []
+    const record = (/** @type {import('playwright-core').Request} */ request) => {
+      const path = new URL(request.url()).pathname
+      if (path.startsWith('/base-')) requests.push(path)
+    }
+    page.on('request', record)
+    t.after(() => { page.off('request', record) })
+    await openStyledPage()
+    assert.deepEqual(await displayedPage(), base)
+    assert.deepEqual(requests.sort(), ['/base-0.css', '/base-1.css'])
+  })
+
+  await t.test('reordering keeps loaded stylesheets intact and never moves application links', async () => {
+    await openStyledPage()
+    const result = await page.evaluate(async url => {
+      const { root, visible } = /** @type {NavigationFixture} */ (await import(url))
+      const [app, first, second] = document.head.querySelectorAll('link')
+      const sheets = [first.sheet, second.sheet]
+      const previous = app.previousSibling
+      await root.navigate('/target?id=base&reverse=1')
+      await visible('reverse-0reverse-1')
+      return {
+        order: [...document.head.querySelectorAll('link')].map(link => link.getAttribute('href')),
+        loaded: first.sheet === sheets[0] && (second.isConnected
+          ? second.sheet === sheets[1]
+          : [...document.head.querySelectorAll('link')].every(link => link.sheet)),
+        app: app.isConnected && app.previousSibling === previous,
+      }
+    }, module)
+    assert.deepEqual(result, {
+      order: ['/app.css', '/base-1.css', '/base-0.css'], loaded: true, app: true,
+    })
+  })
+
+  async function openWithoutMoveBefore() {
+    await page.goto(origin + '/initial')
+    await page.evaluate(() => { Object.defineProperty(document.head, 'moveBefore', { value: undefined }) })
+  }
+
+  await t.test('Chromium 153 exposes moveBefore but cannot preserve stylesheet links', async () => {
+    await page.goto(origin + '/initial')
+    await page.evaluate(async url => {
+      Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 Chrome/153.0.0.0 Safari/537.36' })
+      document.head.moveBefore = () => { throw new Error('Unsafe stylesheet move') }
+      const { root, visible } = /** @type {NavigationFixture} */ (await import(url))
+      await root.navigate('/cascade?id=original')
+      await visible('original-0')
+      await root.navigate('/cascade?id=swapped&reverse')
+      await visible('swapped-0')
+    }, module)
+    assert.equal((await displayedPage()).first, 'a-0')
+  })
+
+  for (const stop of ['failure', 'cancel', 'rollback']) {
+    await t.test('reordering without moveBefore preserves the active cascade on ' + stop, async t => {
+      await openWithoutMoveBefore()
+      await page.evaluate(async url => {
+        const { root, visible } = /** @type {NavigationFixture} */ (await import(url))
+        await root.navigate('/cascade?id=original')
+        await visible('original-0')
+      }, module)
+      const original = { text: 'original-0', links: ['/a-0.css', '/app.css', '/b-0.css'], first: 'b-0', second: '' }
+      assert.deepEqual(await displayedPage(), original)
+      /** @type {string[]} */
+      const requests = []
+      const record = (/** @type {import('playwright-core').Request} */ request) => {
+        if (request.resourceType() === 'stylesheet') requests.push(new URL(request.url()).pathname)
+      }
+      page.on('request', record)
+      t.after(() => { page.off('request', record) })
+      const sheet = await holdStylesheet('/b-0.css')
+      const update = await page.evaluateHandle(async ({ url, stop }) => {
+        const { root, pause, result } = /** @type {NavigationFixture} */ (await import(url))
+        const caller = new AbortController()
+        const finish = stop === 'rollback' ? pause('next', 'refresh', 0) : undefined
+        const pending = result(root.refreshSlot(0, '?id=next&reverse', { signal: caller.signal }))
+        return { caller, finish, pending }
+      }, { url: module, stop })
+      const route = await sheet.requested
+      try {
+        const before = await displayedPage()
+        assert.equal(before.text, original.text)
+        assert.equal(before.first, original.first)
+        if (stop === 'cancel') {
+          await update.evaluate(({ caller, pending }) => {
+            caller.abort(new Error('cancel reorder'))
+            return pending
+          })
+          assert.deepEqual(await displayedPage(), original)
+        }
+      } finally {
+        if (stop === 'failure') await route.abort()
+        else await route.fallback()
+      }
+      if (stop === 'rollback') {
+        await page.evaluate(async url => {
+          const { visible } = /** @type {NavigationFixture} */ (await import(url))
+          await visible('next-updated-0')
+        }, module)
+        assert.equal((await displayedPage()).first, 'a-0')
+        await update.evaluate(({ finish }) => finish?.(new Error('failed tail')))
+      }
+      const failure = await update.evaluate(({ pending }) => pending)
+      assert.match(failure, stop === 'failure' ? /b-0\.css/ : stop === 'cancel' ? /cancel reorder/ : /failed tail/)
+      await update.dispose()
+      assert.deepEqual(await displayedPage(), original)
+      assert.deepEqual(requests, ['/b-0.css'])
+      const retained = await page.evaluate(async url => {
+        const { root, visible } = /** @type {NavigationFixture} */ (await import(url))
+        await root.refreshSlot(0, '?id=retry&reverse')
+        await visible('retry-updated-0')
+        const links = [...document.head.querySelectorAll('link')]
+        await root.refreshSlot(0, '?id=same&reverse')
+        await visible('same-updated-0')
+        return links.every(link => link.isConnected)
+      }, module)
+      assert.ok(retained)
+      assert.deepEqual(await displayedPage(), { ...original, text: 'same-updated-0', first: 'a-0' })
+      assert.deepEqual(requests, ['/b-0.css', '/b-0.css'])
+    })
+  }
+
+  const pair = { text: 'pair-0pair-1', links: ['/a-0.css', '/app.css', '/b-0.css'], first: 'b-0', second: '' }
+
+  for (const timing of ['before', 'after']) {
+    await t.test(`without moveBefore rollback releases styles ${timing} the other refresh finishes`, async () => {
+      await openWithoutMoveBefore()
+      const rollback = await page.evaluate(async ({ url, timing }) => {
+        const { root, visible, pause, result, styles } = /** @type {NavigationFixture} */ (await import(url))
+        await root.navigate('/target?id=base')
+        await visible('base-0base-1')
+        const caller = new AbortController()
+        const fail = pause('peer', 'refresh', 1)
+        const peer = result(root.refreshSlot(1, '?id=peer', { signal: caller.signal }))
+        await visible('base-0peer-updated-1')
+        const finish = timing === 'before' ? pause('saved', 'refresh', 0) : undefined
+        const saved = root.refreshSlot(0, '?id=saved')
+        if (!finish) await saved
+        await visible('saved-updated-0peer-updated-1')
+        if (finish) caller.abort(new Error('cancel peer'))
+        else fail(new Error('failed peer'))
+        const reason = await peer
+        await visible('saved-updated-0base-1')
+        const links = styles()
+        finish?.()
+        await saved
+        return { reason, links }
+      }, { url: module, timing })
+      assert.match(rollback.reason, timing === 'before' ? /cancel peer/ : /failed peer/)
+      assert.ok(!rollback.links.includes('/peer-updated-1.css'))
+      assert.deepEqual(await displayedPage(), {
+        text: 'saved-updated-0base-1', links: ['/app.css', '/base-1.css', '/saved-updated-0.css'],
+        first: 'saved-updated-0', second: 'base-1',
+      })
+    })
+  }
+
+  await t.test('without moveBefore a streaming slot applies both sheets before its peer reorders them', async () => {
+    await openWithoutMoveBefore()
+    const partial = await page.evaluate(async url => {
+      const { root, pause, visible } = /** @type {NavigationFixture} */ (await import(url))
+      const first = pause('pair', 'page', 0, 'first')
+      const pending = root.navigate('/shared-order?id=pair')
+      await visible('pair-1')
+      const css = getComputedStyle(document.documentElement)
+      const state = [css.getPropertyValue('--slot-0'), css.getPropertyValue('--has-b-0')]
+      first()
+      await pending
+      await visible('pair-0pair-1')
+      return state
+    }, module)
+    assert.deepEqual(partial, ['a-0', '1'])
+    assert.deepEqual(await displayedPage(), pair)
+  })
+
+  await t.test('without moveBefore a styleless refresh waits for the reordered peer stylesheet', async () => {
+    await openWithoutMoveBefore()
+    await page.evaluate(async url => {
+      const { root, visible } = /** @type {NavigationFixture} */ (await import(url))
+      await root.navigate('/shared-order?id=pair')
+      await visible('pair-0pair-1')
+    }, module)
+    assert.deepEqual(await displayedPage(), pair)
+    const sheet = await holdStylesheet('/b-0.css')
+    const pending = page.evaluate(async url => {
+      const { root, visible } = /** @type {NavigationFixture} */ (await import(url))
+      await root.refreshSlot(0, '?id=plain')
+      await visible('plain-updated-0pair-1')
+    }, module)
+    const route = await sheet.requested
+    const before = await displayedPage()
+    await route.fallback()
+    await pending
+    assert.equal(before.text, pair.text)
+    assert.equal(before.first, pair.first)
+    assert.deepEqual(await displayedPage(), { ...pair, text: 'plain-updated-0pair-1', first: 'a-0' })
+  })
+
+  await t.test('an arriving slot can make a pending stylesheet copy unnecessary', async () => {
+    await openWithoutMoveBefore()
+    await page.evaluate(async url => {
+      const { root, visible } = /** @type {NavigationFixture} */ (await import(url))
+      await root.navigate('/cascade?id=original')
+      await visible('original-0')
+    }, module)
+    const sheet = await holdStylesheet('/b-0.css')
+    const resume = await page.evaluateHandle(async url => {
+      const { root, pause, result } = /** @type {NavigationFixture} */ (await import(url))
+      const first = pause('pair', 'page', 0, 'first')
+      const pending = result(root.navigate('/shared-order?id=pair', { signal: AbortSignal.timeout(3000) }))
+      return () => { first(); return pending }
+    }, module)
+    const route = await sheet.requested
+    try {
+      assert.equal(await resume.evaluate(finish => finish()), 'ok')
+    } finally {
+      await route.abort()
+      await resume.dispose()
+    }
+    assert.deepEqual(await displayedPage(), pair)
+  })
+
+  await t.test('a refresh can supersede the order initially requested by page metadata', async () => {
+    await openWithoutMoveBefore()
+    await page.evaluate(async url => {
+      const { root, visible } = /** @type {NavigationFixture} */ (await import(url))
+      await root.navigate('/target?id=base')
+      await visible('base-0base-1')
+    }, module)
+    const sheet = await holdStylesheet('/base-1.css')
+    const resume = await page.evaluateHandle(async url => {
+      const { root, pause, result, visible } = /** @type {NavigationFixture} */ (await import(url))
+      const first = pause('base', 'page', 0, 'first')
+      const pending = result(root.navigate('/target?id=base&reverse', { signal: AbortSignal.timeout(3000) }))
+      return async () => {
+        await visible('reverse-1')
+        await root.refreshSlot(1, '?id=fresh')
+        first()
+        return pending
+      }
+    }, module)
+    const route = await sheet.requested
+    try {
+      assert.equal(await resume.evaluate(finish => finish()), 'ok')
+    } finally {
+      await route.abort()
+      await resume.dispose()
+    }
+    assert.deepEqual(await displayedPage(), {
+      text: 'reverse-0fresh-updated-1', links: ['/app.css', '/base-1.css', '/fresh-updated-1.css'],
+      first: '', second: 'fresh-updated-1',
+    })
+  })
+
+  await t.test('a slow refresh preserves shared styles and the edited input in the other slot', async () => {
+    await page.goto(origin + '/initial')
+    await page.evaluate(async url => {
+      const { root, visible } = /** @type {NavigationFixture} */ (await import(url))
+      await root.navigate('/form?id=base')
+      await visible('base-0')
+    }, module)
+    await page.locator('input').fill('edited')
+    const form = await page.locator('input').evaluateHandle(input => {
+      const shared = document.querySelector('link[href="/shared.css"]')
+      const peer = document.querySelector('link[href="/base-1.css"]')
+      return () => ({
+        input: input.isConnected && /** @type {HTMLInputElement} */ (input).value,
+        shared: shared?.isConnected && document.querySelectorAll('link[href="/shared.css"]').length,
+        version: getComputedStyle(document.documentElement).getPropertyValue('--shared'),
+        peer: peer?.isConnected && getComputedStyle(document.documentElement).getPropertyValue('--slot-1'),
+      })
+    })
+    const expected = { input: 'edited', shared: 1, version: 'shared', peer: 'base-1' }
+    const sheet = await holdStylesheet('/slow-updated-0.css')
+    const pending = page.evaluate(async url => {
+      const { root, visible } = /** @type {NavigationFixture} */ (await import(url))
+      await root.refreshSlot(0, '?id=slow')
+      await visible('slow-updated-0')
+    }, module)
+    const route = await sheet.requested
+    try {
+      const previous = await displayedPage()
+      assert.equal(previous.text, 'base-0')
+      assert.equal(previous.first, 'base-0')
+      assert.deepEqual(await form.evaluate(inspect => inspect()), expected)
+    } finally {
+      await route.fulfill({ contentType: 'text/css', body: ':root { --slot-0: slow-updated-0 }' })
+    }
+    await pending
+    assert.deepEqual(await displayedPage(), {
+      text: 'slow-updated-0', links: ['/app.css', '/base-1.css', '/shared.css', '/slow-updated-0.css'],
+      first: 'slow-updated-0', second: 'base-1',
+    })
+    assert.deepEqual(await form.evaluate(inspect => inspect()), expected)
+    await form.dispose()
+  })
+
+  await t.test('a page without styles releases old styles only when its view arrives', async () => {
+    await openStyledPage()
+    const plain = await page.evaluateHandle(async url => {
+      const { root, pause, visible } = /** @type {NavigationFixture} */ (await import(url))
+      const first = pause('plain', 'page', 0, 'first')
+      const second = pause('plain', 'page', 1, 'first')
+      const pending = root.navigate('/plain?id=plain')
+      await Promise.all([first.entered, second.entered])
+      return async () => {
+        first()
+        second()
+        await pending
+        await visible('plain-0plain-1')
+      }
+    }, module)
+    assert.deepEqual(await displayedPage(), base)
+    await plain.evaluate(resume => resume())
+    assert.deepEqual(await displayedPage(), { text: 'plain-0plain-1', links: ['/app.css'], first: '', second: '' })
+    await plain.dispose()
+  })
+
+  await t.test('a failed stylesheet rejects the refresh and keeps the last working slot and its peer', async () => {
+    await openStyledPage()
+    await page.route(origin + '/broken-updated-0.css', route => route.abort(), { times: 1 })
+    const failure = await page.evaluate(async url => {
+      const { root, visible, result } = /** @type {NavigationFixture} */ (await import(url))
+      await root.refreshSlot(0, '?id=saved')
+      await visible('saved-updated-0base-1')
+      return result(root.refreshSlot(0, '?id=broken'))
+    }, module)
+    assert.match(failure, /broken-updated-0\.css/)
+    assert.deepEqual(await displayedPage(), {
+      text: 'saved-updated-0base-1', links: ['/app.css', '/base-1.css', '/saved-updated-0.css'],
+      first: 'saved-updated-0', second: 'base-1',
+    })
+    await page.evaluate(async url => {
+      const { root, visible } = /** @type {NavigationFixture} */ (await import(url))
+      await root.refreshSlot(0, '?id=broken')
+      await visible('broken-updated-0base-1')
+    }, module)
+    assert.equal((await displayedPage()).first, 'broken-updated-0')
+  })
+
+  await t.test('a ready slot can commit before its sibling CSS and rolls back with its styles on error', async () => {
+    await openStyledPage()
+    const sheet = await holdStylesheet('/partial-1.css')
+    const navigation = page.evaluate(async url => {
+      const { root, result } = /** @type {NavigationFixture} */ (await import(url))
+      return result(root.navigate('/other?id=partial'))
+    }, module)
+    const route = await sheet.requested
+    try {
+      await page.waitForFunction(() => getComputedStyle(document.documentElement)
+        .getPropertyValue('--slot-0') === 'partial-0', undefined, { timeout: 3000 })
+      const partial = await displayedPage()
+      assert.equal(partial.text, 'partial-0')
+      assert.equal(partial.second, '')
+    } finally {
+      await route.abort()
+    }
+    assert.match(await navigation, /partial-1\.css/)
+    await page.evaluate(async url => {
+      const { visible } = /** @type {NavigationFixture} */ (await import(url))
+      await visible('base-0base-1')
+    }, module)
+    assert.deepEqual(await displayedPage(), base)
+  })
+
+  await t.test('a successful refresh releases the page from waiting for the replaced slot CSS', async () => {
+    await openStyledPage()
+    const sheet = await holdStylesheet('/partial-1.css')
+    const navigation = await page.evaluateHandle(async url => {
+      const { root, pause, visible, result } = /** @type {NavigationFixture} */ (await import(url))
+      const tail = pause('partial', 'page', 1)
+      const pending = result(root.navigate('/other?id=partial', { signal: AbortSignal.timeout(3000) }))
+      await tail.entered
+      tail()
+      return async () => {
+        await visible('partial-0')
+        await root.refreshSlot(1, '?id=edited')
+        await visible('partial-0edited-updated-1')
+        return pending
+      }
+    }, module)
+    const route = await sheet.requested
+    try {
+      assert.equal(await navigation.evaluate(refresh => refresh()), 'ok')
+    } finally {
+      await route.abort()
+      await navigation.dispose()
+    }
+    assert.deepEqual(await displayedPage(), {
+      text: 'partial-0edited-updated-1', links: ['/app.css', '/edited-updated-1.css', '/partial-0.css'],
+      first: 'partial-0', second: 'edited-updated-1',
+    })
+  })
+
+  for (const stop of ['cancel', 'replace', 'unmount']) {
+    await t.test('releases pending styles on ' + stop + ' before the stylesheet responds', async () => {
+      await openStyledPage()
+      const replacing = stop === 'replace'
+      const sheet = await holdStylesheet(replacing ? '/late-0.css' : '/late-updated-0.css')
+      const caller = await page.evaluateHandle(() => new AbortController())
+      const pending = page.evaluate(async ({ url, caller, replacing }) => {
+        const { root, pause } = /** @type {NavigationFixture} */ (await import(url))
+        if (replacing) pause('late', 'page', 1, 'first')
+        const update = replacing ? root.navigate('/other?id=late') : root.refreshSlot(0, '?id=late', {
+          signal: caller.signal,
+        })
+        return update.then(() => 'ok', error => error === caller.signal.reason ? 'caller reason' : error.name)
+      }, { url: module, caller, replacing })
+      const route = await sheet.requested
+      try {
+        if (replacing) {
+          // The sibling CSS is ready before its Flight and must not affect the current page.
+          await page.waitForFunction(() => Array.from(document.styleSheets)
+            .some(sheet => sheet.href?.endsWith('/late-1.css')), undefined, { timeout: 3000 })
+          const previous = await displayedPage()
+          assert.equal(previous.text, base.text)
+          assert.equal(previous.second, base.second)
+        }
+        await page.evaluate(async ({ url, caller, stop }) => {
+          const { root, visible } = /** @type {NavigationFixture} */ (await import(url))
+          if (stop === 'cancel') caller.abort(new Error('stop this slot'))
+          if (stop === 'unmount') root.unmount()
+          if (stop === 'replace') {
+            await root.navigate('/next?id=next')
+            await visible('next-0next-1')
+          }
+        }, { url: module, caller, stop })
+        assert.equal(await pending, stop === 'cancel' ? 'caller reason' : 'AbortError')
+        const displayed = await displayedPage()
+        assert.ok(displayed.links.every(path => !path?.startsWith('/late-')))
+      } finally {
+        await route.fulfill({ contentType: 'text/css', body: ':root { --slot-0: stale }' })
+        await caller.dispose()
+      }
+      if (stop === 'cancel') assert.deepEqual(await displayedPage(), base)
+      if (stop === 'unmount') {
+        assert.deepEqual(await displayedPage(), { text: '', links: ['/app.css'], first: '', second: '' })
+      }
+      if (stop === 'replace') {
+        assert.deepEqual(await displayedPage(), {
+          text: 'next-0next-1', links: ['/app.css', '/next-0.css', '/next-1.css'], first: 'next-0', second: 'next-1',
+        })
+      }
+    })
+  }
 
   await t.test('unmount keeps an application stylesheet sharing the URL of a host stylesheet', async () => {
     await page.goto(origin + '/initial')
@@ -73,7 +558,8 @@ test('the browser host reconciles concurrent page and slot navigation', { timeou
         return String(error)
       }
     }, module)
-    assert.equal(result, 'Error: Layout changed before hydration')
+    // Earlier Chromium adds a native throwIfAborted prefix to the same Error.
+    assert.match(result, /^Error: .*Layout changed before hydration$/)
   })
 
   for (const stage of ['empty page layout selection', 'page layout composition', 'slot layout composition']) {
@@ -325,5 +811,71 @@ test('the browser host reconciles concurrent page and slot navigation', { timeou
     assert.deepEqual(actual.after, ['/app.css'])
     assert.match(actual.canceled, /AbortError/)
     assert.match(actual.again, /AbortError/)
+  })
+
+  // A letter names a stylesheet, commas separate slots. The first two refreshes keep their tails open.
+  for (const [initial, updates, expected] of /** @type {const} */ ([
+    ['b,d', [[1, 'b,ac'], [0, 'dc,ac']], ['d', 'c']],
+    ['b,a,a', [[0, 'd,a,a'], [1, 'd,d,a'], [2, 'd,d,b']], ['d', 'a', 'b']],
+  ])) {
+    await t.test(`without moveBefore rolling back the second slot retains shared styles from ${initial}`, async () => {
+      await openWithoutMoveBefore()
+      const actual = await page.evaluate(async ({ url, initial, updates }) => {
+        const { root, visible, pause, result } = /** @type {NavigationFixture} */ (await import(url))
+        const views = initial.split(',').map((_, i) => `base-${i}`)
+        await root.navigate('/target?id=base&styles=' + initial)
+        await visible(views.join(''))
+        const finish = pause('edit', 'refresh', 0)
+        const fail = pause('edit', 'refresh', 1)
+        const pending = []
+        for (const [index, groups] of updates) {
+          pending[index] = result(root.refreshSlot(index, '?id=edit&styles=' + groups))
+          if (index === 2) await pending[index]
+          views[index] = `edit-updated-${index}`
+          await visible(views.join(''))
+        }
+        fail(new Error('roll back slot 1'))
+        const failure = await pending[1]
+        views[1] = 'base-1'
+        await visible(views.join(''))
+        const css = getComputedStyle(document.documentElement)
+        const active = ['a', 'b', 'c', 'd'].filter(name => css.getPropertyValue('--has-' + name) === '1')
+        finish()
+        await pending[0]
+        const links = [...document.querySelectorAll('link[data-ainess-rsc-style]')]
+          .map(link => link.getAttribute('href'))
+        return { failure, active, links }
+      }, { url: module, initial, updates })
+      assert.match(actual.failure, /roll back slot 1/)
+      assert.deepEqual(actual.active, [...expected].sort())
+      assert.deepEqual(actual.links, expected.map(name => `/${name}.css`))
+    })
+  }
+
+  await t.test('a successful peer refresh releases a refresh waiting on an obsolete stylesheet copy', async () => {
+    await openWithoutMoveBefore()
+    await page.evaluate(async url => {
+      const { root, visible } = /** @type {NavigationFixture} */ (await import(url))
+      await root.navigate('/target?id=base&styles=a,ba')
+      await visible('base-0base-1')
+    }, module)
+    const sheet = await holdStylesheet('/b.css')
+    const clear = page.evaluate(async url => {
+      const { root, result } = /** @type {NavigationFixture} */ (await import(url))
+      return result(root.refreshSlot(0, '?id=clear&styles=,ba', { signal: AbortSignal.timeout(3000) }))
+    }, module)
+    const route = await sheet.requested
+    try {
+      await page.evaluate(async url => {
+        const { root } = /** @type {NavigationFixture} */ (await import(url))
+        await root.refreshSlot(1, '?id=peer&styles=a,c')
+      }, module)
+      assert.equal(await clear, 'ok')
+    } finally {
+      await route.abort()
+    }
+    assert.deepEqual(await displayedPage(), {
+      text: 'clear-updated-0peer-updated-1', links: ['/app.css', '/c.css'], first: '', second: '',
+    })
   })
 })

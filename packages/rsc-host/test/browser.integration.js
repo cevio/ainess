@@ -18,6 +18,7 @@ import { createMicroRscFunctionInvoker, createMicroRscRenderer } from '@ainess/r
 import { startRscWorker } from '@ainess/rsc/worker'
 import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
+import { createElement } from 'react'
 
 const packageRoot = fileURLToPath(new URL('../', import.meta.url))
 const sourceRoot = fileURLToPath(new URL('./fixtures/module/', import.meta.url))
@@ -166,11 +167,21 @@ async function startApplication(builds, assets) {
                 return { viewer: 'member' }
               },
             },
-            pages: ['/', '/compare'].map(path => ({
+            pages: ['/', '/compare', '/sidebar', '/article'].map(path => ({
               path,
-              clientEntry: runtimeOrigin + '/host/hydrate.mjs',
+              layout: path === '/article' ? views => createElement('article', null, views) : undefined,
+              clientEntry: path === '/' || path === '/compare' ? runtimeOrigin + '/host/hydrate.mjs' : '/host/hydrate.mjs',
               importMap,
               resolve(request) {
+                if (path === '/sidebar' || path === '/article') {
+                  const target = request.query.build === 'v2' ? releases[1] : releases[0]
+                  const slots = request.query.peer ? releases : [target]
+                  return { lang: path === '/article' ? 'fr' : 'en', slots: slots.map(({ buildId, name }) => ({
+                    target: { moduleId, buildId, entryId: 'preview' },
+                    input: { title: name, sidebar: buildId },
+                    context: null,
+                  })) }
+                }
                 return {
                   title: path === '/' ? 'Two published releases' : 'Comparison',
                   slots: (path === '/' ? releases : [...releases].reverse()).map(({ buildId, name }) => ({
@@ -193,6 +204,133 @@ async function startApplication(builds, assets) {
   assert.ok(address)
   origin = `http://${host}:${address.port}`
   return { origin, stop: running.stop }
+}
+
+/** @param {import('playwright-core').Browser} browser @param {string} origin @param {string} buildId */
+async function openSidebar(browser, origin, buildId) {
+  const page = await browser.newPage()
+  page.setDefaultTimeout(5_000)
+  await page.addInitScript(() => {
+    window.sampleSidebar = () => {
+      const visible = [...document.querySelectorAll('aside[data-sidebar]')].filter(node =>
+        node.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+      const sidebar = visible.at(-1)
+      if (!sidebar) return { view: '', style: '', position: '', width: 0 }
+      const computed = getComputedStyle(sidebar)
+      return {
+        view: sidebar.getAttribute('data-sidebar') ?? '',
+        style: computed.getPropertyValue('--preview-build').trim(),
+        position: computed.position,
+        width: sidebar.getBoundingClientRect().width,
+      }
+    }
+  })
+  await page.goto(`${origin}/sidebar?build=${buildId}`)
+  await page.locator('form[data-hydrated="true"]').waitFor()
+  return page
+}
+
+/** @param {import('playwright-core').Page} page @param {number} count */
+async function waitForPaints(page, count) {
+  await page.evaluate(async count => {
+    for (let i = 0; i < count; i++) await new Promise(resolve => requestAnimationFrame(resolve))
+  }, count)
+}
+
+/**
+ * @param {import('node:test').TestContext} t
+ * @param {import('playwright-core').Browser} browser
+ * @param {string} origin
+ * @param {string} cssUrl
+ */
+async function checkSidebarFrames(t, browser, origin, cssUrl) {
+  const direct = await openSidebar(browser, origin, 'v2')
+  const expected = await direct.evaluate(() => window.sampleSidebar())
+  await direct.close()
+  assert.deepEqual(expected, { view: 'v2', style: 'v2', position: 'fixed', width: 256 })
+  for (const [method, delayed, target = '/sidebar?build=v2'] of [
+    ['navigate', 'CSS'], ['navigate', 'React commit'],
+    ['refreshSlot', 'CSS'], ['refreshSlot', 'React commit'],
+    ['navigate', 'React commit', '/article?build=v2'],
+    ['navigate', 'React commit', '/sidebar?build=v2&peer=1'],
+  ]) {
+    await t.test(`cold ${method} to ${target} with delayed ${delayed}`, async subtest => {
+      const page = await openSidebar(browser, origin, 'v1')
+      subtest.after(() => page.close())
+      const before = await page.evaluate(() => performance.timeOrigin)
+      const draft = page.getByRole('region', { name: releases[0].name }).getByLabel('Title')
+      if (target.includes('peer')) await draft.fill('preserve this edit')
+      let resumeCss = () => {}
+      const cssGate = new Promise(resolve => { resumeCss = () => resolve(undefined) })
+      if (delayed === 'CSS') {
+        await page.route(cssUrl, async route => {
+          await cssGate
+          await route.continue()
+        })
+      }
+      const cssRequested = page.waitForRequest(cssUrl)
+      const flight = page.waitForResponse(origin + target)
+      await page.evaluate(({ method, delayed, release, target }) => {
+        if (delayed === 'React commit') {
+          // Let the Flight and CSS finish, but suspend the target component in React.
+          let resume = () => {}
+          /** @type {Promise<void>} */
+          const ready = new Promise(resolve => { resume = resolve })
+          window.holdEditor = { release, ready, resume, rendered: false }
+        }
+        window.sidebarFrames = []
+        function sample() {
+          window.sidebarFrames.push(window.sampleSidebar())
+          requestAnimationFrame(sample)
+        }
+        sample()
+        window.sidebarNavigation = method === 'navigate'
+          ? window.rscHost.navigate(target)
+          : window.rscHost.refreshSlot(0, target)
+      }, { method, delayed, release: releases[1].name, target })
+      try {
+        const response = await flight
+        assert.match(response.headers()['content-type'], /^application\/vnd\.ainess\.rsc-navigation\.v1/)
+        assert.equal(response.request().headers()['x-ainess-rsc-slot'], method === 'refreshSlot' ? '0' : undefined)
+        // Older Chromium can leave the DevTools completion event pending for a consumed fetch.
+        await page.waitForFunction(url => performance.getEntriesByName(url, 'resource').some(entry =>
+          entry instanceof PerformanceResourceTiming && entry.initiatorType === 'fetch' && entry.decodedBodySize > 0),
+        response.url())
+        await cssRequested
+        if (delayed === 'React commit') {
+          await page.waitForFunction(async url => {
+            // Delivery must be able to finish while React is still suspended.
+            await window.sidebarNavigation
+            return window.holdEditor?.rendered && Array.from(document.styleSheets).some(sheet => sheet.href === url)
+          }, cssUrl)
+        }
+        await waitForPaints(page, 12)
+      } finally {
+        resumeCss()
+        await page.evaluate(() => {
+          window.holdEditor?.resume()
+          delete window.holdEditor
+        })
+      }
+      await page.evaluate(() => window.sidebarNavigation)
+      await page.waitForFunction(() => {
+        const { view, style } = window.sampleSidebar()
+        return view === 'v2' && style === 'v2'
+      })
+      await waitForPaints(page, 3)
+      const frames = await page.evaluate(() => window.sidebarFrames)
+      assert.equal(await page.evaluate(() => performance.timeOrigin), before)
+      assert.equal(await page.evaluate(() => document.documentElement.lang), target.startsWith('/article') ? 'fr' : 'en')
+      if (target.includes('peer')) assert.equal(await draft.inputValue(), 'preserve this edit')
+      assert.equal(frames[0].view, 'v1')
+      assert.deepEqual(frames.at(-1), expected)
+      const firstTarget = frames.findIndex(frame => frame.view === 'v2')
+      const invalid = frames.filter(({ view, style, position, width }, index) =>
+        view !== (index < firstTarget ? 'v1' : 'v2') || style !== view || position !== 'fixed' || width !== 256)
+      subtest.diagnostic(`${invalid.length} mismatched or blank frames out of ${frames.length}`)
+      assert.equal(invalid.length, 0, JSON.stringify(invalid[0]))
+    })
+  }
 }
 
 test('the public host renders independent builds on one page and invokes their forms', { timeout: 45_000 }, async t => {
@@ -218,7 +356,7 @@ test('the public host renders independent builds on one page and invokes their f
     const root = join(directory, `source-${buildId}`)
     const outputDir = join(directory, `published-${buildId}`)
     await cp(sourceRoot, root, { recursive: true })
-    await appendFile(join(root, 'editor.css'), `\n:root { --preview-build: ${buildId}; }\n`)
+    await appendFile(join(root, 'editor.css'), `\n:root { --preview-build: ${buildId}; --loaded-${buildId}: yes; }\n`)
     await appendFile(join(root, 'editor.css'), ".download-card { background-image: url('./download.css') }\n")
     await writeFile(join(root, 'download.css'), ':root { --download-applied: yes }')
     await writeFile(join(root, 'release.js'), `export const release = ${JSON.stringify(name)}\n`)
@@ -233,8 +371,20 @@ test('the public host renders independent builds on one page and invokes their f
   const dirs = published.map(release => release.directory)
   const assets = await buildBrowserAssets()
 
-  for (const [transport, openBuilds, omitAbortSignalAny] of /** @type {const} */ ([
-    ['Worker', openWorkers, false], ['Micro', openMicro, false], ['Worker without AbortSignal.any', openWorkers, true],
+  await t.test('navigation applies styles on the frame that presents the corresponding view', async subtest => {
+    const app = await startApplication(await openWorkers(subtest, dirs), assets)
+    const css = published[1].manifest.styles?.[0]
+    assert.ok(css)
+    try {
+      await checkSidebarFrames(subtest, browser, app.origin, `${app.origin}/assets/${moduleId}/v2/${css}`)
+    } finally {
+      await app.stop()
+    }
+  })
+
+  for (const [transport, openBuilds, legacyBrowser] of /** @type {const} */ ([
+    ['Worker', openWorkers, false], ['Micro', openMicro, false],
+    ['Worker without AbortSignal.any or moveBefore', openWorkers, true],
   ])) {
     await t.test(transport, async subtest => {
       /** @type {(() => Promise<void>) | undefined} */
@@ -265,7 +415,18 @@ test('the public host renders independent builds on one page and invokes their f
       stopApplication = app.stop
       const page = await browser.newPage()
       closePage = () => page.close()
-      if (omitAbortSignalAny) await page.addInitScript(() => { Reflect.deleteProperty(AbortSignal, 'any') })
+      if (legacyBrowser) await page.addInitScript(() => {
+        Reflect.deleteProperty(AbortSignal, 'any')
+        Reflect.deleteProperty(Element.prototype, 'moveBefore')
+      })
+      const fetchedStyles = new Set()
+      await page.route(app.origin + '/assets/**/*.css', async route => {
+        const url = route.request().url()
+        if (fetchedStyles.has(url)) await waitForPaints(page, 12)
+        fetchedStyles.add(url)
+        const response = await route.fetch()
+        await route.fulfill({ response, headers: { ...response.headers(), 'cache-control': 'no-store' } })
+      })
       await page.route(runtimeOrigin + '/**', route => {
         const path = new URL(route.request().url()).pathname
         const body = path === '/host/hydrate.mjs' ? assets.get(path) : undefined
@@ -302,7 +463,7 @@ test('the public host renders independent builds on one page and invokes their f
       await page.waitForLoadState('load')
       assert.ok(navigation)
       assert.ok(navigation.ok())
-      if (omitAbortSignalAny) {
+      if (legacyBrowser) {
         await page.waitForFunction(() => Boolean(window.rscHost), undefined, { timeout: 5_000 }).catch(error => {
           if (errors.length) assert.fail(errors.join('\n'))
           throw error
@@ -361,10 +522,53 @@ test('the public host renders independent builds on one page and invokes their f
       page.on('response', response => {
         if (new URL(response.url()).pathname === '/compare') navigationResponses.push(response.headers()['content-type'])
       })
+      const capture = await page.evaluateHandle(releases => {
+        const links = () => [...document.head.querySelectorAll('link[data-ainess-rsc-style]')]
+          .filter(link => link instanceof HTMLLinkElement)
+        const initial = links().map(link => ({ link, sheet: link.sheet }))
+        const native = typeof document.head.moveBefore === 'function'
+        let count = 0
+        let invalid = 0
+        let frame = 0
+        function sample() {
+          // Either slot may arrive first. Check the cascade of the slots visible on this frame.
+          const visible = [...document.querySelectorAll('section')].filter(section => section.checkVisibility())
+          const builds = visible.map(section => releases.find(r => r.name === section.getAttribute('aria-label'))?.buildId)
+          const style = getComputedStyle(document.documentElement)
+          count++
+          if (!builds.length || builds.some(id => !style.getPropertyValue('--loaded-' + id).trim()) ||
+            style.getPropertyValue('--preview-build').trim() !== builds.at(-1)) invalid++
+          frame = requestAnimationFrame(sample)
+        }
+        sample()
+        return () => {
+          cancelAnimationFrame(frame)
+          const final = links()
+          const retained = initial.reverse().every(({ link, sheet }, i) => final[i] === link && link.sheet === sheet)
+          return { count, invalid, native, retained, links: final.length }
+        }
+      }, releases)
       await page.evaluate(async () => {
         await window.rscHost.navigate('/compare?label=Compare')
       })
       await page.getByText('Compare Second release').waitFor()
+      await page.getByText('Compare First release').waitFor()
+      await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--loaded-v2').trim())
+      await waitForPaints(page, 3)
+      const reversal = await capture.evaluate(finish => finish())
+      await capture.dispose()
+      const requests = requested.filter(url => url.endsWith('.css'))
+      subtest.diagnostic(`Reversal: ${reversal.invalid}/${reversal.count} invalid frames, ${requests.length} CSS requests`)
+      assert.equal(reversal.invalid, 0)
+      assert.equal(reversal.links, 2)
+      if (legacyBrowser) assert.equal(reversal.native, false)
+      if (reversal.native && Number.parseInt(browser.version()) >= 154) {
+        assert.ok(reversal.retained)
+        assert.equal(requests.length, 2)
+      } else {
+        assert.equal(requests.length, 3)
+        assert.ok(requests[2].includes('/v2/'))
+      }
       assert.equal(await page.title(), 'Comparison')
       assert.equal(await winningBuild(), 'v1', 'The target page reverses the two published stylesheets')
       assert.equal(await downloadStyle(), '', 'Navigation loads only declared stylesheets')
@@ -421,7 +625,7 @@ test('the public host renders independent builds on one page and invokes their f
       })
       assert.equal(stale.status, 404)
       await stale.body?.cancel()
-      if (omitAbortSignalAny) {
+      if (legacyBrowser) {
         await page.evaluate(() => window.rscHost.unmount())
         assert.equal(await page.locator('#ainess-rsc-root').textContent(), '')
       }

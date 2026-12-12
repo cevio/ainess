@@ -1,1 +1,3 @@
 .preview-save { font-weight: 700; }
+aside[data-sidebar] { position: fixed; width: 256px; }
+html:lang(fr) aside[data-sidebar="v1"] { width: 128px; }

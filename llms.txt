@@ -55,6 +55,7 @@
 - [从 Controller TSX 构建并启动两页网站](skills/ainess/references/rsc-client.md)
 - [将 Controller RSC 页面接入现有 HTTP 和 Next 监听器](packages/framework/README.md#在同一端口接入-rsc)
 - [用应用路由器切换 RSC 页面与刷新单个区块](skills/ainess/references/rsc-host.md#接入浏览器路由)
+- [RSC 区块样式的加载、提交时机和失败回滚](packages/rsc-host/README.md#样式何时生效)
 - [在 Next.js 页面内嵌多个独立 RSC 构建](skills/ainess/references/rsc-next.md)
 - [用同一份 WebSocket 路由独立监听或挂载到 HTTP](skills/ainess/references/websocket.md#运行两种入口)
 - [用 .ws 文件装配端点、调用方法与上传流](skills/ainess/references/websocket.md#按文件装配命名端点)

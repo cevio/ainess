@@ -21,7 +21,7 @@ export interface RscHostPagePayload {
   readonly hasComponentScripts?: true
 }
 
-export function composePage(views: readonly ReactNode[], layout?: RscHostLayout): ReactNode {
-  const slots = views.map((view, index) => createElement(Suspense, { key: index, fallback: null }, view))
+export function composePage(views: readonly ReactNode[], layout?: RscHostLayout, fallback: ReactNode = null): ReactNode {
+  const slots = views.map((view, index) => createElement(Suspense, { key: index, fallback }, view))
   return layout ? layout(slots) : slots
 }

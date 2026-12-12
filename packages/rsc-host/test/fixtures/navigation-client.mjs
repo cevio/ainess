@@ -31,10 +31,13 @@ window.fetch = async (input, init) => {
   const signal = init?.signal ?? new AbortController().signal
   const selected = new Headers(init?.headers).get(rscSlotHeader)
   requests.push(`${url.pathname}${url.search}:${selected ?? 'page'}`)
-  const totalSlots = url.pathname === '/empty' ? 0 : 2
+  const cascade = url.pathname === '/cascade'
+  const groups = url.searchParams.get('styles')?.split(',')
+  const totalSlots = groups?.length ?? (url.pathname === '/empty' ? 0 : cascade ? 1 : 2)
   const slots = selected === null ? Array.from({ length: totalSlots }, (_, index) => index) : [Number(selected)]
   const kind = selected === null ? 'page' : 'refresh'
   const view = selected === null ? label : label + '-updated'
+  const reverse = url.searchParams.has('reverse')
   /** @param {number} slot @param {'first' | 'tail'} phase */
   const takeGate = (slot, phase) => {
     const key = JSON.stringify([label, kind, slot, phase])
@@ -44,17 +47,31 @@ window.fetch = async (input, init) => {
   }
   const metadata = {
     mode: /** @type {const} */ ('development'), title: label, page: url.pathname, clientEntry: '/browser.js',
-    lang: 'en', builds: [], slots, totalSlots, slotStyles: slots.map(index => [`/${view}-${index}.css`]),
+    lang: 'en', builds: [], slots, totalSlots,
+    slotStyles: slots.map(index => {
+      if (groups) return [...groups[index]].map(name => `/${name}.css`)
+      if (cascade) return reverse ? ['/b-0.css', '/a-0.css'] : ['/a-0.css', '/b-0.css']
+      if (url.pathname === '/shared-order') {
+        if (index === 1) return ['/b-0.css', '/a-0.css']
+        return selected === null ? ['/a-0.css'] : []
+      }
+      if (url.pathname === '/plain') return []
+      const style = `/${view}-${reverse ? 1 - index : index}.css`
+      return url.pathname === '/form' ? ['/shared.css', style] : [style]
+    }),
   }
   const stream = encodeRscNavigation(metadata, slots.map(index => {
     const first = takeGate(index, 'first')
     const tail = takeGate(index, 'tail')
+    const model = url.pathname === '/form' && index === 1
+      ? ['$', 'input', null, { defaultValue: view }]
+      : `${reverse && !cascade ? 'reverse' : view}-${index}`
     return async () => ({
       flight: (async function* () {
         first?.enter()
         const openingError = await first?.ready
         if (openingError) throw openingError
-        yield new TextEncoder().encode(`0:${JSON.stringify(`${view}-${index}`)}\n`)
+        yield new TextEncoder().encode(`0:${JSON.stringify(model)}\n`)
         tail?.enter()
         const closingError = await tail?.ready
         if (closingError) throw closingError

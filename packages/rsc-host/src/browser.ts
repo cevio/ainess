@@ -5,6 +5,7 @@ import { createAbortScope, waitForSignal } from '@ainess/runtime'
 import { hydrateRoot, type HydrationOptions } from 'react-dom/client'
 import { createRscNavigationImportMaps } from './browser-import-maps.js'
 import { attachRscHostNavigation, type RscHostBrowserRoot, type RscHostNavigationPage } from './browser-navigation.js'
+import { styledPage } from './browser-styles.js'
 import type { ReceivedRscNavigationMetadata } from './navigation-shape.js'
 import {
   composePage, pagePayloadId, pageRootId, type RscHostLayout, type RscHostPagePayload,
@@ -73,7 +74,7 @@ export async function hydrateRscHostPage(options: RscHostHydrationOptions = {}):
     signal.throwIfAborted()
     const content = composePage(views, layout)
     signal.throwIfAborted()
-    const hydrated = hydrateRoot(root, content, { onRecoverableError })
+    const hydrated = hydrateRoot(root, styledPage(content), { onRecoverableError })
     return attachRscHostNavigation({
       root: hydrated, document, lifetime, signal, disposeScope: scope?.dispose, applyImportMap,
       layout: resolveLayout, decode: decoder,

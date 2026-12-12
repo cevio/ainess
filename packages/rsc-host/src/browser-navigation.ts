@@ -2,9 +2,10 @@ import { createAbortScope, waitForSignal } from '@ainess/runtime'
 import { startTransition, type ReactNode } from 'react'
 import type { Root } from 'react-dom/client'
 import type { createRscNavigationImportMaps } from './browser-import-maps.js'
+import { ownedStyles, styledPage, type PreparedStyles } from './browser-styles.js'
 import { decodeRscNavigation } from './navigation-stream.js'
 import { rscNavigationMediaType, rscSlotHeader, type ReceivedRscNavigationMetadata } from './navigation-shape.js'
-import { composePage, hostStyleAttribute, type RscHostLayout } from './page-shape.js'
+import { composePage, type RscHostLayout } from './page-shape.js'
 
 export interface RscHostNavigationPage {
   readonly path: string
@@ -39,63 +40,22 @@ interface BrowserNavigationOptions {
   decode(metadata: ReceivedRscNavigationMetadata): (stream: ReadableStream<Uint8Array>) => PromiseLike<ReactNode>
 }
 
-function ownedStyles(document: Document) {
-  const links = new Map<string, HTMLLinkElement>()
-  let last: HTMLLinkElement | undefined
-  for (const link of document.head.querySelectorAll<HTMLLinkElement>(`link[rel="stylesheet"][${hostStyleAttribute}]`)) {
-    const path = link.getAttribute('href')
-    if (path) {
-      links.set(path, link)
-      last = link
-    }
-  }
-  const end = document.createComment('ainess-rsc-styles')
-  document.head.insertBefore(end, last?.nextSibling ?? null)
-  function sync(paths: ReadonlySet<string>) {
-    for (const [path, link] of links) {
-      if (paths.has(path)) continue
-      link.remove()
-      links.delete(path)
-    }
-    // Match a fresh document's cascade without moving application-owned stylesheets.
-    let next: ChildNode = end
-    for (const path of [...paths].reverse()) {
-      let link = links.get(path)
-      if (!link) {
-        link = document.createElement('link')
-        link.rel = 'stylesheet'
-        link.setAttribute(hostStyleAttribute, '')
-        link.href = path
-        links.set(path, link)
-        next.before(link)
-      } else if (link.nextSibling !== next && !(link.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING)) {
-        next.before(link)
-      }
-      next = link
-    }
-  }
-  return {
-    sync,
-    dispose() {
-      sync(new Set())
-      end.remove()
-    },
-  }
-}
-
 interface SlotValue {
   readonly view: ReactNode
   readonly styles: readonly string[]
 }
 
-interface SlotRefresh {
+interface Update {
   readonly controller: AbortController
+  readonly styles: Map<number, PreparedStyles>
+}
+
+interface SlotRefresh extends Update {
   preview?: SlotValue
 }
 
-interface PageNavigation {
-  readonly controller: AbortController
-  readonly refreshed: Set<number>
+interface PageNavigation extends Update {
+  readonly before: BrowserPage
   shown: boolean
 }
 
@@ -112,15 +72,48 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
   const stylesheets = ownedStyles(document)
   const unmount = root.unmount.bind(root)
   const refreshes = new Map<number, SlotRefresh>()
+  const orderWaiters = new Set<() => void>()
   let navigation: PageNavigation | undefined
   let current = initial
   let title = initial.title
   let lang = initial.lang
   let renderRevision = 0
 
+  function invalidateOrder() {
+    for (const wake of orderWaiters) wake()
+    orderWaiters.clear()
+  }
+
+  // React can still be showing an earlier commit. In addition to its active links, keep
+  // prepared styles and the underlying pages that a cancelled transition can restore.
+  function pruneStyles() {
+    invalidateOrder()
+    if (lifetime.signal.aborted) return
+    const needed = stylesheets.select(current.slotStyles.flat())
+    function include(update: Update) {
+      for (const { sheets } of update.styles.values()) {
+        for (const sheet of sheets) needed.add(sheet)
+      }
+    }
+    if (navigation) {
+      for (const sheet of stylesheets.select(navigation.before.slotStyles.flat())) needed.add(sheet)
+      include(navigation)
+    }
+    const previews: (readonly string[])[] = []
+    for (const refresh of refreshes.values()) {
+      include(refresh)
+      if (!stylesheets.movable && refresh.preview) previews.push(refresh.preview.styles)
+    }
+    // Overlapping previews can settle in either order. Intermediate combinations may
+    // need different positions of a shared URL than the current and staged pages.
+    const rollbackPaths = previews.length > 1 ? new Set([...current.slotStyles, ...previews].flat()) : undefined
+    stylesheets.prune(needed, rollbackPaths)
+  }
+
   // The page retains the latest underlying slot values while incomplete refreshes are shown on top.
   function render() {
     if (lifetime.signal.aborted) return
+    invalidateOrder()
     const revision = ++renderRevision
     const views = [...current.views]
     const styles = new Set<string>()
@@ -129,20 +122,28 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
       if (preview) views[index] = preview.view
       for (const path of preview?.styles ?? current.slotStyles[index]) styles.add(path)
     }
-    const content = composePage(views, current.layout)
+    // A newly mounted Suspense boundary can commit its empty fallback even in a transition.
+    // Suspend the fallback itself so only the slot becoming ready can reveal the new layout.
+    const content = composePage(views, current.layout, new Promise<never>(() => {}))
     // The layout can cancel an update and synchronously render the restored page.
     if (revision !== renderRevision || lifetime.signal.aborted) return
-    stylesheets.sync(styles)
     if (current.title !== title) {
       title = current.title
       document.title = title
     }
-    if (current.lang !== lang) {
-      lang = current.lang
-      if (lang === null) document.documentElement.removeAttribute('lang')
-      else document.documentElement.lang = lang
-    }
-    startTransition(() => root.render(content))
+    const target = stylesheets.stage(styles)
+    const language = current.lang
+    const page = styledPage(content, () => {
+      // :lang() selectors change the cascade even when the stylesheet URLs are unchanged.
+      if (language !== lang) {
+        lang = language
+        if (lang === null) document.documentElement.removeAttribute('lang')
+        else document.documentElement.lang = lang
+      }
+      stylesheets.commit(target)
+      pruneStyles()
+    })
+    startTransition(() => root.render(page))
   }
 
   function cancelRefreshes(reason?: unknown) {
@@ -162,8 +163,13 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
     return url
   }
 
+  function orderWithSlot(index: number, paths: readonly string[]) {
+    return current.slotStyles.map((existing, i) =>
+      i === index ? { paths } : { paths: existing, preview: refreshes.get(i)?.preview?.styles })
+  }
+
   async function receive(
-    url: URL, slot: number | 'page', before: BrowserPage, signal: AbortSignal,
+    url: URL, slot: number | 'page', before: BrowserPage, signal: AbortSignal, update: Update,
     prepare: (metadata: ReceivedRscNavigationMetadata) => (index: number, value: SlotValue) => void,
   ) {
     const headers = new Headers({ Accept: rscNavigationMediaType })
@@ -187,12 +193,37 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
     })
     signal.throwIfAborted()
     const accept = prepare(metadata)
-    await Promise.all([completed, ...views.map(async (pending, i) => {
-      const view = await pending
-      signal.throwIfAborted()
-      accept(metadata.slots[i], { view, styles: metadata.slotStyles[i] })
-    })])
-    signal.throwIfAborted()
+    const prepared = stylesheets.prepare(metadata.slotStyles,
+      slot === 'page' ? undefined : () => orderWithSlot(slot, metadata.slotStyles[0]))
+    const deliveries = views.map(async (pending, i) => {
+      const index = metadata.slots[i]
+      const paths = metadata.slotStyles[i]
+      const styles = prepared[i]
+      update.styles.set(index, styles)
+      let ready = styles.ready
+      for (;;) {
+        const delivery = Promise.all([pending, ready])
+        // Even the first copy requested from metadata can become obsolete while it loads.
+        const result = !stylesheets.movable && ready
+          ? await Promise.race([delivery, new Promise<void>(resolve => orderWaiters.add(resolve))])
+          : await delivery
+        signal.throwIfAborted()
+        if (!update.styles.has(index)) {
+          await pending
+          return
+        }
+        if (!stylesheets.movable) {
+          const visible = slot === 'page' && !navigation?.shown ? [{ paths }] : orderWithSlot(index, paths)
+          ready = styles.waitForOrder(visible)
+          if (ready) continue
+        }
+        if (!result) continue
+        update.styles.delete(index)
+        accept(index, { view: result[0], styles: paths })
+        return
+      }
+    })
+    await waitForSignal(Promise.all([completed, ...deliveries]), signal)
   }
 
   async function navigate(destination: string | URL, { signal: caller }: { signal?: AbortSignal } = {}) {
@@ -201,7 +232,7 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
     if (cancelRefreshes()) render()
     const before = current
     const controller = new AbortController()
-    const operation: PageNavigation = { controller, refreshed: new Set(), shown: false }
+    const operation: PageNavigation = { controller, before, styles: new Map(), shown: false }
     navigation = operation
     const { signal, dispose } = createAbortScope([controller.signal, rootSignal, ...(caller ? [caller] : [])])
     const rollback = () => {
@@ -214,12 +245,12 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
     }
     signal.addEventListener('abort', rollback, { once: true })
     try {
-      await receive(url, 'page', before, signal, metadata => {
+      await receive(url, 'page', before, signal, operation, metadata => {
         const layout = options.layout({ path: metadata.page, url, clientEntry: metadata.clientEntry })
         signal.throwIfAborted()
         const page: BrowserPage = {
           url, path: metadata.page, layout,
-          views: Array.from({ length: metadata.totalSlots }, () => null), slotStyles: metadata.slotStyles,
+          views: metadata.slots.map(() => null), slotStyles: metadata.slots.map(() => []),
           title: metadata.title ?? '', lang: metadata.lang ?? null,
         }
         if (!metadata.totalSlots) {
@@ -228,7 +259,6 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
           render()
         }
         return (index, value) => {
-          if (operation.refreshed.has(index)) return
           current = withSlot(operation.shown ? current : page, index, value)
           operation.shown = true
           if (!refreshes.get(index)?.preview) render()
@@ -242,6 +272,7 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
       signal.removeEventListener('abort', rollback)
       dispose()
       if (navigation === operation) navigation = undefined
+      pruneStyles()
     }
   }
 
@@ -255,7 +286,7 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
     if (navigation && !navigation.shown) navigation.controller.abort()
     refreshes.get(index)?.controller.abort()
     const controller = new AbortController()
-    const refresh: SlotRefresh = { controller }
+    const refresh: SlotRefresh = { controller, styles: new Map() }
     refreshes.set(index, refresh)
     const { signal, dispose } = createAbortScope([controller.signal, rootSignal, ...(caller ? [caller] : [])])
     const rollback = () => {
@@ -265,14 +296,15 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
     }
     signal.addEventListener('abort', rollback, { once: true })
     try {
-      await receive(url, index, current, signal, () => (_index, value) => {
+      await receive(url, index, current, signal, refresh, () => (_index, value) => {
         refresh.preview = value
         render()
       })
       signal.throwIfAborted()
       // A single-slot response is validated before decoding and yields exactly one slot value.
       current = withSlot(current, index, refresh.preview!)
-      navigation?.refreshed.add(index)
+      navigation?.styles.get(index)?.skip()
+      navigation?.styles.delete(index)
     } catch (error) {
       controller.abort(error)
       throw error
@@ -280,6 +312,7 @@ export function attachRscHostNavigation(options: BrowserNavigationOptions): RscH
       signal.removeEventListener('abort', rollback)
       dispose()
       if (refreshes.get(index) === refresh) refreshes.delete(index)
+      pruneStyles()
     }
   }
 
