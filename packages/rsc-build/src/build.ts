@@ -7,6 +7,7 @@ import { isAbortFromSignal } from '@ainess/runtime/abort'
 import type { BuildOptions, Metafile, Plugin } from 'esbuild'
 import { buildWithSignal } from './esbuild.js'
 import { nodeExternalRequires } from './node-esm.js'
+import { bundleBrowser, clientOwners, type ClientOwners } from './production.js'
 import { publishRscArtifact } from './publish.js'
 import { createSources } from './sources.js'
 import { rscStyles } from './styles.js'
@@ -152,6 +153,7 @@ async function compileClients(
   nodeEnv: string,
   { browserSharedModules, retainSsrCssAssets, signal }: Pick<BuildRscModuleOptions,
     'browserSharedModules' | 'retainSsrCssAssets' | 'signal'>,
+  owners?: ClientOwners,
 ) {
   const dir = join(staging, target)
   const platform = target === 'ssr' ? 'node' : 'browser'
@@ -170,21 +172,26 @@ async function compileClients(
     target: platform === 'node' ? 'node22' : 'es2023',
     jsx: 'automatic',
     define: { 'process.env.NODE_ENV': JSON.stringify(nodeEnv) },
-    write: !pruneSsrCss,
+    // Keep local CSS identifiers identical to SSR. Minify JS identifiers only after extracting styles.
+    minifySyntax: !!owners,
+    minifyWhitespace: !!owners,
+    write: !pruneSsrCss && !owners,
     metafile: true,
     external: platform === 'node' ? serverExternal : browserExternal,
     plugins: platform === 'node' ? [nodeExternalRequires(), ...plugins] : plugins,
   }, signal)
-  // esbuild must process CSS modules in both targets to produce identical class names.
+  const outputs = clientOutputs(root, dir, result.metafile, entries)
   const excluded = pruneSsrCss ? omitSsrCssOutputs(result.metafile.outputs) : new Set<string>()
   if (result.outputFiles) {
-    for (const file of result.outputFiles) {
-      if (excluded.has(fromRoot(root, file.path))) continue
+    const files = owners
+      ? await bundleBrowser(dir, outputs, owners, result.outputFiles, result.metafile.outputs, signal)
+      : result.outputFiles.filter(file => !excluded.has(fromRoot(root, file.path)))
+    for (const file of files) {
       await mkdir(dirname(file.path), { recursive: true })
       await writeFile(file.path, file.contents, { signal })
     }
+    if (owners) return { entry: 'browser/index.mjs', outputs, files: files.map(file => fromRoot(staging, file.path)) }
   }
-  const outputs = clientOutputs(root, dir, result.metafile, entries)
   const loader = outputs.map(({ entry, file }) => `${JSON.stringify(entry.id)}: () => import(${JSON.stringify(`./${file}`)})`)
   await mkdir(dir, { recursive: true })
   await writeFile(join(dir, 'index.mjs'), `export const clientModules = {${loader.join(',\n')}}\n`)
@@ -298,9 +305,10 @@ export async function buildRscModule(options: BuildRscModuleOptions) {
 
     const refs = [...clients.values()].sort((left, right) => left.id.localeCompare(right.id))
     const clientPlugins = [sources(), rscStyles(root, options.moduleId, options.buildId, options.signal)]
+    const owners = nodeEnv === 'production' ? clientOwners(root, initial.metafile.inputs, imports) : undefined
     const [ssrBuild, browserBuild] = await Promise.allSettled([
       compileClients(root, staging, 'ssr', refs, clientPlugins, nodeEnv, options),
-      compileClients(root, staging, 'browser', refs, clientPlugins, nodeEnv, options),
+      compileClients(root, staging, 'browser', refs, clientPlugins, nodeEnv, options, owners),
     ])
     if (ssrBuild.status === 'rejected' && browserBuild.status === 'rejected') {
       const signal = options.signal

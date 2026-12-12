@@ -6,6 +6,8 @@
 
 构建生产版本时使用 `NODE_ENV=production`。客户端组件及其打包依赖在 SSR 与浏览器两份产物中共用构建时的 `NODE_ENV`，未设置时默认为 `development`。服务端组件和 Server Functions 可以读取运行进程的环境。
 
+仅生产构建默认压缩浏览器 JS、索引和生成的 CSS，按服务端入口合并可安全一起加载的客户端组件。同组引用共享一次动态导入，成功后复用结果，失败后索引允许下次调用重新导入。索引包含全构建的引用，按需加载各页实现。条件渲染的组件可能同包下载，用 `import()` 明确延迟加载。初始化副作用、多个入口共用的源文件和不同的外置依赖可能限制合并。使用清单的 `targets.browser` 与公开文件路径，避免按引用 ID 推测文件名。生产构建会在内存中再次打包浏览器 JS，HTTP 压缩由部署层配置。
+
 示例应用提供 `@ainess/rsc-build`、`@ainess/rsc`、`react`、`react-dom` 和 `react-server-dom-webpack`。在应用目录创建 `listing.jsx`。
 
 ```jsx
@@ -112,4 +114,4 @@ export default function TitleForm({ submit }) {
 
 将构建选项作为 ESM 配置的默认导出后，可以运行 `ainess-rsc build ./rsc.config.mjs`。CLI 内的 `root` 以配置文件目录为基准，省略时使用配置文件目录。运行 `ainess-rsc verify ./artifacts/first` 检查实际文件。两个命令成功时在标准输出打印清单 JSON，构建和校验接收进程取消信号。
 
-在 Ainess 源码工作区构建后，运行 `node --test 'packages/rsc-build/test/*.test.js'` 验证构建和 CLI。`node --test packages/rsc-build/test/browser.integration.js` 使用已安装的 Chrome 或 Playwright Chromium 验证 SSR 和水合，也可以用 `AINESS_TEST_CHROMIUM_EXECUTABLE` 指定浏览器路径。设置 `NODE_ENV=production` 验证生产 Flight 编解码。
+在 Ainess 源码工作区构建后，运行 `node --test 'packages/rsc-build/test/*.test.js'` 验证构建和 CLI。`pnpm --filter @ainess/rsc-build test:integration` 使用本机 Chrome 或 Playwright Chromium 验证 SSR、水合和各页实际请求，可以用 `AINESS_TEST_CHROMIUM_EXECUTABLE` 指定浏览器路径。设置 `NODE_ENV=production` 验证生产 Flight 编解码。运行 `NODE_ENV=production AINESS_RSC_BUILD_BENCHMARK=1 node --test packages/rsc-build/test/production.integration.js`，记录冷加载 JS 请求数、原始字节和五轮固定延迟下首次点击更新计数的中位耗时。

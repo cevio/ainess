@@ -159,14 +159,14 @@ test('a browser shared-module list matches exact imports and leaves standalone a
       return (await Promise.all(modules.map(({ path }) => readFile(join(outputDir, path), 'utf8')))).join('\n')
     }))
     const [browser, ssr] = bundles
-    const serverImport = /from ["']react-dom\/server\.browser["']/
+    const serverImport = /from\s*["']react-dom\/server\.browser["']/
     assert.match(ssr, serverImport)
-    assert.match(browser, /from ["']react\/jsx-runtime["']/)
+    assert.match(browser, /from\s*["']react\/jsx-runtime["']/)
     if (buildId === 'standalone') assert.match(browser, serverImport)
     else {
       assert.doesNotMatch(browser, serverImport)
-      assert.match(browser, /from ["']react["']/)
-      assert.match(browser, /from ["']react-dom["']/)
+      assert.match(browser, /from\s*["']react["']/)
+      assert.match(browser, /from\s*["']react-dom["']/)
     }
   }
 })

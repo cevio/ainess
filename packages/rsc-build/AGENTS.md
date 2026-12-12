@@ -13,9 +13,13 @@
 - 浏览器目标从宿主的 ESM 映射取得共享模块。`browserSharedModules` 为组合构建器提供浏览器专用的精确名单，ESM 导入和 `require()` 转接复用同一份匹配规则，省略时采用默认 React 包及子路径外置策略。
 - 使用精确名单时，CommonJS 转接返回 ESM 命名空间。宿主可显式导出 `'module.exports'` 来提供原 CommonJS 值。
 - 客户端组件的 SSR 与浏览器编译共用构建启动时的 `NODE_ENV`，缺省值为 `development`。测试通过两端索引检查组件与依赖的环境分支，并以生产模式验证实际水合。服务端入口保留运行时的环境读取。
+- 仅在 `NODE_ENV=production` 时优化浏览器产物。首次编译决定外置依赖、逐引用导出和有序的入口样式，压缩 CSS 时保留局部名称。生产流程只对内存中的浏览器 ESM 重新打包并压缩索引，最终发布的文件决定清单、字节数和摘要。
+- 以服务端入口和动态导入子树划分客户端引用。仅合并能确认属于同一入口、顶层声明无副作用且初始化依赖一致的模块。保留动态导入目标及其依赖的延迟加载、构建内共享实例、同名导出和实时绑定。消除空文件和纯转发时须同时处理索引、动态引用和许可声明。
+- 浏览器索引在组内共享动态导入，成功后复用结果，失败后释放该次 Promise。生成的导出记录保留空原型和只读的实时绑定。跨页共用同一动态服务端模块时仍须区分页面归属。
 - 客户端 CSS 使用 esbuild 解析导入、组合和局部名称。局部名称绑定模块 ID、构建 ID 和根相对源路径，SSR 和浏览器使用同一身份。CSS 中的相对资源写入产物，浏览器文件进入公开清单。宿主 URL 由浏览器解析。新构建从浏览器 JS 入口的 `cssBundle` 元数据生成有序去重的 `manifest.styles`，无入口样式时写入空数组。
 - SSR 默认保留 JavaScript 可达的文件，浏览器产物继续提供样式及关联资产。依赖动态访问旧私有 SSR 文件布局的应用可设置 `retainSsrCssAssets`。
 - 在目标旁生成本次独有的暂存目录。编译成功后按 `@ainess/rsc/manifest` 生成并校验清单，再原子发布。独立构建和网站构建复用 `@ainess/rsc-build/publish`，各自提供父目录、构建回调和错误策略。预检发现已有目标时调用 `outputExists`，并发提交失败时保留 `rename` 错误。并发、取消或失败只清理本次暂存目录。
 - 发布函数传播构建和文件操作的原始失败。通过 `@ainess/runtime/abort` 识别调用信号导致的取消，并传播 `signal.reason`。
 - 编译器依赖 esbuild 和 Oxc，产物契约由 `@ainess/rsc` 提供。React 及运行时版本与产物的部署方匹配。
 - 包级测试覆盖 CLI、纯服务端与交互构建、发布并发和取消。浏览器集成测试用两个独立构建验证 Worker、真实 Registry/Micro、SSR、水合、Server Functions 表单、样式及异步 Flight。
+- 生产拆包使用 `test/production.test.js` 和 `test/production.integration.js` 验证。按[验证步骤](README.md#验证)运行两种环境和宿主集成，性能对照使用 `AINESS_RSC_BUILD_BENCHMARK=1`，分开记录原始字节、请求数和交互时间。

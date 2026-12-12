@@ -41,6 +41,18 @@ const manifest = await buildRscModule({
 
 SSR 继续编译 CSS Modules 以保留相同的局部名称，默认发布 SSR JavaScript 可达的文件，浏览器仍发布样式和 CSS 引用的公开资源。若现有 Node 代码用动态路径读取旧构建的私有 `ssr/` 样式副本或 CSS 资源，设置 `retainSsrCssAssets: true` 沿用旧布局。
 
+## 生产浏览器产物
+
+在运行 `buildRscModule()` 的进程中设置 `NODE_ENV=production`，或运行 `NODE_ENV=production ainess-rsc build ./rsc.config.mjs`。两种入口都自动压缩浏览器索引、组件、共享代码、动态导入的 JS 和构建生成的 CSS，保留许可声明与 CSS Modules 局部名称。其他环境保留可读产物和逐引用入口。更改运行期环境不会改写已发布的构建。
+
+构建器按服务端入口的静态依赖关系合并可以一起初始化的客户端组件。一个文件可以提供多个 Flight 引用，每个引用仍有独立的导出集合，同名导出和实时绑定保持有效。索引包含整个构建的引用信息，页面首次访问时按引用加载实现。新增其他页面可能增大索引。
+
+同组引用共用一次动态导入。加载成功后，后续引用复用结果。加载失败时，正在等待的调用收到同一个错误，索引释放失败的 Promise，后续调用可以再次发起导入。浏览器自身的模块缓存仍然生效。
+
+- 同一个入口下，条件渲染的组件可能一起下载。需要明确延后下载的功能使用 `import()`。带初始化副作用的模块、不同的外置依赖和动态导入边界会限制合并。
+- 多个入口通过同一服务端文件或重导出间接引用组件时，构建器保守地保留独立入口。构建内的共享依赖仍复用同一实例。实际文件数取决于依赖图。
+- 生产构建在内存中再次打包浏览器 JS，增加构建期工作和内存占用。宿主仍通过 `manifest.targets.browser` 加载索引、按 `manifest.styles` 加载样式，并按清单公开资源。不要根据引用 ID 拼接文件名。清单记录最终文件的字节数和 SHA-256。HTTP 压缩与缓存策略由资源服务或部署层设置。
+
 ## 源码文件
 
 通过 `entries` 明确选择源码文件和导出名，依赖图按导入解析。下列三个源文件对应上面的构建配置。
@@ -127,4 +139,20 @@ await build({
 
 ## 验证
 
-构建工作区后运行 `node --test 'packages/rsc-build/test/*.test.js'`。运行 `node --test packages/rsc-build/test/browser.integration.js` 验证真实浏览器接入。可以用 `AINESS_TEST_CHROMIUM_EXECUTABLE` 提供 Chromium 或 Chrome 的可执行文件路径。用 `NODE_ENV=production` 运行相同测试可以覆盖生产 Flight 编解码。
+在工作区根目录执行以下命令。集成测试使用本机 Chrome 或 Playwright Chromium，可用 `AINESS_TEST_CHROMIUM_EXECUTABLE` 指定可执行文件路径。
+
+```sh
+pnpm build
+node --test 'packages/rsc-build/test/*.test.js'
+pnpm --filter @ainess/rsc-build test:integration
+NODE_ENV=production pnpm --filter @ainess/rsc-build test:integration
+NODE_ENV=production pnpm --filter @ainess/rsc-host test:integration
+```
+
+`production.integration.js` 通过真实 Worker、Flight 和浏览器验证 5 个组件、50 个组件、两页各 5 和 45 个组件的冷加载，以及共享状态和按需交互。统计当前构建 `browser/` 下实际请求的 `.mjs`，包括索引、共享文件和预加载。字节数取响应正文原始大小，排除请求头、响应头、宿主运行时、Flight 和 CSS。
+
+用下列命令对比同一环境下的构建器版本。交互样例在 50 个小组件之外增加一个计数按钮，使用五个新浏览器上下文，设置 150 ms 网络延迟且不限制带宽。测试输出请求数、总字节、索引字节、构建内最长请求发起链的层数，以及从导航开始到首次点击更新计数的耗时和中位数。耗时只用于对照，不作为测试阈值。
+
+```sh
+NODE_ENV=production AINESS_RSC_BUILD_BENCHMARK=1 node --test packages/rsc-build/test/production.integration.js
+```
