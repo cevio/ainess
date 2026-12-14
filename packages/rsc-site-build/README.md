@@ -37,6 +37,8 @@ await buildWeb({
 
 构建返回的 `WebManifest` 同时写入 `web-manifest.json`。产物包含 Controller ESM、命名 RSC 入口、服务端布局、浏览器水合入口和共享 React。站点用同一份模块名单生成 import map 并配置 RSC 浏览器编译。React Compiler 生成的客户端组件通过 `react/compiler-runtime` 与布局共用同一份 React 实例。生成的共享入口用 `'module.exports'` 让 CommonJS 依赖取得该入口默认导出的同一个原生模块对象。其他浏览器依赖按浏览器条件解析并随客户端组件打包，例如 `react-dom/server` 的浏览器实现。
 
+构建时设置 `NODE_ENV=production`，`buildWeb()` 会对 `client/` 下的水合入口、布局、共享 React 和动态分片执行 esbuild 的 `minify`。写入的 `.js` 文件会精简语法、去掉多余空白并缩短局部标识符，保留公开导出和许可声明。页面的 `rsc/browser/` 产物遵循 [RSC 生产构建规则](../rsc-build/README.md#生产浏览器产物)。其他环境保留可读代码。`publicDir` 中的文件始终原样复制。
+
 Controller 和服务端布局都可导入本地 CommonJS 辅助模块。辅助模块用字符串字面量 `require()` 引用外部依赖或 Node 内置模块时，生成的 Node ESM 产物使用原生 `require` 条件加载。应用在部署目录中提供外部依赖。 [Node ESM 组合构建](../rsc-build/README.md#为构建器保留-node-的-commonjs-加载)
 
 若应用提供 `public/`，其中的文件按根相对路径公开。文件 URL 支持用 `encodeURIComponent()` 逐段编码空格、中文等字符。默认 HTTP 路由配置下，文件名中的分号用字面形式，`%3B` 由 HTTP 路由按原有规则处理。构建拒绝文件路径中的 `*`、`?`、`#`，`/_ainess/` 用于框架资源。RSC 构建自身的模块与样式由 RSC 清单控制。
@@ -102,4 +104,4 @@ node --test 'packages/rsc-site-build/test/*.test.js'
 pnpm --filter @ainess/rsc-client run test:integration
 ```
 
-构建测试从公开入口验证 Controller 静态识别、错误诊断、取消和发布，运行集成测试通过两页商店验证 SSR、水合、Flight 和公开资源。
+构建测试从公开入口验证 Controller 静态识别、浏览器脚本压缩、错误诊断、取消和发布，运行集成测试通过两页商店验证 SSR、水合、Flight 和公开资源。

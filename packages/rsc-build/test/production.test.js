@@ -79,15 +79,19 @@ test('browser .js modules remain importable from a CommonJS project', async t =>
   }
 })
 
-/** @param {string} root @param {Record<string, string>} exports */
-async function mapReact(root, exports) {
-  const peer = join(root, 'production', 'browser', 'node_modules', 'react')
+/** @param {string} root @param {string} name @param {Record<string, string>} exports */
+async function mapRuntime(root, name, exports) {
+  const peer = join(root, 'production', 'browser', 'node_modules', name)
   await mkdir(peer, { recursive: true })
   await writeFile(join(peer, 'package.json'), JSON.stringify({ type: 'module', exports }))
   return peer
 }
 
-for (const runtime of ['react', 'react/jsx-runtime']) {
+for (const [runtime, source] of [
+  ['react', "import { createElement } from 'react'; export default () => createElement('span')"],
+  ['react/jsx-runtime', 'export default () => <span/>'],
+  ['react-dom', "import * as DOM from 'react-dom'; export default () => DOM"],
+]) {
   test(`a conditional client cannot make ${runtime} mandatory for other clients`, async t => {
     const root = await fixture(t, {
       'page.jsx': `import A from './a.js'
@@ -95,17 +99,156 @@ for (const runtime of ['react', 'react/jsx-runtime']) {
         import C from './c.js'
         export default ({ input }) => <><A/>{input && <B/>}<C/></>`,
       'a.js': "'use client'; export const state = []; export default () => 'a'",
-      'b.jsx': runtime === 'react'
-        ? "'use client'; import { createElement } from 'react'; export default () => createElement('span')"
-        : "'use client'; export default () => <span/>",
+      'b.jsx': `'use client'; ${source}`,
       'c.js': "'use client'; export const state = []; export default () => 'c'",
     })
     const { load } = await build(root, 'production')
-    const key = runtime === 'react' ? '.' : './jsx-runtime'
-    await mapReact(root, { [key]: './unavailable.js' })
+    const [name, path] = runtime.split('/')
+    await mapRuntime(root, name, { [path ? './' + path : '.']: './unavailable.js' })
     assert.equal((await load('a.js')).default(), 'a')
     await assert.rejects(load('b.jsx'), /unavailable\.js/)
     assert.equal((await load('c.js')).default(), 'c')
+  })
+}
+
+test('page bundles share native React and React DOM namespaces without eager evaluation', async t => {
+  const root = await fixture(t, {
+    'page.jsx': `import A from './a.js'
+      import B from './b.js'
+      import C from './c.js'
+      import D from './d.js'
+      export default () => <><A/><B/><C/><D/></>`,
+    'a.js': "'use client'; import * as R from 'react'; export const state = []; export default () => R",
+    'b.js': "'use client'; import * as DOM from 'react-dom'; export const state = []; export default () => DOM",
+    'c.js': "'use client'; globalThis.order.push('plain'); export default () => 1",
+    'd.js': "'use client'; import { value } from 'react'; export const state = []; export default () => value",
+  })
+  const { load, scripts } = await build(root, 'production')
+  const peer = await mapRuntime(root, 'react', { '.': './react.js' })
+  const dom = await mapRuntime(root, 'react-dom', { '.': './dom.js' })
+  await writeFile(join(dom, 'dom.js'), "globalThis.order.push('dom'); export const portal = true")
+  await writeFile(join(peer, 'react.js'), `globalThis.order.push('react')
+    export default { kind: 'default' }
+    export let value = 1
+    export function increment() { value++ }`)
+  const order = trackOrder(t)
+  assert.equal((await load('c.js')).default(), 1)
+  assert.deepEqual(order, ['plain'])
+  const react = (await load('a.js')).default()
+  assert.equal(react, await import(pathToFileURL(join(peer, 'react.js')).href))
+  assert.equal(react.default.kind, 'default')
+  assert.deepEqual(order, ['plain', 'react'])
+  const read = (await load('d.js')).default
+  react.increment()
+  assert.equal(read(), 2)
+  const namespace = (await load('b.js')).default()
+  assert.equal(namespace, await import(pathToFileURL(join(dom, 'dom.js')).href))
+  assert.deepEqual(order, ['plain', 'react', 'dom'])
+  assert.equal(scripts.length, 2, 'one browser index and one page bundle')
+})
+
+test('the order of named imports does not split otherwise identical runtime dependencies', async t => {
+  const root = await fixture(t, {
+    'page.jsx': "import A from './a.js'; import B from './b.js'; export default () => <><A/><B/></>",
+    'a.js': "'use client'; import { x, y } from 'react-dom'; export default () => x + y",
+    'b.js': "'use client'; import { y, x } from 'react-dom'; export default () => y + x",
+  })
+  const { scripts } = await build(root, 'production')
+  assert.equal(scripts.length, 2)
+})
+
+test('pure clients sharing a runtime keep their own required exports', async t => {
+  const root = await fixture(t, {
+    'page.jsx': `import A from './a.js'
+      import B from './b.js'
+      import C from './c.js'
+      import D from './d.js'
+      export default () => <><A/><B/><C/><D/></>`,
+    'a.js': "'use client'; import * as DOM from 'react-dom'; export default () => DOM",
+    'b.js': "'use client'; import { missing } from 'react-dom'; export default () => missing",
+    'c.js': "'use client'; export const state = []; export default () => 1",
+    'd.js': "'use client'; export const state = []; export default () => 2",
+  })
+  const { load, scripts } = await build(root, 'production')
+  const dom = await mapRuntime(root, 'react-dom', { '.': './dom.js' })
+  await writeFile(join(dom, 'dom.js'), 'export const portal = true')
+  await assert.rejects(load('b.js'), { name: 'SyntaxError', message: /missing/ })
+  assert.equal((await load('a.js')).default().portal, true)
+  assert.equal(scripts.length, 2)
+})
+
+test('a client imported dynamically before its Flight reference is initialized exactly once', async t => {
+  const root = await fixture(t, {
+    'page.jsx': `import A from './a.js'
+      import B from './b.js'
+      import C from './c.js'
+      import D from './d.js'
+      export default () => <><A/><B/><C/><D/></>`,
+    'a.js': `'use client'
+      import * as DOM from 'react-dom'
+      globalThis.order.push('component')
+      export default () => DOM`,
+    'b.js': "'use client'; export default () => import('./a.js')",
+    'c.js': "'use client'; export const state = []; export default () => 1",
+    'd.js': "'use client'; export const state = []; export default () => 2",
+  })
+  const { load, scripts } = await build(root, 'production')
+  const dom = await mapRuntime(root, 'react-dom', { '.': './dom.js' })
+  await writeFile(join(dom, 'dom.js'), "globalThis.order.push('dom'); export const portal = true")
+  const order = trackOrder(t)
+  const open = (await load('b.js')).default
+  assert.deepEqual(order, [])
+  const component = await open()
+  assert.equal(component.default().portal, true)
+  assert.equal(component, await open())
+  assert.equal(component.default, (await load('a.js')).default)
+  assert.deepEqual(order, ['dom', 'component'])
+  assert.ok(scripts.length <= 3)
+})
+
+test('a default runtime import keeps its native boundary without preventing other page groups', async t => {
+  const root = await fixture(t, {
+    'page.jsx': `import A from './a.js'
+      import B from './b.js'
+      import C from './c.js'
+      export default () => <><A/><B/><C/></>`,
+    'a.js': "'use client'; import DOM, * as NS from 'react-dom'; export default () => DOM === NS.default",
+    'b.js': "'use client'; export const state = []; export default () => 1",
+    'c.js': "'use client'; export const state = []; export default () => 2",
+  })
+  const { load, scripts } = await build(root, 'production')
+  const dom = await mapRuntime(root, 'react-dom', { '.': './dom.js' })
+  await writeFile(join(dom, 'dom.js'), 'export default {}')
+  assert.equal((await load('a.js')).default(), true)
+  assert.equal(scripts.length, 3)
+})
+
+for (const consumer of ['dynamic', 'native']) {
+  test(`a shared runtime dependency with a ${consumer} consumer leaves unrelated clients mergeable`, async t => {
+    const root = await fixture(t, {
+      'page.jsx': `import A from './a.js'
+        import B from './b.js'
+        import C from './c.js'
+        import D from './d.js'
+        import E from './e.js'
+        export default () => <><A/><B/><C/><D/><E/></>`,
+      'detail.js': "import * as DOM from 'react-dom'; export const read = () => DOM",
+      'a.js': "'use client'; import { read } from './detail.js'; export default () => read()",
+      'b.js': consumer === 'dynamic'
+        ? "'use client'; export default async () => (await import('./detail.js')).read()"
+        : "'use client'; import { read } from './detail.js'; import 'react-dom/client'; export default () => read()",
+      'c.js': "'use client'; export const state = []; export default () => 1",
+      'd.js': "'use client'; export const state = []; export default () => 2",
+      'e.js': "'use client'; export const state = []; export default () => 3",
+    })
+    const { load, scripts } = await build(root, 'production')
+    const dom = await mapRuntime(root, 'react-dom', { '.': './dom.js', './client': './client.js' })
+    await writeFile(join(dom, 'dom.js'), 'export const portal = true')
+    await writeFile(join(dom, 'client.js'), 'export {}')
+    const namespace = await (await load('b.js')).default()
+    assert.equal(namespace.portal, true)
+    assert.equal((await load('a.js')).default(), namespace)
+    assert.ok(scripts.length <= 5, `expected at most 5 files, got ${scripts.length}`)
   })
 }
 
@@ -120,7 +263,7 @@ test('a missing runtime export rejects only the affected reference before its in
     'c.js': "'use client'; export const state = []; export default () => 'c'",
   })
   const { load } = await build(root, 'production')
-  const peer = await mapReact(root, { './jsx-runtime': './jsx.js' })
+  const peer = await mapRuntime(root, 'react', { './jsx-runtime': './jsx.js' })
   await writeFile(join(peer, 'jsx.js'), 'export const jsx = type => type')
   const order = trackOrder(t)
   await assert.rejects(load('b.jsx'), { name: 'SyntaxError', message: /jsxs/ })
@@ -139,7 +282,7 @@ test('external star re-exports keep their native namespace and initialization bo
     'c.js': "'use client'; export const c = []; export default () => 'c'",
   })
   const { load } = await build(root, 'production')
-  const peer = await mapReact(root, { '.': './react.js' })
+  const peer = await mapRuntime(root, 'react', { '.': './react.js' })
   await writeFile(join(peer, 'react.js'), "globalThis.order.push('react'); export const value = 1")
   const order = trackOrder(t)
   assert.equal((await load('b.js')).default(), 'b')
@@ -166,7 +309,7 @@ test('a separate React entry follows JSX and local initializers in module order'
     'first.js': "globalThis.order.push('first'); export const value = 'x'",
   })
   const { load } = await build(root, 'production')
-  const peer = await mapReact(root, { '.': './react.js', './jsx-runtime': './jsx.js' })
+  const peer = await mapRuntime(root, 'react', { '.': './react.js', './jsx-runtime': './jsx.js' })
   await writeFile(join(peer, 'jsx.js'), "globalThis.order.push('jsx'); export const jsx = value => value")
   await writeFile(join(peer, 'react.js'), "globalThis.order.push('react'); export const createElement = value => value")
   const order = trackOrder(t)
@@ -665,9 +808,7 @@ test('an external module still runs after the local dependency it follows', asyn
   const { load } = await build(root, 'production', {
     main: { source: 'main.jsx' }, other: { source: 'other.jsx' },
   })
-  const peer = join(root, 'production', 'browser', 'node_modules', 'react-dom')
-  await mkdir(peer, { recursive: true })
-  await writeFile(join(peer, 'package.json'), '{"exports":{"./client":"./client.js"}}')
+  const peer = await mapRuntime(root, 'react-dom', { './client': './client.js' })
   await writeFile(join(peer, 'client.js'), "globalThis.order.push('external')")
   const order = trackOrder(t)
   assert.equal((await load('A.js')).default(), 'a')
@@ -698,7 +839,7 @@ for (const route of ['same', 'other', 'lazy']) {
     const { load } = await build(root, 'production', {
       main: { source: 'main.jsx' }, other: { source: 'other.jsx' },
     })
-    const peer = await mapReact(root, { './jsx-runtime': './jsx.js' })
+    const peer = await mapRuntime(root, 'react', { './jsx-runtime': './jsx.js' })
     await writeFile(join(peer, 'jsx.js'), "globalThis.order.push('jsx'); export const jsx = (_, props) => props")
     const order = trackOrder(t)
     assert.equal((await (await load('A.jsx')).default()).children, 'a')

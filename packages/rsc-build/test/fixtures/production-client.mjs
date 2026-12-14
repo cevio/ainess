@@ -4,6 +4,7 @@ import { createRscClientModuleLoader } from '@ainess/rsc/flight/modules'
 
 // The production build imports the same React instance as this test host.
 export { useLayoutEffect, useState } from 'react'
+export { flushSync } from 'react-dom'
 export { jsx, jsxs } from 'react/jsx-runtime'
 
 const container = document.querySelector('main')

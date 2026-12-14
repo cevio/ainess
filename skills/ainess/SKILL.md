@@ -19,7 +19,7 @@ description: 按包选择、接入和验证 Ainess。用于生成项目、装配
 | [@ainess/http-next](references/http-next.md) | 在同一 HTTP 监听器上提供 Ainess API 和 Next.js。 |
 | [@ainess/rsc](references/rsc.md) | 加载独立构建，处理 RSC 渲染和 Server Functions，通过 Worker 或 Micro 输出 Flight。 |
 | [@ainess/rsc-build](references/rsc-build.md) | 构建和验证命名 React 入口与 Server Functions。浏览器使用 `.js` ESM，生产模式压缩 JS 和 CSS，按页面请求数和体积合并代码。 |
-| [@ainess/rsc-site-build](references/rsc-site-build.md) | 在构建期编译 Controller TSX 与布局，发布站点产物。 |
+| [@ainess/rsc-site-build](references/rsc-site-build.md) | 编译 Controller TSX 与布局，发布站点产物。生产构建压缩水合入口和共享运行时脚本。 |
 | [@ainess/rsc-client](references/rsc-client.md) | 装配已编译的 Controller 站点，复用路由、布局和水合，可从配置中心更新文档元数据。 |
 | [@ainess/rsc-host](references/rsc-host.md) | 在现有 HTTP 服务预挂载或按版本加载独立构建，提供流式 SSR、导航 Flight 和 Server Functions。 |
 | [@ainess/rsc-next](references/rsc-next.md) | 在 App Router 页面嵌入独立构建，统一排序 Next 文档脚本。 |

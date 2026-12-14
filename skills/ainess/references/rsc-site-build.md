@@ -6,7 +6,7 @@
 pnpm add -D @ainess/rsc-site-build
 ```
 
-在项目目录运行以下构建脚本。生产构建与启动均使用 `NODE_ENV=production`，应用提供兼容的 React 和 Flight 运行时。完整目录包含构建脚本、Controller、页面、布局和应用配置，可以一起复制。 [两页 Controller 站点](../samples/rsc-site/README.md)
+在项目目录运行以下构建脚本。生产构建与启动均使用 `NODE_ENV=production`，应用提供兼容的 React 和 Flight 运行时。生产构建会精简水合入口、布局、共享运行时和页面分片的 `.js` 文件内容并缩短局部标识符，保留公开导出和许可声明。`publicDir` 文件原样复制。完整目录包含构建脚本、Controller、页面、布局和应用配置，可以一起复制。 [两页 Controller 站点](../samples/rsc-site/README.md)
 
 ```js
 import { buildWeb } from '@ainess/rsc-site-build'

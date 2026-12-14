@@ -55,7 +55,7 @@ async function compileBrowser(root: string, staging: string, layout: string, nod
   `
   const result = await build({
     absWorkingDir: root, outdir: join(staging, 'client'), platform: 'browser',
-    target: 'es2023', format: 'esm', bundle: true, splitting: true, jsx: 'automatic',
+    target: 'es2023', format: 'esm', bundle: true, splitting: true, jsx: 'automatic', minify: nodeEnv === 'production',
     entryPoints: entries, define: { 'process.env.NODE_ENV': JSON.stringify(nodeEnv) }, metafile: true,
     plugins: [{
       name: 'ainess-rsc-client',

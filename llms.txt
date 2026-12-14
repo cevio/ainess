@@ -20,7 +20,7 @@
 - [@ainess/http-next 同一监听器上的 Ainess API、Next.js 和进程重启边界](packages/http-next/README.md)
 - [@ainess/rsc 独立 React Server Components 构建加载与 Server Functions，通过 Worker 和 Micro 输出 Flight](packages/rsc/README.md)
 - [@ainess/rsc-build 命名 React 入口和 Server Functions 的独立构建、浏览器 .js 输出、生产压缩与按页合包](packages/rsc-build/README.md)
-- [@ainess/rsc-site-build 编译 Controller TSX、布局和客户端资产并发布 RSC 站点目录](packages/rsc-site-build/README.md)
+- [@ainess/rsc-site-build 编译 Controller TSX 和布局、压缩生产浏览器脚本并发布 RSC 站点目录](packages/rsc-site-build/README.md)
 - [@ainess/rsc-client 装配已发布的 Controller 站点并运行流式 SSR 与水合，支持配置中心更新文档元数据](packages/rsc-client/README.md)
 - [@ainess/rsc-host 在 HTTP 上预挂载或按版本加载独立构建、首访流式 SSR、整页和局部 Flight 更新、Server Functions](packages/rsc-host/README.md)
 - [@ainess/rsc-next App Router 页面内嵌独立构建及全页 HTML 脚本后置](packages/rsc-next/README.md)

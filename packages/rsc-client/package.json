@@ -49,6 +49,7 @@
     "@ainess/config-center-client": "workspace:*",
     "@ainess/framework": "workspace:^",
     "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
     "@types/react-is": "19.3.0",
     "playwright-core": "1.65.1"
   },

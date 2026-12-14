@@ -14,7 +14,7 @@ Ainess 是一个基于 `@deepseek-ai/cordis` 的 TypeScript ESM monorepo。Cordi
 | [@ainess/http-next](packages/http-next/README.md) | 通过同一监听器提供 Ainess API 和 Next.js 页面。 |
 | [@ainess/rsc](packages/rsc/README.md) | 加载独立的 React Server Components 构建，通过 Worker 或 Micro 流式渲染和调用 Server Functions。 |
 | [@ainess/rsc-build](packages/rsc-build/README.md) | 将命名 React 入口和 Server Functions 构建为可独立部署的 RSC 产物。浏览器使用 `.js` ESM，生产模式压缩 JS 和 CSS，按页面请求数和体积合并代码。 |
-| [@ainess/rsc-site-build](packages/rsc-site-build/README.md) | 在构建期将 Controller TSX 和布局编译成可部署的 RSC 站点。 |
+| [@ainess/rsc-site-build](packages/rsc-site-build/README.md) | 将 Controller TSX 和布局编译成可部署的 RSC 站点，生产构建压缩水合入口和共享运行时脚本。 |
 | [@ainess/rsc-client](packages/rsc-client/README.md) | 装配已发布的 Controller 站点，运行共享布局、SSR 与水合，可从配置中心更新文档元数据。 |
 | [@ainess/rsc-host](packages/rsc-host/README.md) | 在现有 HTTP 服务预挂载或按版本加载独立构建，提供流式 SSR、导航 Flight 和 Server Functions。 |
 | [@ainess/rsc-next](packages/rsc-next/README.md) | App Router 页面内嵌独立 RSC 构建及全页 HTML 脚本后置。 |

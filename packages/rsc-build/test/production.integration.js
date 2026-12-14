@@ -102,6 +102,23 @@ const sharedJsx = {
     export default function Pager() { return jsx('footer', { children: button('next') }) }`,
 }
 
+const sharedNamespaces = {
+  ...shared,
+  'pager.js': `'use client'
+    import * as React from 'react'
+    import * as DOM from 'react-dom'
+    import { jsx } from 'react/jsx-runtime'
+    import { button } from './buttons.js'
+    export default function Pager() {
+      const [label, setLabel] = React.useState(() => button('next'))
+      async function check() {
+        const [react, dom] = await Promise.all([import('react'), import('react-dom')])
+        DOM.flushSync(() => setLabel(React === react && DOM === dom ? 'same modules' : 'different modules'))
+      }
+      return jsx('button', { id: 'pager', onClick: check, children: label })
+    }`,
+}
+
 const forwarding = {
   'main.jsx': `import First from './first.js'
     import Alias from './alias.js'
@@ -165,6 +182,10 @@ async function startHost(t, artifacts) {
           request.type = 'text/javascript'
           request.body = runtime.outputFiles[0].text
         })
+        ctx.http.route('GET', '/dom.js', request => {
+          request.type = 'text/javascript'
+          request.body = 'export { flushSync } from "./runtime.js"'
+        })
         for (const { directory, manifest } of artifacts) {
           const { moduleId, buildId, targets } = manifest
           const prefix = `/assets/${moduleId}/${buildId}`
@@ -181,7 +202,9 @@ async function startHost(t, artifacts) {
               <nav><button id="main">A</button><button id="other">B</button></nav>
               <main data-module-id="${moduleId}" data-build-id="${buildId}"
                     data-index="${prefix}/${targets.browser}"></main>
-              <script type="importmap">{"imports":{"react":"/runtime.js","react/jsx-runtime":"/runtime.js"}}</script>
+              <script type="importmap">{"imports":{
+                "react":"/runtime.js","react/jsx-runtime":"/runtime.js","react-dom":"/dom.js"
+              }}</script>
               <script type="module" src="/runtime.js"></script>`
           })
         }
@@ -211,25 +234,28 @@ async function open(page, url, slow = false) {
   })
   const prefix = new URL(url).origin + '/assets/'
   /** @param {string} path @param {string | undefined} type */
-  const artifact = (path, type) => path.startsWith(prefix) &&
-    (type?.toLowerCase() === 'script' || /\.m?js$/.test(new URL(path).pathname))
+  const script = (path, type) => type?.toLowerCase() === 'script' || /\.m?js$/.test(new URL(path).pathname)
+  /** @type {string[]} */
+  const errors = []
   /** @type {Map<string, number>} */
   const depths = new Map()
   let requests = 0
   cdp.on('Network.requestWillBeSent', ({ request, initiator, type }) => {
-    if (!artifact(request.url, type)) return
+    if (!script(request.url, type)) return
+    if (!new URL(request.url).pathname.endsWith('.js')) errors.push(request.url)
+    if (!request.url.startsWith(prefix)) return
     requests++
     const parent = initiator.stack?.callFrames[0]?.url ?? initiator.url
     depths.set(request.url, (depths.get(parent ?? '') ?? 0) + 1)
   })
   /** @type {import('playwright-core').Response[]} */
   const responses = []
-  /** @type {string[]} */
-  const errors = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
   page.on('response', response => {
-    if (artifact(response.url(), response.request().resourceType())) responses.push(response)
+    if (response.url().startsWith(prefix) && script(response.url(), response.request().resourceType())) {
+      responses.push(response)
+    }
   })
   await page.goto(url)
   const indexPath = await page.locator('main').getAttribute('data-index')
@@ -278,6 +304,7 @@ test('production client modules load by page through Worker Flight', { timeout: 
     publish(directory, 'split', { ...components('main', 5), ...components('other', 45) }),
     publish(directory, 'shared', shared),
     publish(directory, 'shared-jsx', sharedJsx),
+    publish(directory, 'shared-namespaces', sharedNamespaces),
     publish(directory, 'forwarding', forwarding),
     publish(directory, 'pages', lazyPages),
     ...(benchmark ? [publish(directory, 'counter', components('main', 50, true))] : []),
@@ -347,7 +374,7 @@ test('production client modules load by page through Worker Flight', { timeout: 
     assert.ok(stats.requests <= 3, 'at most the index and two implementations')
   })
 
-  for (const name of ['shared-jsx', 'shared']) {
+  for (const name of ['shared-jsx', 'shared', 'shared-namespaces']) {
     await t.test(`${name} dependencies load together and retain state across A → B → A`, async subtest => {
       const page = await browser.newPage()
       subtest.after(() => page.close())
@@ -361,6 +388,11 @@ test('production client modules load by page through Worker Flight', { timeout: 
       assert.match(source, /list-only/)
       assert.doesNotMatch(source, /other-panel|lazy-only-marker/)
       assert.match(await page.locator('main').innerText(), /\[next:0\]/)
+      if (name === 'shared-namespaces') {
+        await page.locator('#pager').click()
+        await page.locator('#pager', { hasText: 'same modules' }).waitFor()
+        assert.equal((await measure()).requests, stats.requests)
+      }
       await page.locator('#other').click()
       await page.getByText('other-panel:1').waitFor()
       await add.click()

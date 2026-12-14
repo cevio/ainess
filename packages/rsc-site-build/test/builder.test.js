@@ -147,6 +147,43 @@ test('shared Controller middleware publishes pages for static and lazy callers',
   assert.deepEqual(rebuilt.pages, manifest.pages)
 })
 
+test('production minifies browser layout, shared runtimes and lazy scripts but preserves public files', async t => {
+  const publicScript = 'const readablePublicName = "public"'
+  const options = await project(t, {
+    'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
+      import Home from '../Home.js'
+      export default () => ({ method: 'GET', middlewares: [request => renderPage(request, <Home />)] })`,
+    'src/Home.tsx': 'export default function Home() { return <h1>Home</h1> }',
+    'site/layout.tsx': `/*! @license site-layout */
+      export default function Layout({ children: verboseLayoutChildren }) {
+        return <main onClick={() => import('./lazy.js')}>{verboseLayoutChildren}</main>
+      }`,
+    'site/lazy.js': 'export function format(verboseLazyInput) { return verboseLazyInput.trim() }',
+    'public/raw.js': publicScript,
+  })
+  const previous = process.env.NODE_ENV
+  t.after(() => {
+    if (previous === undefined) Reflect.deleteProperty(process.env, 'NODE_ENV')
+    else Reflect.set(process.env, 'NODE_ENV', previous)
+  })
+  for (const mode of ['development', 'production']) {
+    Reflect.set(process.env, 'NODE_ENV', mode)
+    const outputDir = join(options.root, mode)
+    const manifest = await buildWeb({ ...options, outputDir, buildId: mode })
+    const scripts = await Promise.all(manifest.clientAssets.map(path => readFile(join(outputDir, path), 'utf8')))
+    assert.ok(manifest.clientAssets.every(path => path.endsWith('.js')))
+    assert.equal(await readFile(join(outputDir, 'public/raw.js'), 'utf8'), publicScript)
+    const code = scripts.join('\n')
+    assert.ok(code.includes('@license site-layout'))
+    for (const name of ['verboseLayoutChildren', 'verboseLazyInput']) {
+      assert.equal(code.includes(name), mode === 'development', name)
+    }
+    if (mode === 'production') {
+      scripts.forEach((script, i) => assert.ok(!/^import .* from /m.test(script), manifest.clientAssets[i]))
+    }
+  }
+})
+
 test('the browser layout bundles dependencies outside the shared map using browser conditions', async t => {
   const options = await project(t, {
     'src/controllers/index.controller.tsx': `import { renderPage } from '@ainess/rsc-client'
