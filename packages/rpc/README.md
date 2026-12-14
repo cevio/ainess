@@ -271,4 +271,4 @@ Ainess 和两种 WS 均达到约 4,000 请求/秒和 64 MiB/s。gRPC 的中位�
 
 ## 构建和验证
 
-在仓库根目录运行 `pnpm --filter @ainess/rpc build`，生成 `dist/` 中的 ESM 运行时和类型声明。运行 `node --test 'packages/rpc/test/*.test.js'` 执行包测试。根目录的 `pnpm test` 同时构建工作区、检查测试类型，并运行所有包的测试。
+在仓库根目录运行 `pnpm --filter @ainess/rpc... run build`，构建本包及工作区依赖，生成 `dist/` 中的 ESM 运行时和类型声明。运行 `node --test 'packages/rpc/test/*.test.js'` 执行包测试。根目录的 `pnpm test` 同时构建工作区、检查测试类型，并运行所有包的测试。

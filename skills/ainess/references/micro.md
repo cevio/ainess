@@ -4,7 +4,7 @@
 
 `listenMicro(options)` 的 `registry` 可传 `RegistryClient` 或只提供 `localAddress`、`discovery.register()` 与 `discovery.unregister()` 的适配器。`close()` 先注销再关闭 RPC，多次调用共用同一个关闭任务。
 
-`microListener` 优先采用 Micro 提供的服务 ID。提供者撤销或替换时，入口先校验新列表并准备新增请求，再注销被移除的 ID，把已准备的请求交给 Registry 客户端登记，并保留共有 ID、RPC 端口和连接。校验失败时保留已确认的登记。Registry Client 队列中尚未开始的旧写入会被取消。注销失败且结果未确认时，重新登记最新配置仍需要的 ID。Registry 暂时不可用、登记超时或控制连接因调用 ID 耗尽而轮换时，持续重试最新配置，配置替换或卸载取消旧配置的退避。没有提供者时可使用 `MicroListenerOptions.services`。两者均缺失时暂停 Registry 登记。
+`microListener` 优先采用 Micro 提供的服务 ID。提供者撤销或替换时，入口先校验新列表并准备新增请求，再注销被移除的 ID，把已准备的请求交给 Registry 客户端登记，并保留共有 ID、RPC 端口和连接。校验失败时保留已确认的登记。Registry Client 队列中尚未开始的旧写入会被取消。注销失败且结果未确认时，重新登记最新配置仍需要的 ID。Registry 暂时不可用、登记超时或控制连接因调用 ID 耗尽而轮换时，持续重试最新配置，配置替换或卸载取消旧配置的退避。没有提供者时可使用 `MicroListenerOptions.services`。两者均缺失时，首次启动在绑定端口前报错。运行中的监听器暂停 Registry 登记，保留原有端口和连接，直到新的提供者就绪。
 
 在 Cordis 中用 `micro` 配置 `registry: { host, port }`，它提供 `ctx.micro` 与 `ctx.registryClient`。业务插件声明 `inject: ['micro']`，从 `ctx.micro` 调用 `request(service, method, data?, options?)` 或 `stream(service, method, data?, options?)`。同服务的首次并发调用共享选址，同地址共享拨号和可用连接。Micro 按需建立业务连接，RPC 用字节窗口调度同一连接上的请求。建连失败时使用 `exclude` 再选一次。Micro 通过 `pick(query, options?)` 的 `options.signal` 传递共享选址取消。应用自行管理发现对象时，调用 `createMicroClient({ discovery })` 并在停机时等待 `close()`。 [Micro 手册](https://github.com/cevio/ainess/blob/main/packages/micro/README.md)
 

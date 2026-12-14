@@ -44,27 +44,62 @@ function components(entry, count, counter = false) {
 }
 
 const shared = {
+  'main.jsx': `import Title from './title.js'
+    import Panel from './main-panel.jsx'
+    import Pager from './pager.js'
+    export default function Page() { return <section><Title/><Panel/><Pager/></section> }`,
+  'other.jsx': `import Form from './other-panel.jsx'
+    export default function Page() { return <Form/> }`,
   'state.js': `
-    globalThis.initializations = (globalThis.initializations ?? 0) + 1
+    globalThis.started ??= []
+    globalThis.started.push('state')
     let count = 0
     export const current = () => count
     export const increment = () => ++count`,
+  'labels.js': `import { current } from './state.js'
+    globalThis.started.push('labels')
+    export const label = (text, count = current()) => text + ':' + count`,
+  'buttons.js': `import { label } from './labels.js'
+    globalThis.started.push('buttons')
+    export const button = (name, count) => '[' + label(name, count) + ']'`,
+  'icons.js': "export const icon = name => '(' + name + ')'",
+  'title.js': `'use client'
+    import { icon } from './icons.js'
+    import { label } from './labels.js'
+    export default function Title() { return icon(label('list-only')) }`,
+  'pager.js': `'use client'
+    import { button } from './buttons.js'
+    export default function Pager() { return button('next') }`,
   'lazy.js': "export const message = 'lazy-only-marker'",
-  ...Object.fromEntries(['main', 'other'].flatMap(entry => [
-    [entry + '.jsx', `import Panel from './${entry}-panel.jsx'
-      export default function Page() { return <Panel/> }`],
-    [entry + '-panel.jsx', `'use client'
-      import { useState } from 'react'
-      import { current, increment } from './state.js'
-      export default function Panel() {
-        const [count, setCount] = useState(current)
-        const [message, setMessage] = useState('load')
-        return <section>
-          <button id="add" onClick={() => setCount(increment())}>${entry}:{count}</button>
-          <button id="lazy" onClick={async () => setMessage((await import('./lazy.js')).message)}>{message}</button>
-        </section>
-      }`],
-  ])),
+  ...Object.fromEntries(['main', 'other'].map(entry => [entry + '-panel.jsx', `'use client'
+    import { useState } from 'react'
+    import { current, increment } from './state.js'
+    import { button } from './buttons.js'
+    import { icon } from './icons.js'
+    export default function Panel() {
+      const [count, setCount] = useState(current)
+      const [message, setMessage] = useState('load')
+      const load = async () => setMessage((await import('./lazy.js')).message)
+      return <section>
+        <button id="add" onClick={() => setCount(increment())}>{button('${entry}-panel', count)}</button>
+        <button id="lazy" onClick={load}>{icon(message)}</button>
+      </section>
+    }`])),
+}
+
+// Keep the mixed case too: its text-only clients must load without the
+// panel's external JSX runtime, even when the runtime URL is unavailable.
+const sharedJsx = {
+  ...shared,
+  'title.js': `'use client'
+    import { jsx } from 'react/jsx-runtime'
+    import { icon } from './icons.js'
+    import { label } from './labels.js'
+    export default function Title() { return jsx('h2', { children: icon(label('list-only')) }) }`,
+  'pager.js': `'use client'
+    import { jsx } from 'react/jsx-runtime'
+    import { button } from './buttons.js'
+    export default function Pager() { return jsx('footer', { children: button('next') }) }`,
 }
 
 const forwarding = {
@@ -126,7 +161,7 @@ async function startHost(t, artifacts) {
       /** @param {import('@deepseek-ai/cordis').Context} ctx */
       apply(ctx) {
         ctx.http.route('GET', '/favicon.ico', request => { request.status = 204 })
-        ctx.http.route('GET', '/runtime.mjs', request => {
+        ctx.http.route('GET', '/runtime.js', request => {
           request.type = 'text/javascript'
           request.body = runtime.outputFiles[0].text
         })
@@ -146,8 +181,8 @@ async function startHost(t, artifacts) {
               <nav><button id="main">A</button><button id="other">B</button></nav>
               <main data-module-id="${moduleId}" data-build-id="${buildId}"
                     data-index="${prefix}/${targets.browser}"></main>
-              <script type="importmap">{"imports":{"react":"/runtime.mjs","react/jsx-runtime":"/runtime.mjs"}}</script>
-              <script type="module" src="/runtime.mjs"></script>`
+              <script type="importmap">{"imports":{"react":"/runtime.js","react/jsx-runtime":"/runtime.js"}}</script>
+              <script type="module" src="/runtime.js"></script>`
           })
         }
       },
@@ -175,13 +210,14 @@ async function open(page, url, slow = false) {
     offline: false, latency, downloadThroughput: -1, uploadThroughput: -1,
   })
   const prefix = new URL(url).origin + '/assets/'
-  /** @param {string} path */
-  const artifact = path => path.startsWith(prefix) && new URL(path).pathname.endsWith('.mjs')
+  /** @param {string} path @param {string | undefined} type */
+  const artifact = (path, type) => path.startsWith(prefix) &&
+    (type?.toLowerCase() === 'script' || /\.m?js$/.test(new URL(path).pathname))
   /** @type {Map<string, number>} */
   const depths = new Map()
   let requests = 0
-  cdp.on('Network.requestWillBeSent', ({ request, initiator }) => {
-    if (!artifact(request.url)) return
+  cdp.on('Network.requestWillBeSent', ({ request, initiator, type }) => {
+    if (!artifact(request.url, type)) return
     requests++
     const parent = initiator.stack?.callFrames[0]?.url ?? initiator.url
     depths.set(request.url, (depths.get(parent ?? '') ?? 0) + 1)
@@ -192,7 +228,9 @@ async function open(page, url, slow = false) {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
-  page.on('response', response => { if (artifact(response.url())) responses.push(response) })
+  page.on('response', response => {
+    if (artifact(response.url(), response.request().resourceType())) responses.push(response)
+  })
   await page.goto(url)
   const indexPath = await page.locator('main').getAttribute('data-index')
   return async () => {
@@ -239,6 +277,7 @@ test('production client modules load by page through Worker Flight', { timeout: 
     publish(directory, 'large', components('main', 50)),
     publish(directory, 'split', { ...components('main', 5), ...components('other', 45) }),
     publish(directory, 'shared', shared),
+    publish(directory, 'shared-jsx', sharedJsx),
     publish(directory, 'forwarding', forwarding),
     publish(directory, 'pages', lazyPages),
     ...(benchmark ? [publish(directory, 'counter', components('main', 50, true))] : []),
@@ -308,31 +347,40 @@ test('production client modules load by page through Worker Flight', { timeout: 
     assert.ok(stats.requests <= 3, 'at most the index and two implementations')
   })
 
-  await t.test('A → B → A keeps a single stateful dependency and defers dynamic imports', async subtest => {
-    const page = await browser.newPage()
-    subtest.after(() => page.close())
-    const measure = await open(page, origin + '/shared')
-    const before = await page.evaluate(() => performance.timeOrigin)
-    const add = page.locator('#add')
-    await add.click()
-    await page.getByText('main:1').waitFor()
-    await page.locator('#other').click()
-    await page.getByText('other:1').waitFor()
-    await add.click()
-    await page.getByText('other:2').waitFor()
-    const both = await measure()
-    assert.doesNotMatch(both.source, /lazy-only-marker/)
-    await page.locator('#main').click()
-    await page.getByText('main:2').waitFor()
-    assert.equal((await measure()).requests, both.requests)
-    assert.equal(await page.evaluate(() => Reflect.get(window, 'initializations')), 1)
-    assert.equal(await page.evaluate(() => performance.timeOrigin), before)
-    await page.locator('#lazy').click()
-    await page.getByText('lazy-only-marker').waitFor()
-    const after = await measure()
-    assert.match(after.source, /lazy-only-marker/)
-    assert.ok(after.requests > both.requests)
-  })
+  for (const name of ['shared-jsx', 'shared']) {
+    await t.test(`${name} dependencies load together and retain state across A → B → A`, async subtest => {
+      const page = await browser.newPage()
+      subtest.after(() => page.close())
+      const measure = await open(page, origin + '/' + name)
+      const before = await page.evaluate(() => performance.timeOrigin)
+      const add = page.locator('#add')
+      await add.click()
+      await page.getByText('main-panel:1').waitFor()
+      const { source, ...stats } = await measure()
+      subtest.diagnostic(JSON.stringify(stats))
+      assert.match(source, /list-only/)
+      assert.doesNotMatch(source, /other-panel|lazy-only-marker/)
+      assert.match(await page.locator('main').innerText(), /\[next:0\]/)
+      await page.locator('#other').click()
+      await page.getByText('other-panel:1').waitFor()
+      await add.click()
+      await page.getByText('other-panel:2').waitFor()
+      const both = await measure()
+      assert.match(both.source, /other-panel/)
+      assert.doesNotMatch(both.source, /lazy-only-marker/)
+      await page.locator('#main').click()
+      await page.getByText('main-panel:2').waitFor()
+      assert.equal((await measure()).requests, both.requests)
+      assert.deepEqual(await page.evaluate(() => Reflect.get(window, 'started')), ['state', 'labels', 'buttons'])
+      assert.equal(await page.evaluate(() => performance.timeOrigin), before)
+      await page.locator('#lazy').click()
+      await page.getByText('lazy-only-marker').waitFor()
+      const after = await measure()
+      assert.match(after.source, /lazy-only-marker/)
+      assert.ok(after.requests > both.requests)
+      assert.ok(stats.requests <= 3, `overlapping client dependencies requested ${stats.requests} files`)
+    })
+  }
 
   if (benchmark) await t.test('time to the first successful counter click', async subtest => {
     const samples = []

@@ -1,6 +1,6 @@
 # @ainess/registry-shared
 
-用于实现兼容的 Registry RPC 端点或协议测试。复用 `registryMethods`、请求和响应类型、消息编解码与校验。两端通过 `registryKeepAliveInitialDelayMs` 将控制连接的 TCP KeepAlive 初始空闲阈值配置为 5 秒。应用业务调用通过 `@ainess/registry-client` 进行。 [Registry 共享协议手册](https://github.com/cevio/ainess/blob/main/packages/registry-shared/README.md)
+用于实现兼容的 Registry RPC 端点或协议测试。复用 `registryMethods`、请求和响应类型、消息编解码与校验。两端通过 `registryKeepAliveInitialDelayMs` 将控制连接的 TCP KeepAlive 初始空闲阈值配置为 5 秒。`@ainess/registry-client` 负责登记和选址。业务调用使用 `@ainess/rpc` 直连，或交给 `@ainess/micro`。 [Registry 共享协议手册](https://github.com/cevio/ainess/blob/main/packages/registry-shared/README.md)
 
 ## 校验和编码登记
 

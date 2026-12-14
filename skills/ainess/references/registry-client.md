@@ -61,7 +61,7 @@ try {
 }
 ```
 
-示例输出 `ready`。部署时将 Registry、服务提供方和调用方置于各自的进程，给 Registry 客户端配置可拨号的 Registry 地址，并在提供方登记调用方可访问的业务地址。`pick()` 只选址，业务连接由调用方持有和关闭。重复发起业务请求时可以复用已经建立的 `RpcPeer`。
+示例输出 `ready`。分进程部署时，给 Registry 客户端配置可拨号的 Registry 地址，并在提供方登记调用方可访问的业务地址。`pick()` 只选址，业务连接由调用方持有和关闭。重复发起业务请求时可以复用已经建立的 `RpcPeer`。
 
 再次选址时可用 `discovery.pick({ service: 'orders', exclude: [endpoint] })` 跳过已知地址。排除按主机名和端口精确匹配，只作用于这次选址。无可选实例时返回 `null`。
 

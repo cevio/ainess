@@ -5,7 +5,7 @@ description: 按包选择、接入和验证 Ainess。用于生成项目、装配
 
 # 使用 Ainess
 
-先查应用依赖和项目指引，确认应用用 `ainess.config` 还是直接用 Cordis 装配。下表链接到随技能安装的包级参考。每份参考说明公开入口、宿主依赖、接入示例和资源清理，并链接到包手册。
+接入已有应用时，核对依赖和项目指引，沿用其 `ainess.config` 或 Cordis 装配方式。下表链接到随技能安装的包级参考。每份参考说明公开入口、宿主依赖、接入示例和资源清理，并链接到包手册。
 
 ## 选择包
 
@@ -18,7 +18,7 @@ description: 按包选择、接入和验证 Ainess。用于生成项目、装配
 | [@ainess/http](references/http.md) | 装配 Koa 中间件、Controller 和 HTTP 监听器，支持配置中心选项切换。 |
 | [@ainess/http-next](references/http-next.md) | 在同一 HTTP 监听器上提供 Ainess API 和 Next.js。 |
 | [@ainess/rsc](references/rsc.md) | 加载独立构建，处理 RSC 渲染和 Server Functions，通过 Worker 或 Micro 输出 Flight。 |
-| [@ainess/rsc-build](references/rsc-build.md) | 构建和验证命名 React 入口与 Server Functions。生产模式压缩浏览器 JS 和 CSS，按入口合并可共用的客户端代码。 |
+| [@ainess/rsc-build](references/rsc-build.md) | 构建和验证命名 React 入口与 Server Functions。浏览器使用 `.js` ESM，生产模式压缩 JS 和 CSS，按页面请求数和体积合并代码。 |
 | [@ainess/rsc-site-build](references/rsc-site-build.md) | 在构建期编译 Controller TSX 与布局，发布站点产物。 |
 | [@ainess/rsc-client](references/rsc-client.md) | 装配已编译的 Controller 站点，复用路由、布局和水合，可从配置中心更新文档元数据。 |
 | [@ainess/rsc-host](references/rsc-host.md) | 在现有 HTTP 服务预挂载或按版本加载独立构建，提供流式 SSR、导航 Flight 和 Server Functions。 |
@@ -63,6 +63,6 @@ description: 按包选择、接入和验证 Ainess。用于生成项目、装配
 
 ## 开发和验证
 
-1. 根据实际安装版本核对公开入口和类型。在 Ainess 源码检出内读根 `llms.txt`、包级 `AGENTS.md` 和手册。 [文档索引](https://github.com/cevio/ainess/blob/main/llms.txt)
+1. 根据实际安装版本核对公开入口和类型。在 Ainess 源码检出内遵循仓库和目标包的指引，按需查阅索引和手册。 [文档索引](https://github.com/cevio/ainess/blob/main/llms.txt)
 2. 消费插件用 `inject` 声明实际使用的服务。按公开契约校验外部输入，并把请求取消信号传给支持取消的下游操作。
-3. 从应用入口验证请求、相关失败路径和退出顺序。Ainess 仓库运行 `pnpm test` 及包手册指定的集成验证。
+3. 装配变更从应用入口验证请求、相关失败路径和退出顺序。源码仓库遵循项目验收要求，同一环境和版本下已覆盖的集成测试无需重复，补充必要的打包、生产模式或性能验证。

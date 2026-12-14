@@ -102,7 +102,7 @@ test('publishes explicitly exported async functions without bundling their imple
   for (const id of manifest.functions) assert.ok(code.includes(JSON.stringify(id)))
   const { stdout: flight } = await run(process.execPath, ['--conditions=react-server', renderArtifact, outputDir])
   for (const id of manifest.functions) assert.ok(flight.includes(`"id":"actions/first/${id}"`))
-  for (const file of manifest.files.filter(({ path }) => /^(browser|ssr)\/.+\.mjs$/.test(path))) {
+  for (const file of manifest.files.filter(({ path }) => /^(browser|ssr)\/.+\.m?js$/.test(path))) {
     const client = await readFile(join(outputDir, file.path), 'utf8')
     assert.doesNotMatch(client, /server implementation marker|node:crypto|registerRscServerReference/)
   }

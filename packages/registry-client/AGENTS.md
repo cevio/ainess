@@ -10,4 +10,4 @@
 - 控制连接在本地耗尽 RPC 调用 ID 时等待已有调用结束，再关闭旧连接并恢复确认过的登记。排空期间无法分配 ID 的 RPC 以 `RpcCallIdsExhaustedError` 报告，无法发出的注销仍从恢复清单撤销。对端资源不足的拒绝按结果不确定的注销处理。
 - 当前连接断开后仅启动一个带抖动的重连任务。退避与旧 socket 的关闭并行等待，两者完成后拨号。就绪不足 5 秒再次断开时沿用退避进度，每次退避最多 5 秒。就绪持续至少 5 秒后断开时恢复初始间隔。读取恢复清单和切换就绪状态都与注册和注销按队列顺序执行。恢复期间撤销清单中的登记会关闭正在恢复的连接并中止在途恢复请求，重连时使用最新清单。连接身份隔离迟到的关闭通知，主动关闭中止拨号和退避，并等待控制 socket 关闭。暂时不可用、单次 RPC 超时和本地调用 ID 耗尽持续重试。不兼容的 RPC HELLO 或其他永久恢复错误关闭客户端，后续查询与写入传播该错误。地址准备一次后用于首次拨号与恢复。
 - 控制连接的退避与 Cordis 启动监听使用 `@ainess/runtime`。控制 RPC 的默认时限配置在拨号端点，由 `@ainess/rpc` 校验。
-- 运行时依赖 `@ainess/rpc` 和 `@ainess/registry-shared`，Cordis 由宿主提供。`@ainess/registry-server` 与 `@ainess/framework` 用于程序集成测试。根目录 `pnpm test` 检查类型并验证真实 TCP 调用、连接两端的 KeepAlive 设置、初始化取消、服务恢复、跨包程序集成和资源清理。
+- 运行时依赖 `@ainess/rpc`、`@ainess/registry-shared` 和 `@ainess/runtime`，Cordis 由宿主提供。`@ainess/registry-server` 与 `@ainess/framework` 用于程序集成测试。根目录 `pnpm test` 检查类型并验证真实 TCP 调用、连接两端的 KeepAlive 设置、初始化取消、服务恢复、跨包程序集成和资源清理。

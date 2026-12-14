@@ -51,4 +51,4 @@ const plugins = [
 ]
 ```
 
-将 `plugins` 交给 `defineApp()`。该插件等待首份有效配置。`use()` 的第二个参数保留发布目录、依赖和回调，也可以补充或覆盖 `title`、`lang`。本地 `undefined` 沿用 YAML。修改配置文件的 `lang` 后重新请求页面，可从 HTML 的 `lang` 验证更新。适配器通过 `applyWithConfig()` 更新元数据，校验失败会报告错误并保留最近的有效值。请求进入站点的页面登记时获取快照，更新复用站点 Worker、路由和 HTTP 监听。应用停止时释放订阅。站点版本仍通过构建新发布目录和部署切换。 [配置中心启动](config-center-client.md#运行-micro-和配置中心)
+将 `plugins` 交给 `defineApp()`。该插件等待首份有效配置。`use()` 的第二个参数保留发布目录、依赖和回调，也可以补充或覆盖 `title`、`lang`。本地 `undefined` 沿用 YAML。修改配置文件的 `lang` 后重新请求页面，可从 HTML 的 `lang` 验证更新。适配器通过 `applyWithConfig()` 更新元数据，校验失败会报告错误并保留最近的有效值。请求进入站点的页面登记时获取快照，更新复用站点 Worker、路由和 HTTP 监听。应用停止时释放订阅。站点版本仍通过构建新发布目录和部署切换。 [为直连客户端固定配置中心地址](config-center-server.md#为直连客户端固定地址)

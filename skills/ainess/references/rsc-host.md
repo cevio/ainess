@@ -99,6 +99,12 @@ export async function mountCatalog(http, initial, clientEntry) {
 
 页面或 GET、HEAD 资源请求首次遇到一个构建时，宿主按 `moduleId` 和 `buildId` 加载并核对清单。回调返回 `undefined` 时请求返回 404，回调拒绝或产物校验失败时沿用 HTTP 错误处理。后续请求可以再次解析该版本。并发请求共享一次加载，解析在宿主挂载时的异步上下文中运行。单个请求取消只结束自己的等待。卸载宿主会取消未完成的解析，应用随后释放自己创建的渲染器和连接。
 
+## 跨构建共享浏览器模块
+
+独立发布的构建默认保留各自的私有实现。同一份兼容布局若需在页面切换时复用，在各边的 [构建选项](rsc-build.md#构建一个命名入口) 设置 `browserSharedModules: ['react', 'react/jsx-runtime', 'dashboard-shell']`。精确名单还要列出实际使用的其他共享模块和子路径。各页面的 `importMap.imports` 将相同标识指向同一份浏览器 ESM，例如 `'dashboard-shell': '/shared/dashboard-shell-v1.js'`。同一文档下该 URL 只加载并执行一次。版本不兼容时使用不同 URL 和各自的资源 scope。新页面可继续由 `resolveBuild` 按需接入。
+
+在已构建的 Ainess 源码工作区进行导航性能对照时，在仓库根目录执行 `NODE_ENV=production AINESS_RSC_BUILD_BENCHMARK=1 node --test --test-name-pattern='production navigation' packages/rsc-host/test/browser.integration.js`，验证独立构建的冷启动、首次切页、返回、重复进入、显式共享和版本升级。分别看实际脚本请求数、唯一 URL、缓存命中、页面与宿主字节、请求链、Flight 次数和五轮 150 ms 延迟下的首次交互中位数。
+
 ## 接入浏览器路由
 
 将下面的应用入口构建成浏览器 ESM，并通过 `clientEntry` 配置其 URL。让入口和独立构建共享同一份 React。若浏览器入口部署在独立 CDN，构建索引的根相对 URL 仍以页面所在的站点为准。宿主在解码 Flight 和请求客户端模块前检查初始 import map，修正无效绑定后可在同一页面重新水合。应用路由器可以在链接点击时调用 `openPage`，在浏览器前进、后退时用 `root.navigate(location.href)` 恢复相应页面。组件可以调用 `root.refreshSlot(0)` 更新第一个区块。

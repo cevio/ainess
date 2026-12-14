@@ -6,6 +6,7 @@ import { RSC_FLIGHT_RUNTIME, assertRscCompatibility, isRscIdentifier } from '@ai
 import { isAbortFromSignal } from '@ainess/runtime/abort'
 import type { BuildOptions, Metafile, Plugin } from 'esbuild'
 import { buildWithSignal } from './esbuild.js'
+import { reachableOutputs } from './output-graph.js'
 import { nodeExternalRequires } from './node-esm.js'
 import { bundleBrowser, clientOwners, type ClientOwners } from './production.js'
 import { publishRscArtifact } from './publish.js'
@@ -125,16 +126,6 @@ function clientOutputs(root: string, dir: string, result: Metafile, entries: rea
   return outputs
 }
 
-function reachableOutputs(outputs: Metafile['outputs'], roots: readonly string[]): Set<string> {
-  const reachable = new Set(roots)
-  for (const path of reachable) {
-    for (const dependency of outputs[path]?.imports ?? []) {
-      if (!dependency.external) reachable.add(dependency.path)
-    }
-  }
-  return reachable
-}
-
 function omitSsrCssOutputs(outputs: Metafile['outputs']): Set<string> {
   const cssRoots = Object.values(outputs).flatMap(({ cssBundle }) => cssBundle ? [cssBundle] : [])
   if (!cssRoots.length) return new Set()
@@ -156,6 +147,8 @@ async function compileClients(
   owners?: ClientOwners,
 ) {
   const dir = join(staging, target)
+  const extension = target === 'browser' ? '.js' : '.mjs'
+  const index = 'index' + extension
   const platform = target === 'ssr' ? 'node' : 'browser'
   const browserExternal = browserSharedModules === undefined ? sharedReact : []
   const pruneSsrCss = target === 'ssr' && !retainSsrCssAssets
@@ -164,7 +157,7 @@ async function compileClients(
     entryPoints: entries.map(({ file, id }) => ({ in: file, out: id })),
     outdir: dir,
     assetNames: 'assets/[hash]',
-    outExtension: { '.js': '.mjs' },
+    outExtension: { '.js': extension },
     bundle: true,
     splitting: true,
     format: 'esm',
@@ -190,18 +183,18 @@ async function compileClients(
       await mkdir(dirname(file.path), { recursive: true })
       await writeFile(file.path, file.contents, { signal })
     }
-    if (owners) return { entry: 'browser/index.mjs', outputs, files: files.map(file => fromRoot(staging, file.path)) }
+    if (owners) return { entry: 'browser/' + index, outputs, files: files.map(file => fromRoot(staging, file.path)) }
   }
   const loader = outputs.map(({ entry, file }) => `${JSON.stringify(entry.id)}: () => import(${JSON.stringify(`./${file}`)})`)
   await mkdir(dir, { recursive: true })
-  await writeFile(join(dir, 'index.mjs'), `export const clientModules = {${loader.join(',\n')}}\n`)
+  await writeFile(join(dir, index), `export const clientModules = {${loader.join(',\n')}}\n`)
   return {
-    entry: `${target}/index.mjs`,
+    entry: `${target}/${index}`,
     outputs,
     files: [
       ...Object.keys(result.metafile.outputs).filter(path => !excluded.has(path))
         .map(path => fromRoot(staging, resolve(root, path))),
-      `${target}/index.mjs`,
+      `${target}/${index}`,
     ],
   }
 }
@@ -321,6 +314,8 @@ export async function buildRscModule(options: BuildRscModuleOptions) {
     if (browserBuild.status === 'rejected') throw browserBuild.reason
     const ssr = ssrBuild.value
     const browser = browserBuild.value
+    // Keep browser .js importable by Node tools regardless of the deploying project's package type.
+    await writeFile(join(staging, 'browser/package.json'), '{"type":"module"}\n', { signal: options.signal })
     const ssrNames = new Map(ssr.outputs.map(({ entry, names }) => [entry.id, new Set(names)]))
     const proxies = new Map(browser.outputs.map(({ entry, names }) => {
       const serverNames = ssrNames.get(entry.id)

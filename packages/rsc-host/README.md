@@ -61,7 +61,21 @@ SSR 页面默认采用 `Cache-Control: no-store`，可由现有 HTTP 中间件�
 
 按目录校验时，宿主扫描构建文件并校验其摘要。传入已验证句柄时，宿主复用原清单并检查运行时兼容性。宿主按实际请求加载构建的 SSR 客户端模块。部署新产物时分配新构建 ID，并继续提供仍有客户端引用的旧构建。
 
+### 跨构建共享浏览器模块
+
 水合入口先按文档基址检查初始 import map，通过后才解码 Flight、加载客户端构建、恢复脚本位置并挂载 React 根。校验失败时可以修正映射，再调用 `hydrateRscHostPage()`。客户端导航会在加载目标页面的构建前追加所需的映射。目标页面的 URL、相对模块键和 scope 按目标页面地址解析，裸模块名保持原名。相同 scope 内重复声明同一绑定会复用已有映射，改绑已有键会拒绝导航。新脚本沿用首份文档的 CSP nonce。应用应给独立构建使用各自的资源 scope，并把共享 React 指向同一份实例。浏览器已经解析的模块会沿用原结果，部署时须先登记新映射再首次加载对应模块。 [HTML 标准中的 import map 合并](https://html.spec.whatwg.org/multipage/webappapis.html#merge-existing-and-new-import-maps)
+
+独立构建按 `moduleId/buildId` 隔离各自的私有脚本，索引路径取自清单。对兼容的布局模块，两个构建可使用同一份 [`browserSharedModules` 精确名单](../rsc-build/README.md#生产模式如何选择文件)。例如两边都外置 `react`、`react/jsx-runtime` 和 `dashboard-shell`，页面都提供以下映射，资源服务提供相应的浏览器 ESM。
+
+```js
+const importMap = { imports: {
+  react: '/runtime/react.js',
+  'react/jsx-runtime': '/runtime/jsx.js',
+  'dashboard-shell': '/shared/dashboard-shell-v1.js',
+} }
+```
+
+浏览器在同一文档内只加载并执行一次相同 URL 的模块。布局升级不兼容时使用独立 URL 和对应的 scope。未声明共享的布局仍随各自的构建加载。宿主可继续通过 `resolveBuild` 接入新模块和版本，无需把页面组件编入宿主。
 
 ## 浏览器入口文件
 
@@ -126,3 +140,11 @@ React 提交对应视图时，宿主在浏览器绘制前启用目标样式，�
 
 - 构建工作区后运行 `node --test 'packages/rsc-host/test/*.test.js'`。
 - 运行 `pnpm --filter @ainess/rsc-host test:integration` 测试真实 Chromium。可通过 `AINESS_TEST_CHROMIUM_EXECUTABLE` 指定浏览器路径，使用 `NODE_ENV=production` 验证生产 Flight 模式。
+
+在工作区根目录运行双构建导航测试，比较总览 A 和列表 B 的冷加载、首次 A → B、返回和再次进入。测试先水合 A，再点击链接调用 `root.navigate()`，以目标页受控交互完成为计时终点，等脚本请求结束后取样。测试关闭路由预取，设置 150 ms 网络延迟，记录五轮新上下文的耗时中位数。
+
+```sh
+NODE_ENV=production AINESS_RSC_BUILD_BENCHMARK=1 node --test --test-name-pattern='production navigation' packages/rsc-host/test/browser.integration.js
+```
+
+按 Chromium 网络事件统计所有外部脚本，包括预加载、无扩展名脚本和旧版 `.mjs`。每次实际下载都计入请求数，另列唯一 URL 数、缓存命中和 Flight 次数。字节取未压缩响应正文，分开记录页面产物与宿主脚本。最长链按该次取样内脚本发起关系计算。固定夹具校验默认生产构建首次切页最多三个脚本，返回和再次进入均为零。显式共享布局另行验证。

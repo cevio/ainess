@@ -7,4 +7,4 @@
 - 命令将 `SIGINT`、`SIGTERM` 转为启动取消或停止。已就绪应用没有活跃句柄时也会自然进入停止流程。启动和停止期间保持进程存活，清理后刷新标准输出和标准错误。`watchShutdown()` 只管理当前进程的信号监听，调用者负责释放资源并注销监听。
 - 只在取得 `RunningApp` 前忽略本次启动的取消原因。`RunningApp.stop()` 抛出的错误由命令报告，包括与启动信号原因相同的错误。
 - 运行依赖只有 Commander。应用自行安装框架、Cordis 和所用插件。Framework 类型只用于本包的源码检查。`./bin` 用于开发脚本解析已安装的执行入口，`./command` 提供命令装配与进程信号接口。
-- 根目录 `pnpm test` 覆盖完整 CLI 的共同启动行为。运行 `pnpm --filter @ainess/create test:packed` 从打包产物验证生成应用的生产依赖、参数帮助、启动就绪、HTTP 响应和停机。
+- 根目录 `pnpm test` 覆盖完整 CLI 的共同启动行为。涉及发布入口、生产依赖或生成应用的启动行为时，构建工作区后另行运行 `pnpm --filter @ainess/create test:packed`，验证打包产物的生产依赖、参数帮助、启动就绪、HTTP 响应和停机。该测试可能访问上游依赖仓库。

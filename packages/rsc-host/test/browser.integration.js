@@ -19,6 +19,7 @@ import { startRscWorker } from '@ainess/rsc/worker'
 import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
 import { createElement } from 'react'
+import { checkNavigation } from './navigation-requests.js'
 
 const packageRoot = fileURLToPath(new URL('../', import.meta.url))
 const sourceRoot = fileURLToPath(new URL('./fixtures/module/', import.meta.url))
@@ -28,10 +29,10 @@ const runtimeOrigin = 'https://host-runtime.test'
 const moduleId = 'preview'
 const releases = [{ buildId: 'v1', name: 'First release' }, { buildId: 'v2', name: 'Second release' }]
 const importMap = { imports: {
-  react: '/host/react.mjs',
-  'react-dom': '/host/react-dom.mjs',
-  'react-dom/client': '/host/client.mjs',
-  'react/jsx-runtime': '/host/jsx.mjs',
+  react: '/host/react.js',
+  'react-dom': '/host/react-dom.js',
+  'react-dom/client': '/host/client.js',
+  'react/jsx-runtime': '/host/jsx.js',
 } }
 
 async function buildBrowserAssets() {
@@ -60,14 +61,14 @@ async function buildBrowserAssets() {
   ])
   return new Map([
     ['/host/observe.js', 'document.dispatchEvent(new Event("external-script"))'],
-    ['/host/runtime.mjs', runtime.outputFiles[0].text],
-    ['/host/hydrate.mjs', browserEntry.outputFiles[0].text],
-    ['/host/react.mjs', `import { React } from './runtime.mjs'
+    ['/host/runtime.js', runtime.outputFiles[0].text],
+    ['/host/hydrate.js', browserEntry.outputFiles[0].text],
+    ['/host/react.js', `import { React } from './runtime.js'
       export default React
       export const { createElement, Fragment, startTransition, Suspense, useActionState, useEffect, useState } = React`],
-    ['/host/react-dom.mjs', `export { ReactDOM as default } from './runtime.mjs'`],
-    ['/host/client.mjs', `export { hydrateRoot } from './runtime.mjs'`],
-    ['/host/jsx.mjs', `import { JSX } from './runtime.mjs'; export const { jsx, jsxs, Fragment } = JSX`],
+    ['/host/react-dom.js', `export { ReactDOM as default } from './runtime.js'`],
+    ['/host/client.js', `export { hydrateRoot } from './runtime.js'`],
+    ['/host/jsx.js', `import { JSX } from './runtime.js'; export const { jsx, jsxs, Fragment } = JSX`],
   ])
 }
 
@@ -170,7 +171,7 @@ async function startApplication(builds, assets) {
             pages: ['/', '/compare', '/sidebar', '/article'].map(path => ({
               path,
               layout: path === '/article' ? views => createElement('article', null, views) : undefined,
-              clientEntry: path === '/' || path === '/compare' ? runtimeOrigin + '/host/hydrate.mjs' : '/host/hydrate.mjs',
+              clientEntry: path === '/' || path === '/compare' ? runtimeOrigin + '/host/hydrate.js' : '/host/hydrate.js',
               importMap,
               resolve(request) {
                 if (path === '/sidebar' || path === '/article') {
@@ -333,7 +334,8 @@ async function checkSidebarFrames(t, browser, origin, cssUrl) {
   }
 }
 
-test('the public host renders independent builds on one page and invokes their forms', { timeout: 45_000 }, async t => {
+/** @param {import('node:test').TestContext} t */
+async function launchBrowser(t) {
   const configured = process.env.AINESS_TEST_CHROMIUM_EXECUTABLE
   const executablePath = configured ?? [
     chromium.executablePath(), '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -348,6 +350,17 @@ test('the public host renders independent builds on one page and invokes their f
     return t.skip('Install Playwright Chromium or set AINESS_TEST_CHROMIUM_EXECUTABLE')
   }
   t.after(() => browser.close())
+  return browser
+}
+
+test('production navigation loads only the new page scripts', { timeout: 120_000 }, async t => {
+  const browser = await launchBrowser(t)
+  if (browser) await checkNavigation(t, browser)
+})
+
+test('the public host renders independent builds on one page and invokes their forms', { timeout: 45_000 }, async t => {
+  const browser = await launchBrowser(t)
+  if (!browser) return
 
   const directory = await mkdtemp(join(tmpdir(), 'ainess-rsc-host-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -429,7 +442,7 @@ test('the public host renders independent builds on one page and invokes their f
       })
       await page.route(runtimeOrigin + '/**', route => {
         const path = new URL(route.request().url()).pathname
-        const body = path === '/host/hydrate.mjs' ? assets.get(path) : undefined
+        const body = path === '/host/hydrate.js' ? assets.get(path) : undefined
         return route.fulfill({ status: body ? 200 : 404, body, contentType: 'text/javascript',
           headers: { 'Access-Control-Allow-Origin': '*' } })
       })
@@ -501,8 +514,8 @@ test('the public host renders independent builds on one page and invokes their f
         await submit.click()
         await region.getByText(`${name} saved updated ${name} for member`, { exact: true }).waitFor({ timeout: 5_000 })
       }
-      for (const { buildId } of releases) {
-        assert.ok(requested.some(url => url.includes(`/assets/${moduleId}/${buildId}/`) && url.endsWith('.mjs')))
+      for (const { manifest: { buildId, targets } } of published) {
+        assert.ok(requested.includes(`${app.origin}/assets/${moduleId}/${buildId}/${targets.browser}`))
         assert.ok(requested.some(url => url.includes(`/assets/${moduleId}/${buildId}/`) && url.endsWith('.css')))
       }
       assert.deepEqual(errors, [])

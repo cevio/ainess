@@ -132,7 +132,7 @@ test('builds named entries with independent SSR and browser references for use c
   assert.deepEqual(await verifyRscArtifact(outputDir), manifest)
   assert.deepEqual(manifest.entries, ['listing', 'total'])
   assert.ok(manifest.targets.ssr)
-  assert.ok(manifest.targets.browser)
+  assert.equal(manifest.targets.browser, 'browser/index.js')
   const code = await readFile(join(outputDir, manifest.targets.server), 'utf8')
   assert.match(code, /registerClientReference/)
   assert.doesNotMatch(code, /client button label/)
@@ -155,7 +155,7 @@ test('a browser shared-module list matches exact imports and leaves standalone a
       ...options, outputDir, buildId, ...(buildId === 'shared' && { browserSharedModules: explicit }),
     })
     const bundles = await Promise.all(['browser/', 'ssr/'].map(async prefix => {
-      const modules = manifest.files.filter(({ path }) => path.startsWith(prefix) && path.endsWith('.mjs'))
+      const modules = manifest.files.filter(({ path }) => path.startsWith(prefix) && /\.m?js$/.test(path))
       return (await Promise.all(modules.map(({ path }) => readFile(join(outputDir, path), 'utf8')))).join('\n')
     }))
     const [browser, ssr] = bundles
@@ -172,17 +172,20 @@ test('a browser shared-module list matches exact imports and leaves standalone a
 })
 
 test('CommonJS receives shared ESM namespaces and explicit module.exports values', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'ainess-rsc-shared-namespace-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
-  await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(root, 'node_modules'), 'junction')
+  const workspace = await mkdtemp(join(tmpdir(), 'ainess-rsc-shared-namespace-'))
+  t.after(() => rm(workspace, { recursive: true, force: true }))
+  await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(workspace, 'node_modules'), 'junction')
+  const root = join(workspace, 'app')
   const name = 'shared-browser-fixture'
-  const files = {
-    'package.json': JSON.stringify({ name, type: 'module', exports: {
+  const peer = 'node_modules/' + name
+  await files.mkdir(join(root, peer), { recursive: true })
+  const sources = {
+    [peer + '/package.json']: JSON.stringify({ name, type: 'module', exports: {
       '.': './mixed.mjs', './false': './false.mjs', './undefined': './undefined.mjs',
     } }),
-    'mixed.mjs': 'export default "default"; export const named = "named"',
-    'false.mjs': 'export default "default"; const value = false; export { value as "module.exports" }',
-    'undefined.mjs': 'export default "default"; const value = undefined; export { value as "module.exports" }',
+    [peer + '/mixed.mjs']: 'export default "default"; export const named = "named"',
+    [peer + '/false.mjs']: 'export default "default"; const value = false; export { value as "module.exports" }',
+    [peer + '/undefined.mjs']: 'export default "default"; const value = undefined; export { value as "module.exports" }',
     'page.jsx': 'import Client from "./client.js"; export default () => <Client />',
     'client.js': `'use client'
       import * as namespace from '${name}'
@@ -191,7 +194,7 @@ test('CommonJS receives shared ESM namespaces and explicit module.exports values
       export default function Client() { return null }`,
     'bridge.cjs': `module.exports = [require('${name}'), require('${name}/false'), require('${name}/undefined')]`,
   }
-  await Promise.all(Object.entries(files).map(([file, contents]) => writeFile(join(root, file), contents)))
+  await Promise.all(Object.entries(sources).map(([file, contents]) => writeFile(join(root, file), contents)))
   const outputDir = join(root, 'result')
   const manifest = await buildRscModule({
     root, outputDir, moduleId: 'fixture', buildId: 'one', entries: { preview: { source: 'page.jsx' } },

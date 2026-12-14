@@ -22,4 +22,4 @@
 - 拨号端和接入端都启用 TCP KeepAlive，首次探测的空闲阈值默认为 30 秒。`connect()` 和 `listen()` 在启动入口校验可选的 `keepAliveInitialDelayMs`，由应用为相应连接设置首次探测时机。`peer.onClose()` 在端点终止在途调用后异步通知 `RpcCloseInfo`，关闭后订阅也会收到通知。每个订阅最多执行一次，返回的函数可取消尚未执行的通知。通知原因取决于本端观测，应用管理连接表和重连。
 - `resolveKeepAliveInitialDelay(delayMs?)` 在读取候选配置时复用启动时的校验及默认值。`server.setKeepAliveInitialDelay(delayMs?)` 更新后续接入连接的阈值。已有连接继续使用建立时的阈值。
 - `peer.localAddress` 提供创建该 TCP 端点时的本地 IP，供应用片段做本地网卡选择。
-- 在根目录运行 `pnpm --filter @ainess/rpc build` 和 `node --test 'packages/rpc/test/*.test.js'` 验证拆帧、真实 TCP 调用和生命周期，再运行 `pnpm test` 验证整个工作区。
+- 局部验证时在根目录运行 `pnpm --filter @ainess/rpc... run build` 和 `node --test 'packages/rpc/test/*.test.js'`，覆盖拆帧、真实 TCP 调用和生命周期。整仓验收可直接运行 `pnpm test`。

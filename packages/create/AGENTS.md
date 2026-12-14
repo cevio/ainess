@@ -14,4 +14,4 @@
 - RSC 模板用开发依赖 `@ainess/rsc-site-build` 生成站点。`@ainess/app-start` 加载生产配置，配置通过 `@ainess/rsc-client` 装配已发布产物。
 - Micro 模板的 Registry 登记和 `pnpm check:rpc` 从 `#micro-service` 导入项目根目录的 `micro-service.json`。文件记录创建时的服务名，程序生成的包名可以独立变更。`pnpm check:rpc` 通过 `services: false` 在客户端关闭目录扫描，服务端仍从发布目录加载服务。只部署构建产物时随项目清单保留该配置文件。
 - 每次生成查询 npm `latest`，优先选择最新可用版本。发生依赖冲突时在所选包范围内尝试较早的兼容发布，包括 Ainess 适配器。React、React DOM、RSC 运行时使用同一个版本，Next 按这个共同版本选择兼容发布。Registry URL 禁止内嵌凭据。整个请求及正文读取遇到暂时网络故障、超时、HTTP 408、429 或 5xx 时重试一次。格式错误直接报告。解析失败发生在写入项目之前，目标文件以独占写入方式创建。
-- 运行 `pnpm test` 检查 31 种非空组合、版本解析、同时创建同一目标和编译中断清理。构建工作区后执行 `pnpm --filter @ainess/create test:packed`，通过本地测试 registry 安装当前打包产物，验证单项、多选、环境文件、请求及退出。HTTP 用例从空的安装目录重新安装生产依赖并核对范围，Micro 用例修改包名后验证 RPC 自检。
+- 运行 `pnpm test` 检查 31 种非空组合、版本解析、同时创建同一目标和编译中断清理。打包验证需在构建工作区后另行执行 `pnpm --filter @ainess/create test:packed`，通过本地测试 registry 安装当前打包产物。非工作区依赖可能从上游下载。验证单项、多选、环境文件、请求及退出。HTTP 用例从空的安装目录重新安装生产依赖并核对范围，Micro 用例修改包名后验证 RPC 自检。
