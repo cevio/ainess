@@ -183,8 +183,13 @@ test('HTTP bounds the retired SSE drain so it can apply another configuration', 
   })
   await app.plugin(httpFromConfig({ namespace, paths: [['plugin']] }), { switchTimeoutMs: 300 }).await()
   const events = new PassThrough()
+  const released = gate()
+  /** @type {import('node:http').ServerResponse | undefined} */
+  let active
   app.http.route('GET', '/items', request => { request.body = 'items' })
   app.http.route('GET', '/events', request => {
+    active = request.res
+    active.once('close', released.release)
     request.type = 'text/event-stream'
     request.body = events
     events.write('data: open\n\n')
@@ -200,11 +205,14 @@ test('HTTP bounds the retired SSE drain so it can apply another configuration', 
     assert.ok(response.body)
     const reader = response.body.getReader()
     assert.equal(Buffer.from((await reader.read()).value ?? []).toString(), 'data: open\n\n')
+    assert.ok(active)
+    assert.ok(active.listenerCount('close') <= active.getMaxListeners(), 'one application cleanup must fit')
     changes.emit('plugin', { router: { ignoreTrailingSlash: true, caseSensitive: true } })
     await until(signal, async () => (await request(address.port, '/items/')).status === 200)
     changes.emit('plugin', { router: { ignoreTrailingSlash: true, caseSensitive: false } })
     await until(signal, async () => (await request(address.port, '/ITEMS/')).status === 200)
     await assert.rejects(reader.read(), TypeError)
+    await released.promise
     assert.deepEqual(app.http.address(), address)
   } finally {
     events.end()

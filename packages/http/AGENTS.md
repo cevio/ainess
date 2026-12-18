@@ -18,8 +18,9 @@
 - 监听 Fiber 管理 Node HTTP Server、连接和关闭期限。应用先等待监听 Fiber 排空并释放适配器，再卸载根 Fiber。启动失败时释放已获取的资源，保留原始错误。已退役的启动发生独立错误时，由 Cordis 日志报告。提供者在准备期间卸载时，监听 Fiber 回收已准备的处理函数。
 - `/config-center` 公开 `httpFromConfig(location)`、`httpListenerFromConfig(location)`、`HttpOverrides` 和 `HttpListenerOverrides`，使用可选 peer `@ainess/config-center-client`。`httpFromConfig()` 通过 `switchWithConfig()` 准备隔离的原生路由，适配器持有稳定的公开服务并在旧请求排空后卸载旧路由。`httpListenerFromConfig()` 通过 `applyWithConfig()` 管理入口，只在地址改变时绑定候选。发布候选地址前同步刷新 Upgrade 分发，处理 Node 监听事件回调同步造成的登记变化，再排空旧入口。候选失败保留现用资源。固定初始装配使用原生启动和清理。两种配置入口可以各自与固定参数入口组合。
 - 本地 `switchTimeoutMs` 分别限制 HTTP 候选路由准备和旧路由排空。回退处理器接管响应后，路由代际的排空等待即释放该响应，监听器仍持有其连接。本地 `replacementTimeoutMs` 限制后续候选监听的绑定和 `prepare`。两者默认 `30_000` 毫秒。候选超时会释放候选并报告失败，路由排空超时关闭承载未完成旧响应的连接。首次启动使用应用启动期限。监听器复用 Runtime 的绑定比较和启动信号辅助，监听器的响应排空期限仍由 `shutdownTimeoutMs` 控制。
-- 启动中撤销 `configCenter` 注入时，`httpFromConfig()` 取消正在等待的子 Fiber。配置中心恢复后，Cordis 可重新激活仍然挂载的适配器。
-- `@ainess/http/request-signal` 提供 Node 服务端的 `getHttpRequestSignal()`。监听器为每个请求创建一个信号，连接提前关闭时触发，响应正常完成时清理监听器。Koa 和原生适配器都只略过该请求信号本身造成的失败，独立错误沿各自入口报告。相同 Node 运行环境中的适配器和已打包模块共享同一个请求异步上下文。请求上下文之外返回 `undefined`。
-- 同一子路径的 `bindHttpResponseSignal(body, signal)` 记录 Node `Readable` 已使用的取消信号。对显式绑定且需发送响应体的流，由 HTTP 运行 Node pipeline，在其回调中识别取消引起的提前关闭。Koa 仍处理普通流、HEAD 和无响应体状态，以及应用独立的处理、上游和清理错误。
+- 启动中撤销 `configCenter` 注入时，`httpFromConfig()` 取消正在等待的子 Fiber。配置中心恢复后，Cordis 可重新激活仍然挂载的适配器。路由排空复用当前请求信号监听断连。适配器在请求上下文外转发时，路由直接监听响应的 `close` 事件。
+- `@ainess/http/request-signal` 提供 Node 服务端的 `getHttpRequestSignal()`。监听器为每个请求创建一个信号，响应的 `close` 先于 `finish` 时中止。首个事件负责清理监听器并结束该请求的排空计数。对 HTTP/1.1 流水线请求，监听器按连接跟踪未分配 Socket 的响应，连接关闭时补齐旧版 Node 未发出的关闭通知。Koa 和原生适配器都略过该请求信号本身造成的失败。相同 Node 运行环境中的适配器和已打包模块共享同一个请求异步上下文。请求上下文之外返回 `undefined`。
+- 同一子路径的 `bindHttpResponseSignal(body, signal)` 记录流已使用的取消信号。绑定至 HTTP 接管之间，临时监听保留源流实际发出的错误。流正常交给管道或结束时移除临时监听。已关闭且带错误的流仍需等候 Node 派发最后的错误事件，未发送流和绑定流共用这段观察逻辑。同一运行环境中的安装副本通过弱引用表共享信号和接管前的观察结果。
+- Koa 入口发送 Node `Readable` 时，HTTP 统一运行 `pipeline`。根据当前请求的 Socket 错误、响应和源流的关闭顺序识别客户端断开。中间件已设置流但尚未返回时，HTTP 观察清理结果，未分配 Socket 的响应和断开后返回的流由 HTTP 销毁，其余由 Koa 销毁。发送期间只在管道回调中过滤断连产生的提前关闭和 Koa 已处理的重复错误。上游、清理和应用独立上报的同码错误仍交给 Koa。HEAD、无响应体状态及其他响应体继续由 Koa 处理。用真实 TCP 关闭和重置验证普通流和绑定流。
 - 共享中间件、显式路由和目录路由各自在注册入口校验中间件。每个请求执行它进入 Koa 链时选定的中间件，撤销只影响后续请求。中间件重复调用 `next()` 时，后一调用拒绝。
 - Cordis 由宿主提供。包依赖 `@ainess/loader`、`@ainess/runtime` 的 Cordis 装配辅助、Koa、find-my-way 和 `@standard-schema/spec` 类型。运行根目录 `pnpm test` 验证真实请求、Controller 校验与目录装配、并发请求取消隔离、注册归属、启动回滚、Upgrade 分发和关闭顺序。

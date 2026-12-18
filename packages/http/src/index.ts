@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { pipeline, Readable } from 'node:stream'
 import { Service, type Context, type Disposable, type Fiber } from '@deepseek-ai/cordis'
@@ -6,7 +7,7 @@ import findMyWay from 'find-my-way'
 import Koa from 'koa'
 import { httpControllers, type HttpControllerDirectoryOptions } from './controllers.js'
 import { createListener, type HttpHandler, type HttpListenerOptions, type HttpUpgradeHandler } from './listener.js'
-import { responseSignals } from './request-signal-storage.js'
+import { responseSignals, responseWatches, watchResponseFailure, type ResponseWatch } from './request-signal-storage.js'
 import { getHttpRequestSignal } from './request-signal.js'
 import {
   composeMiddleware, escapeLiteralHttpPath, findRoute, prepareRouteHandler, registerHttpRoute,
@@ -46,40 +47,108 @@ function canUseRouteFallback(request: Koa.Context): boolean {
     && !stream.destroyed && !stream.readableEnded && !stream.readableDidRead && stream.readableFlowing !== true
 }
 
+function responseStream(request: Koa.Context): Readable | undefined {
+  const { body, status } = request
+  if (request.respond === false || !(body instanceof Readable) || request.method === 'HEAD'
+    || status === 204 || status === 205 || status === 304) return
+  return body
+}
+
 function filterResponseErrors(request: Koa.Context, signal: AbortSignal) {
+  const { res } = request
   const onError = request.onerror
   let body: Readable | undefined
-  let bodySignal: AbortSignal | undefined
-  let responseClosedFirst = false
-  request.onerror = function (error) {
+  let watch: ResponseWatch | undefined
+  let responseError: Error | undefined
+  let destroyedBy: 'koa' | 'abort' | 'pipeline' | undefined
+
+  function takeSource(source: Readable) {
+    body = source
+    watch = responseWatches.get(source)
+    if (!watch) return
+    responseWatches.delete(source)
+    // Node may have set closed but not yet emitted the final error. Pipeline only sees .errored then.
+    if (!source.closed || !source.errored) watch.stop()
+  }
+
+  function watchUnsent(source: Readable) {
+    takeSource(source)
+    watchResponseFailure(source, error => {
+      if (error !== responseError) request.onerror(error)
+    })
+  }
+
+  function observeInterruption(owner: 'koa' | 'abort') {
+    if (body) {
+      if (!body.destroyed) destroyedBy = owner
+      return true
+    }
+    // Middleware may still be awaiting work. Koa can only clean up a body with an assigned socket.
+    const pending = responseStream(request)
+    if (!pending) return false
+    watchUnsent(pending)
+    if (!res.socket) pending.destroy()
+    return true
+  }
+
+  // Register before middleware so an abort handler can destroy the source without masking who closed first.
+  const subscription = addAbortListener(signal, () => {
+    res.off('finish', unwatch)
+    if (!res.errored || (!res.socket && request.req.socket.destroyed)) observeInterruption('abort')
+  })
+  const unwatch = () => subscription[Symbol.dispose]()
+  res.once('finish', unwatch)
+  request.onerror = function (error: NodeJS.ErrnoException) {
+    // Koa forwards the socket error before destroying the body without a cause.
+    if (error && error === request.req.socket.errored && observeInterruption('koa')) {
+      const brokenPipe = error.code === 'EPIPE' && error.syscall === 'write'
+      if (!res.errored && (error.code === 'ECONNRESET' || brokenPipe)) return
+      responseError = error
+    }
+    if (error && body?.errored === error) {
+      error = watch?.failure ?? error
+      if (isAbortFromSignal(error, responseSignals.get(body))) return
+    }
     if (isAbortFromSignal(error, signal)) return
-    if (error && body?.errored === error && isAbortFromSignal(error, bodySignal)) return
-    if (error && responseClosedFirst && body?.errored === error
-      && (error as NodeJS.ErrnoException).code === 'ERR_STREAM_PREMATURE_CLOSE') return
     Reflect.apply(onError, this, [error])
   }
 
   return () => {
-    const { body: source, res } = request
-    if (request.respond === false || res.destroyed || !(source instanceof Readable)) return
-    body = source
-    bodySignal = responseSignals.get(source)
+    const source = responseStream(request)
+    if (!source) return
+    if (res.destroyed) {
+      // A controller can return a new stream after the connection closed.
+      request.respond = false
+      if (source !== body) {
+        watchUnsent(source)
+        source.destroy()
+      }
+      return
+    }
+    if (!request.writable) return
+
+    takeSource(source)
     res.once('close', () => {
-      // Observe the source before the response pipeline reacts to the transport closing.
-      responseClosedFirst = signal.aborted && !res.errored && !source.destroyed
+      // Only a source still open after cancellation will be destroyed by the pipeline.
+      if (destroyedBy === 'abort' && !source.destroyed) destroyedBy = 'pipeline'
     })
 
-    const status = request.status
-    if (!bodySignal || !request.writable || request.method === 'HEAD'
-      || status === 204 || status === 205 || status === 304) return
-
-    // Bound streams report pipeline diagnostics here so application calls to onerror stay independent.
+    // Keep pipeline diagnostics separate from explicit application calls to onerror.
     request.respond = false
     pipeline(source, res, (error: NodeJS.ErrnoException | null) => {
-      if (!error) return
-      const failure = res.errored
-      if (error.code === 'ERR_STREAM_PREMATURE_CLOSE' && failure && source.errored === failure
-        && isAbortFromSignal(failure, bodySignal)) return
+      const failure = source.errored
+      if (destroyedBy === 'koa') {
+        // Koa suppresses the body's error event. Its cleanup can fail independently of the socket.
+        if (failure && failure !== responseError) request.onerror(failure)
+        return
+      }
+      if (!error || error === responseError) return
+      if (error.code === 'ERR_STREAM_PREMATURE_CLOSE') {
+        if (responseError && failure !== error) return
+        if (source.readableEnded && !failure && signal.aborted) return
+        if (destroyedBy === 'abort' && !failure) return
+        if (destroyedBy === 'pipeline' && failure === error) return
+      }
       request.onerror(error)
     })
   }

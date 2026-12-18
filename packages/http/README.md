@@ -243,10 +243,16 @@ export default defineApp({
 
 从 `@ainess/http/request-signal` 导入 `getHttpRequestSignal(): AbortSignal | undefined`。它在同一 Node 运行环境的请求上下文中返回当前请求的信号，客户端提前断开时中止，正常响应结束时清理事件监听。上下文之外返回 `undefined`。在 Controller、Koa 中间件和 Node 运行时的 Next.js 服务端代码中，把信号传给支持取消的操作，例如 `fetch(url, { signal: getHttpRequestSignal() })`。
 
-原生适配器和 Koa 响应处理都会略过当前请求信号本身造成的错误。Koa 还会略过客户端先断开时 Node 为响应 `Readable` 生成的提前关闭错误。上游流先关闭、清理失败或处理器发生独立异常时，沿用该请求入口的错误处理。
+HTTP/1.1 流水线请求可以并发处理，响应按请求顺序发出。连接提前关闭时，所有未完成请求的信号都会中止，包括等待前一个响应结束的请求。已经正常结束的请求不受影响。
 
-应用若用独立信号控制 Node 响应流，可以从同一子路径导入 `bindHttpResponseSignal(body: Readable, signal: AbortSignal): void`。例如用 `Readable.from(chunks, { signal })` 创建响应流，再调用 `bindHttpResponseSignal(body, signal)` 并设置 `request.body = body`。发送绑定的流时，HTTP 根据实际流错误及其原因识别取消，并将独立异常交给 Koa。响应状态、头部和 HEAD 行为沿用 Koa。客户端仍能观察到未发送完的响应中断。
+原生适配器和 Koa 响应处理都会略过当前请求信号本身造成的错误。通过 Koa 发送 Node `Readable` 时，HTTP 会略过客户端断连产生的 `ECONNRESET`、写入已断开连接时的 `EPIPE` 和管道的 `ERR_STREAM_PREMATURE_CLOSE`。应用可以在请求信号中止时主动销毁流。客户端提前断开时，已设置但还没发送的流和 Controller 随后返回的流也会被销毁，HTTP 仍会观察清理结果。
+
+上游流先关闭、清理失败或应用主动上报的独立错误仍交给 Koa，即使错误码相同。管道不会重复上报 Koa 已处理的同一次响应失败。
+
+应用若用独立信号控制 Node 响应流，可以从同一子路径导入 `bindHttpResponseSignal(body: Readable, signal: AbortSignal): void`。例如用 `Readable.from(chunks, { signal })` 创建响应流，随即调用 `bindHttpResponseSignal(body, signal)`，再设置 `request.body = body`。流本身负责响应信号。绑定后，HTTP 会保留发送前发生的清理错误，即使流上保存的原因仍是取消。重复绑定同一条流不会增加监听器。临时监听在 HTTP 接管或流结束时移除。流已关闭但仍有待派发的错误时，HTTP 会等这次错误处理完再移除监听。
+
+发送绑定的流时，HTTP 根据实际流错误及其原因识别取消，并将独立异常交给 Koa。响应状态、头部和 HEAD 行为沿用 Koa。客户端仍能观察到未发送完的响应中断。
 
 ## 验证
 
-在仓库根目录运行 `pnpm test`，或 `pnpm build` 后运行 `node --test packages/http/test/*.test.js`。测试发出真实 HTTP 请求和协议升级，验证路由、一次性校验、目录冲突回滚、并发请求取消隔离、响应流报错和关闭期限。 [HTTP 测试](test/http.test.js) · [Controller 测试](test/controllers.test.js) · [取消测试](test/request-signal.test.js) · [Upgrade 测试](test/upgrade.test.js)
+在仓库根目录运行 `pnpm test`，或 `pnpm build` 后运行 `node --test packages/http/test/*.test.js`。测试发出真实 HTTP 请求和协议升级，验证路由、一次性校验、目录冲突回滚、并发请求取消隔离、TCP 重置、响应流报错和关闭期限。 [HTTP 测试](test/http.test.js) · [Controller 测试](test/controllers.test.js) · [取消测试](test/request-signal.test.js) · [Upgrade 测试](test/upgrade.test.js)

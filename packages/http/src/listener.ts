@@ -95,7 +95,7 @@ export function createListener(
   let shutdownTimeoutMs = prepareShutdownTimeout(options.shutdownTimeoutMs)
 
   const server = createServer()
-  const sockets = new Set<Socket>()
+  const sockets = new Map<Socket, Set<ServerResponse> | undefined>()
   const upgraded = new Set<Duplex>()
   const shutdown = new AbortController()
   let activeResponses = 0
@@ -108,10 +108,21 @@ export function createListener(
   let closing: Promise<void> | undefined
 
   server.on('connection', (socket) => {
-    sockets.add(socket)
+    sockets.set(socket, undefined)
     socket.once('close', () => {
+      const queued = sockets.get(socket)
       sockets.delete(socket)
       upgraded.delete(socket)
+      if (!queued?.size) return
+      for (const response of queued) response.destroy()
+      // Older Node releases wait forever for an unassigned response to receive a socket.
+      // Give native destroy its close event first, then notify only the stranded responses.
+      process.nextTick(() => {
+        for (const response of queued) {
+          if (!response.closed) response.emit('close')
+        }
+        queued.clear()
+      })
     })
   })
 
@@ -188,16 +199,27 @@ export function createListener(
         return
       }
 
+      if (!response.socket) {
+        // A pipelined request can run while the preceding response still owns this socket.
+        const queued = sockets.get(request.socket) ?? new Set<ServerResponse>()
+        sockets.set(request.socket, queued)
+        queued.add(response)
+        response.once('socket', () => queued.delete(response))
+      }
       const cancellation = new AbortController()
       activeResponses++
       const done = () => {
         response.off('finish', done)
-        response.off('close', done)
+        response.off('close', disconnect)
         if (--activeResponses === 0) notifyDrained?.()
-        if (!response.writableFinished) cancellation.abort()
       }
-      response.once('finish', done)
-      response.once('close', done)
+      const disconnect = () => {
+        // A reset can end the source and set writableFinished without a response finish event.
+        done()
+        cancellation.abort()
+      }
+      response.on('finish', done)
+      response.on('close', disconnect)
       try {
         const handle = prepared?.handle ?? handleHttp
         await requestSignalStorage.run(cancellation.signal, () => handle(request, response))
@@ -249,7 +271,7 @@ export function createListener(
     draining = true
     const closed = new Promise<NodeJS.ErrnoException | undefined>((resolve) => server.close(resolve))
     const deadline = setTimeout(() => {
-      for (const socket of sockets) socket.destroy()
+      for (const socket of sockets.keys()) socket.destroy()
     }, shutdownTimeoutMs)
 
     try {
@@ -257,7 +279,7 @@ export function createListener(
       if (activeResponses) {
         await new Promise<void>((resolve) => { notifyDrained = resolve })
       }
-      for (const socket of sockets) {
+      for (const socket of sockets.keys()) {
         if (!upgraded.has(socket)) socket.destroySoon()
       }
       const error = await closed

@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isAbortFromSignal, waitForSignal } from '@ainess/runtime/abort'
 import { waitForFiberActivation, watchStartupInterruption } from '@ainess/runtime/cordis'
@@ -9,6 +10,7 @@ import {
   http, type HttpHandler, type HttpListenerOptions, type HttpMethod, type HttpOptions, type HttpRouteMiddleware,
   type HttpUpgradeHandler,
 } from './index.js'
+import { getHttpRequestSignal } from './request-signal.js'
 import { composeMiddleware, registerRoute, type RouteOptions } from './route.js'
 
 interface RoutingGeneration {
@@ -139,13 +141,17 @@ export class ConfiguredHttp extends http {
     }
     this.requestChains.set(request, this.sharedChain)
     const complete = new Promise<void>(resolve => {
+      // Reuse the listener's close notification when the adapter passes through the request context.
+      const signal = getHttpRequestSignal()
       const finish = () => {
         response.off('finish', finish)
-        response.off('close', finish)
+        if (subscription) subscription[Symbol.dispose]()
+        else response.off('close', finish)
         resolve()
       }
+      const subscription = signal && addAbortListener(signal, finish)
       response.once('finish', finish)
-      response.once('close', finish)
+      if (!signal) response.once('close', finish)
     })
     const handled = Promise.resolve().then(() => generation.access.handle(request, response))
     const settled = Promise.allSettled([handled, complete])
