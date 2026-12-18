@@ -11,17 +11,18 @@ export interface Peer {
   readonly closed: Promise<void>
   close(): void
   terminate(): void
-  heartbeat(): void
+  heartbeat?(): void
 }
 
 type ReportError = (error: unknown) => void
 const maxQueuedMessages = 256
 
-export function refuseUpgrade(socket: Duplex, status: number) {
+export function refuseUpgrade(socket: Duplex, status: number, headers: string[] = []) {
   if (!socket.writable || socket.writableEnded) return
-  socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => {
-    socket.destroy()
-  })
+  const lines = [
+    `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? ''}`, 'Connection: close', 'Content-Length: 0', ...headers,
+  ]
+  socket.end(lines.join('\r\n') + '\r\n\r\n', 'latin1', () => socket.destroy())
 }
 
 export async function closePeers(peers: ReadonlySet<Peer>, timeoutMs: number | null) {

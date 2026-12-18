@@ -2,9 +2,10 @@ import { isAbortFromSignal, waitForSignal } from '@ainess/runtime/abort'
 import { captureFiberScope, waitForFiberActivation, watchStartupInterruption } from '@ainess/runtime/cordis'
 import { Service, type Context, type Disposable, type Fiber } from '@deepseek-ai/cordis'
 import type { Ingress } from './listener.js'
+import { ownProxy } from './proxy.js'
 import { assertRoutePath, namedEndpoint, registerRoute, type TransportRoute } from './route.js'
 import { createIngress, listenerState, startListener, Websocket } from './service.js'
-import type { WebSocketOptions } from './types.js'
+import type { WebSocketOptions, WebSocketProxyOptions } from './types.js'
 
 export const nativeWebSocketKey = 'configuredWebSocket'
 
@@ -13,8 +14,7 @@ interface Generation {
 }
 
 interface Route {
-  readonly path: string
-  readonly endpoint: unknown
+  readonly attach: (socket: Websocket) => Disposable<Promise<void>>
   readonly registrations: Map<Generation, Disposable<Promise<void>>>
 }
 
@@ -25,7 +25,7 @@ function captureEndpoint(endpoint: unknown): unknown {
 }
 
 function register(route: Route, generation: Generation): void {
-  const dispose = generation.socket[registerRoute](route.path, route.endpoint)
+  const dispose = route.attach(generation.socket)
   route.registrations.set(generation, dispose)
 }
 
@@ -76,17 +76,25 @@ class ConfiguredWebsocket extends Service {
   }
 
   [registerRoute](path: string, endpoint: unknown): Disposable<Promise<void>> {
-    return this.ctx.effect(() => {
-      const generation = this.select()
-      if (!generation) throw new Error('No active WebSocket service')
-      const route: Route = { path, endpoint: captureEndpoint(endpoint), registrations: new Map() }
-      register(route, generation)
-      this.routes.add(route)
-      return async () => {
-        this.routes.delete(route)
-        await Promise.all([...route.registrations.values()].map(dispose => dispose()))
-      }
-    }, `websocket.route(${path})`)
+    const captured = captureEndpoint(endpoint)
+    const attach = (socket: Websocket) => socket[registerRoute](path, captured)
+    return this.ctx.effect(() => this.install(attach), `websocket.route(${path})`)
+  }
+
+  proxy({ match, resolve }: WebSocketProxyOptions): Disposable<Promise<void>> {
+    return ownProxy(this.ctx, () => this.install(socket => socket.proxy({ match, resolve })))
+  }
+
+  private install(attach: Route['attach']): Disposable<Promise<void>> {
+    const generation = this.select()
+    if (!generation) throw new Error('No active WebSocket service')
+    const route: Route = { attach, registrations: new Map() }
+    register(route, generation)
+    this.routes.add(route)
+    return async () => {
+      this.routes.delete(route)
+      await Promise.all([...route.registrations.values()].map(dispose => dispose()))
+    }
   }
 
   [createIngress](timeout?: number | null): Ingress {

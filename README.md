@@ -18,7 +18,7 @@ Ainess 是一个基于 `@deepseek-ai/cordis` 的 TypeScript ESM monorepo。Cordi
 | [@ainess/rsc-client](packages/rsc-client/README.md) | 装配已发布的 Controller 站点，运行共享布局、SSR 与水合，可从配置中心更新文档元数据。 |
 | [@ainess/rsc-host](packages/rsc-host/README.md) | 在现有 HTTP 服务预挂载或按版本加载独立构建，提供流式 SSR、导航 Flight 和 Server Functions。 |
 | [@ainess/rsc-next](packages/rsc-next/README.md) | App Router 页面内嵌独立 RSC 构建及全页 HTML 脚本后置。 |
-| [@ainess/websocket](packages/websocket/README.md) | 注册或按目录装配 WebSocket 端点，提供命名方法、事件、流和中间件。 |
+| [@ainess/websocket](packages/websocket/README.md) | 注册或按目录装配 WebSocket 端点，提供命名方法、事件、流、中间件和可选的透明反向代理。 |
 | [@ainess/websocket-client](packages/websocket-client/README.md) | 在浏览器或 Node.js 中调用 WebSocket 方法、消费流、收发事件并自动重连。 |
 | [@ainess/websocket-shared](packages/websocket-shared/README.md) | 维护服务端与客户端共用的模式枚举、JSON 帧和流辅助逻辑。 |
 | [@ainess/model](packages/model/README.md) | 定义和调用类型化领域方法，装配目录，生成声明和各自的开发、生产清单。 |
@@ -119,7 +119,7 @@ export default () => ({
 - Controller 可以把校验后的输入交给 Model，Model 方法通过自己的 `inject` 获取 TypeORM 或其他业务依赖。 [HTTP、Model 和 TypeORM 装配示例](skills/ainess/references/http.md#运行-httpmodel-和-typeorm)
 - 用 `defineCache` 声明缓存键、TTL 与回源依赖，在 `caches` 插件装配目录。缓存条目复用 `ioredis` 提供者并独立等待回源依赖。 [Redis 缓存装配示例](skills/ainess/references/ioredis.md#按目录装配并调用缓存)
 - 需要同一个端口提供 API 和页面时，在当前的 `httpListener` 入口传入 `prepare: httpNext(...)`，并按项目需要选择前缀分流或共享 Koa 中间件。 [Next.js 装配示例](skills/ainess/references/http-next.md)
-- 在 `websocket` 的 `routes` 选项中配置 `.ws` 目录。用 `websocketListener` 启动独立端口，或把 `websocketHttp` 装入 HTTP 应用。命名端点支持收发事件、调用方法和传输流。 [独立入口示例](packages/websocket/README.md#按目录装配) · [命名端点示例](skills/ainess/references/websocket.md#按文件装配命名端点)
+- 在 `websocket` 的 `routes` 选项中配置 `.ws` 目录。用 `websocketListener` 启动独立端口，或把 `websocketHttp` 装入 HTTP 应用。用 `ctx.websocket.proxy()` 为本地端点未命中的连接选择上游。命名端点支持收发事件、调用方法和传输流。 [双入口代理示例](skills/ainess/samples/http-websocket/README.md#透明反向代理) · [独立入口示例](packages/websocket/README.md#按目录装配) · [命名端点示例](skills/ainess/references/websocket.md#按文件装配命名端点)
 - 应用可以用 `RpcServer` 监听端口，用 `RpcPeer` 建立 TCP RPC 连接。连接两端都能调用对方的方法，传输通过字节窗口和 TCP 背压调度。Registry 和业务 RPC 的连接两端须使用相同的 `HELLO` 布局。Cordis 应用可由创建连接的插件托管其生命周期。 [RPC 协议](packages/rpc/README.md#传输协议) · [Cordis 装配示例](skills/ainess/references/rpc.md)
 - 可用 `pnpm exec ainess registry --port 9900` 启动独立 TCP 注册中心。业务 RPC 监听器启动后，用 Registry 客户端登记服务。消费方通过 `discovery.pick({ service, exclude? })` 取得一个地址，直接建立业务 RPC 连接。 [注册中心命令](packages/cli/README.md#启动注册中心) · [注册、发现和直连示例](skills/ainess/references/registry-client.md)
 - 在 `plugins` 中用 `micro` 配置 Registry、Controller 目录和服务 ID。应用已有 Registry 提供者时，用 `microWithRegistry()` 共享控制连接。在 `entries` 中用 `microListener` 绑定地址并登记实际端口，消费方通过 `ctx.micro.request()` 按服务名调用。 [同进程装配示例](packages/micro/README.md#快速开始) · [复用 Registry](packages/micro/README.md#复用-registry)

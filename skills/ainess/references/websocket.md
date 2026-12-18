@@ -10,7 +10,7 @@
 
 独立模式用主入口的 `websocketListener`，`ctx.websocket.address()` 返回实际地址。它自己绑定端口，宿主提供 Cordis，`ws` 由包提供。挂载模式同时装配 `@ainess/http` 和 `@ainess/websocket/http` 的 `websocketHttp`，然后用 `httpListener` 开启共享端口。业务处理函数可同时服务两个入口。浏览器重连使用独立的客户端包。 [WebSocket 客户端](websocket-client.md)
 
-配置中心用法从 `@ainess/websocket/config-center` 导入 `websocketFromConfig()` 和 `websocketListenerFromConfig()`。在应用挂载 `configCenter()`，分别用 `{ namespace, paths }` 选择服务和监听选项。可用 `use(plugin, overrides)` 提供目录 URL 和其他本地值，本地指定字段优先，普通对象递归合并，数组整体替换，`undefined` 沿用 YAML。有效路由或传输配置变化在现有端口发布，旧连接以 `1001` 收尾。`websocketFromConfig` 的本地 `switchTimeoutMs` 默认 `30_000` 毫秒，候选准备超时后保留活动路由并继续处理排队的最新配置。独立监听地址的候选绑定失败时保留原地址。共用 HTTP 端口时，仍用 `websocketHttp` 搭配 HTTP 入口。 [配置中心示例](https://github.com/cevio/ainess/blob/main/packages/websocket/README.md#从配置中心装配)
+配置中心用法从 `@ainess/websocket/config-center` 导入 `websocketFromConfig()` 和 `websocketListenerFromConfig()`。在应用挂载 `configCenter()`，分别用 `{ namespace, paths }` 选择服务和监听选项。可用 `use(plugin, overrides)` 提供目录 URL 和其他本地值，本地指定字段优先，普通对象递归合并，数组整体替换，`undefined` 沿用 YAML。有效路由或传输配置变化在现有端口发布，旧代本地连接以 `1001` 收尾，代理连接按传输层关闭。`websocketFromConfig` 的本地 `switchTimeoutMs` 默认 `30_000` 毫秒，候选准备超时后保留活动路由并继续处理排队的最新配置。独立监听地址的候选绑定失败时保留原地址。共用 HTTP 端口时，仍用 `websocketHttp` 搭配 HTTP 入口。 [配置中心示例](https://github.com/cevio/ainess/blob/main/packages/websocket/README.md#从配置中心装配)
 
 ## 运行两种入口
 
@@ -67,6 +67,15 @@ try {
 ```
 
 只使用独立入口时，在 `plugins` 保留 `websocket` 和业务路由注册，在 `entries` 保留 `websocketListener`。将业务 WebSocket 与 Next.js 共用端口时，把 `prepare: httpNext(...)` 交给 `httpListener`。Framework 的 `running.stop()` 先清理入口再卸载应用。直接使用 Cordis 时，先等待各入口的 `Fiber.dispose()`，再释放根 Fiber。撤销路由会取消在途握手并关闭它在两个入口上的连接。 [Next.js](http-next.md) · [框架生命周期](framework.md)
+
+## 透明反向代理
+
+从 `@ainess/websocket@4.1.0` 起，消费插件可声明 `inject: ['websocket']`，调用 `const remove = ctx.websocket.proxy({ match, resolve })` 为已有上游提供入口。适用于固定与配置中心装配。手动和目录端点的精确路径优先。同步 `match({ request, pathname, requestTarget })` 按注册顺序返回布尔值，首个命中后不再回退。只读检查 Node 请求，不读取流。共享端口记得为 HMR 和其他协议留出路径。
+
+`resolve` 额外接收 `signal`，每次有效握手只调用一次。宿主检查来源，再从可信记录选择 `{ target: { protocol: 'ws:', hostname, port } }` 或返回 `{ status: 403 }` 等 400～599 拒绝状态。TLS 上游用 `'wss:'`。原始路径和查询串默认保留，改写时整体替换 `requestTarget`。仅在需要时提供 `forwardHeaders: ['cookie']` 等白名单。四个类型 `WebSocketProxyOptions`、`WebSocketProxyMatch`、`WebSocketProxyRequest`、`WebSocketProxyDecision` 从包根导入。
+
+等待上游有效升级后才向客户端返回 `101`。整个握手共用 `handshakeTimeoutMs`，默认 5000 毫秒。每条连接多占一条上游连接，双向传输字节。上游管理鉴权、协议和心跳。用 `await remove()` 或卸载 Fiber 取消查找、断开连接。回调由代码注册，配置切换只重放仍有效的规则。
+[双入口示例](../samples/http-websocket/README.md#透明反向代理) · [参数和错误状态](https://github.com/cevio/ainess/blob/main/packages/websocket/README.md#透明反向代理)
 
 ## 按文件装配命名端点
 

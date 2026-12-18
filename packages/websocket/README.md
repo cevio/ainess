@@ -1,6 +1,6 @@
 # @ainess/websocket
 
-给 Cordis 应用提供 WebSocket 服务。业务通过 `ctx.websocket.route()` 注册端点，应用选择独立监听或挂载到 `@ainess/http`。同一份业务路由可以由两个入口提供。
+给 Cordis 应用提供 WebSocket 服务。业务通过 `ctx.websocket.route()` 注册端点，应用选择独立监听或挂载到 `@ainess/http`。两个入口可以同时提供本地端点和[透明反向代理](#透明反向代理)。
 
 浏览器和 Node.js 应用可用独立的 `@ainess/websocket-client` 建连和自动重连。 [客户端使用手册](../websocket-client/README.md)
 
@@ -140,7 +140,7 @@ export default defineApp({
 
 `use()` 或 `ctx.plugin()` 的第二个参数接收本地选项。普通对象逐字段合并，本地值优先，`undefined` 沿用 YAML，数组整体替换。一个路径选择完整对象，多个路径用各路径末段作为顶层选项名。示例从代码取得 `routes.directory` 和 `shutdownTimeoutMs: 10_000`，从 YAML 取得 `routes.prefix`、监听地址和端口。可以只接入其中一个配置插件，例如用 `websocketFromConfig()` 配合固定参数的 `websocketListener`，或用固定参数的 `websocket` 配合 `websocketListenerFromConfig()`。共用 HTTP 端口时，由 `websocketHttp` 挂载服务，HTTP 入口管理监听地址。
 
-生效选项变化时，配置适配器先在隔离作用域装配原生 `websocket` 和目录路由，再把后续握手切到就绪的候选。手动路由在发布前重放到候选，并随所属 Fiber 撤销。目录准备或路由重放失败时继续使用旧配置。独立和共享监听器继续使用原地址，旧连接收到 `1001` 并在原关闭期限内清理。独立监听地址变更时先绑定新地址，失败时保留旧监听，成功后关闭旧入口。地址相同时，更新 `shutdownTimeoutMs` 直接修改关闭期限，也可以将 `port: 0` 固定为当前实际分配的端口。停机取消候选、释放订阅，并等待入口和连接关闭。 [配置中心客户端](../config-center-client/README.md)
+生效选项变化时，配置适配器先在隔离作用域装配原生 `websocket` 和目录路由，再把后续握手切到就绪的候选。手动路由和代理规则在发布前按注册顺序重放到候选，并随所属 Fiber 撤销。目录准备或路由重放失败时继续使用旧配置。独立和共享监听器继续使用原地址，旧代本地连接收到 `1001`，代理连接在传输层关闭，按原关闭期限清理。独立监听地址变更时先绑定新地址，失败时保留旧监听，成功后关闭旧入口。地址相同时，更新 `shutdownTimeoutMs` 直接修改关闭期限，也可以将 `port: 0` 固定为当前实际分配的端口。停机取消候选、释放订阅，并等待入口和连接关闭。 [配置中心客户端](../config-center-client/README.md)
 
 `websocketFromConfig()` 的本地 `switchTimeoutMs` 限制热更新候选的目录准备和依赖等待，默认 `30_000` 毫秒，接受 `1` 到 `2_147_483_647`。超时后撤销候选，报告错误，保留活动路由和连接，并继续处理最新配置。首次装配使用应用的启动期限。
 
@@ -149,6 +149,7 @@ export default defineApp({
 | 导入入口 | 接口 | 用法 |
 | --- | --- | --- |
 | `@ainess/websocket` | `websocket`、`WebSocketOptions`、`WebSocketNamedEndpointLimits`、`WebSocketService` | 安装 `websocket` 服务，可通过 `routes` 装配目录，通过 `named` 配置命名端点容量。消费插件声明 `inject: ['websocket']`。 |
+| `@ainess/websocket` | `WebSocketProxyOptions`、`WebSocketProxyMatch`、`WebSocketProxyRequest`、`WebSocketProxyDecision` | 用 `ctx.websocket.proxy()` 为未命中本地端点的握手选择上游或拒绝。[代理接口](#透明反向代理) |
 | `@ainess/websocket` | `websocketListener`、`WebSocketListenerOptions` | 使用 `{ host?, port, shutdownTimeoutMs? }` 挂载独立入口。`port: 0` 使用空闲端口，省略 `host` 时由 Node 选择绑定地址。`shutdownTimeoutMs` 默认 `30_000` 毫秒，接受 `0` 到 `2_147_483_647`。同一服务可装配一个独立监听器。 |
 | `@ainess/websocket` | `defineWebSocketEndpoint(options): WebSocketRoute`、`defineWebSocketMethod(method): WebSocketEndpointMethod` | 前者把方法、事件和中间件装成可注册的路由，后者声明单个方法并保留 Schema 类型推导。 [命名接口](#命名端点与中间件) |
 | `@ainess/websocket` | `new WebSocketEndpointError(code, message?, options?)`、`WebSocketMethodMode` | 抛出错误时，可用非空 `code` 指定发送给客户端的业务码，`message` 默认等于 `code`，`options.cause` 保留本地原因。用枚举指定方法的输入和输出流向。 |
@@ -164,11 +165,11 @@ export default defineApp({
 | `maxPayload` | `1_048_576` 字节 | 原生路由单条入站消息的最大长度。超长消息关闭对应连接。 |
 | `maxBufferedBytes` | `4_194_304` 字节 | 原生路由的入站队列字节数及本地发送积压上限。发送超出上限时 `send()` 拒绝。 |
 | `named` | 见下文 | 命名端点的每连接容量，两个入口共用同一配置。 |
-| `heartbeatIntervalMs` | `30_000` 毫秒 | 每隔此时长发送 ping。到下一轮仍未收到 pong 时结束连接，`0` 关闭心跳。 |
-| `handshakeTimeoutMs` | `5_000` 毫秒 | 路由认领 Upgrade 后等待鉴权和握手的时限，早于 `101` 超时返回 `408`。 |
+| `heartbeatIntervalMs` | `30_000` 毫秒 | 本地端点每隔此时长发送 ping。到下一轮仍未收到 pong 时结束连接，`0` 关闭心跳。 |
+| `handshakeTimeoutMs` | `5_000` 毫秒 | 认领到升级的总时限。本地端点超时返回 `408`，代理返回 `504`。 |
 | `closeTimeoutMs` | `5_000` 毫秒 | 主动关闭连接、卸载端点、适配器或服务的等待上限。关闭监听器使用对应入口的 `shutdownTimeoutMs`。`0` 表示尽快结束剩余连接。 |
 
-这些选项接受上限为 `2_147_483_647` 的整数。消息大小、缓冲上限和握手时限至少为 `1`。省略时使用默认值，显式 `null` 会拒绝启动。服务禁用 WebSocket 消息压缩。 [ws 服务端选项](https://github.com/websockets/ws/blob/master/doc/ws.md#new-websocketserveroptions-callback)
+这些选项接受上限为 `2_147_483_647` 的整数。消息大小、缓冲上限和握手时限至少为 `1`。省略时使用默认值，显式 `null` 会拒绝启动。本地端点禁用 WebSocket 消息压缩。 [ws 服务端选项](https://github.com/websockets/ws/blob/master/doc/ws.md#new-websocketserveroptions-callback)
 
 ### 端点与连接
 
@@ -182,6 +183,70 @@ export default defineApp({
 关闭某个入口只清理它接入的连接。关闭应用时先等待入口 Fiber 排空，再卸载根 Fiber。撤销端点时，该端点停止接收新的握手，取消在途鉴权，并向它的连接发送 `1001`。新注册可以复用同一路径。到达关闭时限时销毁剩余 socket。 [Cordis 应用生命周期](../framework/README.md#就绪失败与停止)
 
 鉴权和原生 `onOpen`、`onMessage` 回调在取消后仍可能报告独立失败。取消信号自身造成的异常结束当前工作，独立失败交给 Cordis 日志。
+
+## 透明反向代理
+
+从 `4.1.0` 起，固定的 `websocket` 和 `websocketFromConfig()` 都提供 `ctx.websocket.proxy(options: WebSocketProxyOptions): Disposable<Promise<void>>`。`WebSocketService` 包含 `proxy`、`route`、`address`。`Disposable` 来自 `@deepseek-ai/cordis`。注册同步完成，缺少任一回调或传入非函数时同步抛出 `TypeError`。保存 `const remove = ctx.websocket.proxy(options)` 后可以 `await remove()` 提前撤销。调用方 Fiber 卸载也会撤销，并发撤销等待同一次清理。
+
+先装配 `websocket`，再用 `ctx.plugin(relay(lookup))` 或 `use(relay(lookup))` 挂载以下消费插件。`lookup` 由宿主提供，按可信记录返回上游。示例里的来源和路径由应用决定。仍可同时使用[独立入口](#独立启动)和[共享入口](#挂载到-http)。[可运行的双入口示例](../../skills/ainess/samples/http-websocket/proxy.mjs)
+
+```ts
+import type { WebSocketProxyDecision } from '@ainess/websocket'
+import type { Context } from '@deepseek-ai/cordis'
+
+type Target = Extract<WebSocketProxyDecision, { target: unknown }>['target']
+
+export function relay(lookup: (id: string, signal: AbortSignal) => Promise<Target | null>) {
+  return {
+    name: 'relay-example',
+    inject: ['websocket'],
+    apply(ctx: Context) {
+      ctx.websocket.proxy({
+        match: ({ pathname }) => pathname.startsWith('/relay/'),
+        async resolve({ request, pathname, requestTarget, signal }) {
+          if (request.headers.origin !== 'https://example.test') return { status: 403 }
+          const id = /^\/relay\/([\w-]+)\//u.exec(pathname)?.[1]
+          if (!id) return { status: 400 }
+          const target = await lookup(id, signal)
+          signal.throwIfAborted()
+          if (!target) return { status: 404 }
+          return {
+            target,
+            requestTarget: requestTarget.slice('/relay'.length),
+            forwardHeaders: ['cookie'],
+          }
+        },
+      })
+    },
+  }
+}
+```
+
+### 选址与请求头
+
+- `WebSocketProxyOptions.match(input: WebSocketProxyMatch): boolean` 同步检查 HTTP/1.1 WebSocket Upgrade。手动路由和 `.ws` 精确路径优先，鉴权拒绝也终止分发。其余原始路径按登记顺序匹配，首个 `true` 认领。未命中时独立入口返回 `404`，共享入口继续分发。与 Next.js 共用端口时让规则跳过 HMR 和交给 Next rewrite 的路径。
+- `WebSocketProxyMatch` 提供原始 Node `request: IncomingMessage`、区分大小写且保留编码的 `pathname` 和含查询串的 `requestTarget`。仅检查请求，禁止消费请求流、修改字段或接管 socket。`resolve(input: WebSocketProxyRequest)` 在认领并通过客户端握手校验后调用一次。输入另有本次握手的 `signal: AbortSignal`，请传给可取消的查找。同步返回 `WebSocketProxyDecision` 或返回它的 Promise。
+- 决策二选一。`{ status }` 用 `400` 到 `599` 的整数拒绝。`{ target, requestTarget?, forwardHeaders? }` 指定一个可信目标。`target.protocol` 取 `'ws:'` 或 `'wss:'`，`hostname` 只填主机名或 IP，`port` 为 `1` 到 `65535` 的整数。宿主负责访问控制与目标可信性，禁止直接采用客户端提供的地址。`wss:` 使用 Node TLS 证书链与主机名校验。
+- 省略 `requestTarget` 时原样传递，提供时整体替换路径和查询串。使用以单个 `/` 起始的已编码路径，拒绝绝对 URL、反斜杠、片段、空白和控制字符。示例将 `/relay/a/x%2Fy?k=1&k=2&v=&q=a+b` 交给 `a`，上游收到 `/a/x%2Fy?k=1&k=2&v=&q=a+b`。
+- `forwardHeaders?: readonly string[]` 默认空，按名称忽略大小写选取已有头。默认不携带 Cookie、Authorization 或自报身份。代理按目标重建 Host，重建 Connection、Upgrade，保留原始 Key、版本、Origin、子协议和扩展提议。白名单不能覆盖握手字段或恢复逐跳字段与 Connection 点名的字段。涉及必要协商字段的冲突会拒绝握手。[逐跳字段规则](https://www.rfc-editor.org/rfc/rfc9110.html#section-7.6.1)
+
+### 升级与释放
+
+每次命中最多新建一条上游连接，目标查找、拨号、TLS 和等待上游响应共用一次 `handshakeTimeoutMs`。校验上游 `101` 的 Upgrade、Connection、Accept、子协议与扩展协商后才向客户端写 `101`。框架校验 [WebSocket 握手](https://www.rfc-editor.org/rfc/rfc6455.html#section-4)及 [permessage-deflate 参数](https://www.rfc-editor.org/rfc/rfc7692.html#section-7.1)，压缩由两端协商。其他扩展仅接受客户端已提出的名称和参数。拒绝后不重试、不改投、不跟随重定向。
+
+| 升级前的结果 | 客户端收到的 HTTP 状态 |
+| --- | --- |
+| 已认领的客户端握手非法 | `400`，不调用 `resolve` |
+| 宿主拒绝或上游返回有效的 4xx / 5xx | 保留状态码。上游 `401` 可保留合法的 `WWW-Authenticate`，`429`、`503` 可保留以秒表示的 `Retry-After` |
+| `match` 未同步返回布尔值、回调失败或决策非法 | `500`，向 Cordis 报告失败阶段，省略原始异常内容 |
+| 连接或 TLS 失败、其他上游状态或无效升级 | `502` |
+| 已认领的握手超时 | `504` |
+| 规则、入口或服务停止 | 仍可写时返回 `503` |
+
+错误响应正文为空。代理不转交上游 Set-Cookie、错误正文或自定义响应头。握手期间按 Node 流的读取高水位限制早到数据，达到上限的这一块也会保留。成功后固定目标，通过带背压的双向字节流转发[两端的预读数据](https://nodejs.org/api/http.html#event-upgrade)和后续帧。每条消息不再经过宿主回调。本地端点的容量、队列、命名方法和心跳选项只约束本地连接。应用鉴权、消息策略、心跳和主动 Close 由两端负责，主动关闭的状态码与原因随帧传递。
+
+客户端断开、超时或撤销时中止在途查找和拨号，丢弃迟到结果。撤销规则清理它在两个入口上的连接，停止一个入口只清理该入口。规则或服务使用 `closeTimeoutMs`，监听器使用各自的 `shutdownTimeoutMs`。强制释放直接关闭传输，不保证 WebSocket 关闭码。配置切换只重放仍有效的代码注册，回调不进入 YAML。
+
 
 ## 命名端点与中间件
 
@@ -249,4 +314,4 @@ export default () => defineWebSocketEndpoint({
 
 ## 验证
 
-从仓库根目录运行 `pnpm test`。快速验证可以先运行 `pnpm --filter @ainess/websocket... run build`，再运行 `node --test packages/websocket/test/*.test.js`。配置中心测试使用真实 Watch、TCP 和 WebSocket，验证本地参数合并、同端口切换、绑定失败保留旧地址及停机。同一端口上的 Next.js 与业务 WebSocket 由 `pnpm --filter @ainess/http-next test:integration` 验证。
+从仓库根目录运行 `pnpm test`。快速验证可以先运行 `pnpm --filter @ainess/websocket... run build`，再运行 `node --test packages/websocket/test/*.test.js`。[代理测试](test/proxy.test.js)使用真实 TCP、HTTP 和 TLS 验证请求头、协商、字节顺序、背压、取消和释放。配置中心测试使用真实 Watch、TCP 和 WebSocket，验证本地参数合并、同端口切换、绑定失败保留旧地址及停机。同一端口上的 Next.js 与业务 WebSocket 由 `pnpm --filter @ainess/http-next test:integration` 验证。

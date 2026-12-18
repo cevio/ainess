@@ -1,10 +1,34 @@
-import type { Context } from '@deepseek-ai/cordis'
-import type { WebSocketConnection, WebSocketMessage, WebSocketRoute } from '@ainess/websocket'
+import type { Context, Disposable } from '@deepseek-ai/cordis'
+import type {
+  WebSocketConnection, WebSocketMessage, WebSocketRoute, WebSocketService,
+  WebSocketProxyMatch, WebSocketProxyRequest, WebSocketProxyOptions, WebSocketProxyDecision,
+} from '@ainess/websocket'
 import { defineWebSocketEndpoint, defineWebSocketMethod, WebSocketMethodMode } from '@ainess/websocket'
 import { websocketRoutes } from '@ainess/websocket/loader'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 
 declare const ctx: Context
+
+const service: WebSocketService = ctx.websocket
+const relay: WebSocketProxyOptions = {
+  match(input: WebSocketProxyMatch) {
+    // @ts-expect-error Only a claimed handshake gets a cancellation signal.
+    void input.signal
+    return input.pathname.startsWith('/relay/')
+  },
+  async resolve({ request, requestTarget, signal }: WebSocketProxyRequest): Promise<WebSocketProxyDecision> {
+    signal.throwIfAborted()
+    if (!request.headers.origin) return { status: 403 }
+    return {
+      target: { protocol: 'wss:', hostname: 'example.test', port: 443 },
+      requestTarget, forwardHeaders: ['cookie'] as const,
+    }
+  },
+}
+const remove: Disposable<Promise<void>> = service.proxy(relay)
+void remove
+// @ts-expect-error An asynchronous match cannot participate in HTTP upgrade dispatch.
+ctx.websocket.proxy({ ...relay, match: async () => true })
 
 ctx.websocket.route('/echo', {
   onMessage(connection, message) {

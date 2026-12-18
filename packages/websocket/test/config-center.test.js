@@ -274,6 +274,7 @@ test('keeps manually registered routes on a fixed listener until their owner ret
   const route = await ctx.plugin({
     inject: ['websocket'],
     apply(child) {
+      child.websocket.proxy({ match: ({ pathname }) => pathname === '/blocked', resolve: () => ({ status: 403 }) })
       child.websocket.route('/manual/echo', { onMessage: (socket, message) => socket.send(message) })
     },
   }).await()
@@ -296,10 +297,12 @@ test('keeps manually registered routes on a fixed listener until their owner ret
   const loaded = await connect(address.port, '/after/echo')
   t.after(() => { manual.terminate(); loaded.terminate() })
   await echo(manual, 'manual route through the new native generation')
+  await assert.rejects(connect(address.port, '/blocked'), /403/)
   const closed = once(manual, 'close', { signal: t.signal })
   await route.dispose()
   assert.equal((await closed)[0], 1001)
   await assert.rejects(connect(address.port, '/manual/echo'), /404/)
+  await assert.rejects(connect(address.port, '/blocked'), /404/)
   await echo(loaded, 'directory route still active')
 })
 
@@ -343,4 +346,90 @@ test('reactivates a configured service when configuration was withdrawn during n
   const client = await connect(address.port, '/ws/echo')
   t.after(() => client.terminate())
   await echo(client, 'reactivated')
+})
+
+test('replays live proxies in order, skips removals during staging and retires only published tunnels', {
+  timeout: 8000,
+}, async t => {
+  const directory = await fixture(t)
+  const { ctx, changes, errors } = await configure(t, {
+    plugin: { routes: { prefix: '/before' } }, listener: { host, port: 0 },
+  })
+  const upstream = new Context()
+  t.after(() => upstream.fiber.dispose())
+  await upstream.plugin(websocket).await()
+  upstream.websocket.route('/relay', { onMessage: (peer, data) => peer.send(data) })
+  await upstream.plugin(websocketListener, { host, port: 0 }).await()
+  const target = upstream.websocket.address()
+  assert.ok(target)
+  await ctx.plugin(websocketFromConfig(pluginConfig), { routes: { directory }, closeTimeoutMs: 250 }).await()
+  await ctx.plugin(websocketListenerFromConfig(listenerConfig), { shutdownTimeoutMs: 250 }).await()
+  await ctx.plugin(http).await()
+  await ctx.plugin(websocketHttp).await()
+  await ctx.plugin(httpListener, { host, port: 0 }).await()
+  const address = ctx.websocket.address()
+  const mounted = ctx.http.address()
+  assert.ok(address && mounted)
+  const calls = /** @type {string[]} */ ([])
+  const remove = ctx.websocket.proxy({
+    match: ({ pathname }) => pathname === '/withdrawn',
+    resolve: () => ({ status: 410 }),
+  })
+  const first = ctx.websocket.proxy({
+    match({ pathname }) { calls.push('first'); return pathname === '/relay' },
+    resolve: () => ({ target: { protocol: 'ws:', hostname: host, port: target.port } }),
+  })
+  ctx.websocket.proxy({
+    match() { calls.push('last'); return true },
+    resolve: () => ({ status: 403 }),
+  })
+  ctx.websocket.route('/conflict/echo', {})
+  const active = await connect(address.port, '/relay')
+  t.after(() => active.terminate())
+  await assert.rejects(connect(mounted.port, '/withdrawn'), /410/)
+  assert.deepEqual(calls.splice(0), ['first'])
+  const failed = once(errors, 'report', { signal: t.signal })
+  changes.emit('plugin', { routes: { prefix: '/conflict' } })
+  assert.match(String((await failed)[0]), /already registered/)
+  await echo(active, 'candidate was rolled back')
+  const blocker = new EventEmitter()
+  ctx.on('internal/plugin', fiber => {
+    if (Object.hasOwn(fiber.inject, 'proxyDependency')) blocker.emit('staged')
+  })
+  const staged = once(blocker, 'staged', { signal: t.signal })
+  changes.emit('plugin', { routes: { prefix: '/after', inject: ['proxyDependency'] } })
+  await staged
+  await Promise.all([remove(), remove()])
+  await echo(active, 'serving until published')
+  const retired = once(active, 'close', { signal: t.signal })
+  ctx.provide('proxyDependency', true)
+  await retired
+  assert.deepEqual(ctx.websocket.address(), address)
+  const directoryRoute = await connect(mounted.port, '/after/echo')
+  t.after(() => directoryRoute.terminate())
+  await echo(directoryRoute, 'local directory route')
+  assert.deepEqual(calls, [])
+  await assert.rejects(connect(address.port, '/withdrawn'), /403/)
+  const next = await connect(address.port, '/relay')
+  const shared = await connect(mounted.port, '/relay')
+  t.after(() => { next.terminate(); shared.terminate() })
+  assert.deepEqual(calls.splice(0), ['first', 'last', 'first', 'first'])
+  const blocked = await reservePort(t)
+  const error = once(errors, 'report', { signal: t.signal })
+  changes.emit('listener', { host, port: blocked.port })
+  assert.match(String((await error)[0]), /EADDRINUSE/)
+  await echo(next, 'listener survived')
+  const replacement = await reservePort(t)
+  await new Promise(resolve => replacement.server.close(resolve))
+  const ended = once(next, 'close', { signal: t.signal })
+  changes.emit('listener', { host, port: replacement.port })
+  await ended
+  await echo(shared, 'mounted tunnel survived')
+  const switched = await connect(replacement.port, '/relay')
+  t.after(() => switched.terminate())
+  await echo(switched, 'new port')
+  const closing = [switched, shared].map(peer => once(peer, 'close', { signal: t.signal }))
+  await first()
+  await Promise.all(closing)
+  await assert.rejects(connect(mounted.port, '/relay'), /403/)
 })

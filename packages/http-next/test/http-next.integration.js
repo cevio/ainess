@@ -42,6 +42,13 @@ test('Next and Ainess serve API, RSC, a Server Action, and assets on one port', 
     await upstream.plugin(websocketListener, { host: '127.0.0.1', port: 0 }).await()
     const address = upstream.websocket.address()
     assert.ok(address)
+    app.websocket.proxy({
+      match: ({ pathname }) => pathname === '/relay',
+      resolve: () => ({
+        target: { protocol: 'ws:', hostname: '127.0.0.1', port: address.port },
+        requestTarget: '/echo',
+      }),
+    })
     const previous = process.env.AINESS_TEST_NEXT_WEBSOCKET_UPSTREAM
     process.env.AINESS_TEST_NEXT_WEBSOCKET_UPSTREAM = `http://127.0.0.1:${address.port}`
     t.after(() => {
@@ -153,6 +160,14 @@ test('Next and Ainess serve API, RSC, a Server Action, and assets on one port', 
   assert.equal((await message)[0].data, 'WebSocket echo on a Next route')
   assert.equal(shouldForwardUpgrade.mock.callCount(), beforeBusinessUpgrade)
   if (dev) {
+    const relay = new WebSocket(`${wsOrigin}/relay`)
+    t.after(() => relay.close())
+    await once(relay, 'open', { signal: AbortSignal.timeout(10_000) })
+    const forwarded = once(relay, 'message', { signal: AbortSignal.timeout(10_000) })
+    relay.send('transparent')
+    assert.equal((await forwarded)[0].data, 'transparent')
+    assert.equal(shouldForwardUpgrade.mock.callCount(), beforeBusinessUpgrade)
+    relay.close()
     const proxy = new WebSocket(`${wsOrigin}/proxy-echo`)
     t.after(() => proxy.close())
     await once(proxy, 'open', { signal: AbortSignal.timeout(10_000) })

@@ -16,6 +16,29 @@ export interface WebSocketHandshake {
   readonly signal: AbortSignal
 }
 
+export interface WebSocketProxyMatch {
+  readonly request: IncomingMessage
+  readonly pathname: string
+  readonly requestTarget: string
+}
+
+export interface WebSocketProxyRequest extends WebSocketProxyMatch {
+  readonly signal: AbortSignal
+}
+
+export type WebSocketProxyDecision =
+  | { status: number }
+  | {
+    target: { protocol: 'ws:' | 'wss:', hostname: string, port: number }
+    requestTarget?: string
+    forwardHeaders?: readonly string[]
+  }
+
+export interface WebSocketProxyOptions {
+  match(input: WebSocketProxyMatch): boolean
+  resolve(input: WebSocketProxyRequest): WebSocketProxyDecision | Promise<WebSocketProxyDecision>
+}
+
 export type WebSocketAuthorization<State> =
   | { accept: true, state: State }
   | { accept: false, status: 400 | 401 | 403 | 429 }

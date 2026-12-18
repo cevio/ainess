@@ -14,6 +14,17 @@ pnpm start
 
 `pnpm smoke` 启动应用，发出真实 HTTP 请求和 WebSocket 回显，等待应用关闭。`pnpm start` 单独运行应用，使用 `curl http://127.0.0.1:3100/api/health` 可查看 `{"ok":true}`。用 `Ctrl+C` 停止应用后再运行另一个使用同端口的命令。固定参数入口只使用 `package.json` 中的依赖。
 
+## 透明反向代理
+
+安装示例依赖后，在示例目录运行以下命令。`ctx.websocket.proxy` 从 `@ainess/websocket@4.1.0` 开始提供。示例自建回环上游和空闲端口，不依赖配置中心。
+
+```sh
+node proxy.mjs
+node proxy.mjs --shared
+```
+
+[proxy.mjs](proxy.mjs) 默认只用 `@ainess/websocket` 和 `@deepseek-ai/cordis` 启动独立入口。`--shared` 额外使用 `@ainess/http` 和 `@ainess/websocket/http`，同时验证两个入口。示例将 `/relay/a/x%2Fy?k=1&k=2&v=&q=a+b` 去掉 `/relay` 前缀，断言每次握手只选址一次、两条消息均回显且关闭码和原因保持一致。真实应用在 `resolve` 里检查来源并查询可信目标。[接入说明](../../references/websocket.md#透明反向代理)
+
 ## 使用配置中心
 
 所需版本已发布时，安装配置中心客户端及运行 Registry 和配置中心的 CLI。

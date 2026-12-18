@@ -406,3 +406,87 @@ test('closes a connection with a stalled receive queue or missed heartbeat', { t
   const disconnected = once(unresponsive, 'close', { signal: AbortSignal.timeout(4_000) })
   assert.equal((await disconnected)[0], 1006)
 })
+
+test('proxy routes dynamic upgrades to the selected upstream and preserves local routes', { timeout: 8_000 }, async t => {
+  const app = new Context()
+  t.after(() => app.fiber.dispose())
+  await app.plugin(http).await()
+  await app.plugin(websocket).await()
+  await app.plugin(websocketHttp).await()
+  const upstream = new Context()
+  t.after(() => upstream.fiber.dispose())
+  await upstream.plugin(websocket).await()
+  upstream.websocket.route('/a%2Fb', {
+    authorize({ request }) {
+      assert.equal(request.url, '/a%2Fb?k=1&k=2')
+      assert.equal(request.headers.cookie, 'id=1')
+      assert.equal(request.headers.authorization, undefined)
+      return { accept: true, state: undefined }
+    },
+    onOpen: connection => connection.send('first'),
+    onMessage: (connection, data) => connection.send(data),
+  })
+  upstream.websocket.route('/deny', { authorize: () => ({ accept: false, status: 401 }) })
+  await upstream.plugin(websocketListener, { host, port: 0 }).await()
+  const target = upstream.websocket.address()
+  assert.ok(target)
+  const changes = new EventEmitter()
+  const failure = new Error('match failed')
+  const reported = t.mock.method(app.logger, 'error', () => {})
+  const remove = app.websocket.proxy({
+    match({ pathname }) {
+      if (pathname === '/error') throw failure
+      return pathname.startsWith('/relay/')
+    },
+    async resolve({ requestTarget, pathname, signal }) {
+      if (pathname === '/relay/wait') {
+        signal.addEventListener('abort', () => changes.emit('cancelled'), { once: true })
+        changes.emit('waiting')
+        await once(changes, 'resume')
+      }
+      return {
+        target: { protocol: 'ws:', hostname: host, port: target.port },
+        requestTarget: requestTarget.slice('/relay'.length),
+        forwardHeaders: ['cookie'],
+      }
+    },
+  })
+  app.websocket.route('/relay/local', { authorize: () => ({ accept: false, status: 403 }) })
+  await app.plugin(websocketListener, { host, port: 0 }).await()
+  await app.plugin(httpListener, { host, port: 0 }).await()
+  for (const address of [app.http.address(), app.websocket.address()]) {
+    assert.ok(address)
+    assert.equal(await upgradeStatus(address.port, '/relay/local'), 403)
+    assert.equal(await upgradeStatus(address.port, '/relay/deny'), 401)
+    assert.equal(await upgradeStatus(address.port, '/miss'), 404)
+    const ws = new WebSocket(`ws://${host}:${address.port}/relay/a%2Fb?k=1&k=2`, 'echo', {
+      headers: { Cookie: 'id=1', Authorization: 'not-forwarded' },
+    })
+    t.after(() => ws.terminate())
+    const [first] = await once(ws, 'message', { signal: t.signal })
+    assert.equal(String(first), 'first')
+    assert.equal(ws.protocol, 'echo')
+    await echo(ws, Buffer.from([0, 255, 7]))
+    await echo(ws, '你好')
+    ws.close(4001, 'bye')
+    const [code, reason] = await once(ws, 'close', { signal: t.signal })
+    assert.equal(code, 4001)
+    assert.equal(String(reason), 'bye')
+  }
+  const local = app.websocket.address()
+  assert.ok(local)
+  assert.equal(await upgradeStatus(local.port, '/error'), 500)
+  assert.match(String(reported.mock.calls[0].arguments[0]), /proxy match failed/)
+  const active = await connect(t, local.port, '/relay/a%2Fb?k=1&k=2', { headers: { Cookie: 'id=1' } })
+  const closed = once(active, 'close', { signal: t.signal })
+  const cancelled = once(changes, 'cancelled', { signal: t.signal })
+  const waiting = once(changes, 'waiting', { signal: t.signal })
+  const pending = upgradeStatus(local.port, '/relay/wait')
+  await waiting
+  await remove()
+  await closed
+  await cancelled
+  changes.emit('resume')
+  assert.equal(await pending, 503)
+  assert.equal(await upgradeStatus(local.port, '/relay/wait'), 404)
+})

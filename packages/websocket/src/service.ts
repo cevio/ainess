@@ -2,15 +2,17 @@ import type { AddressInfo } from 'node:net'
 import { watchStartupInterruption } from '@ainess/runtime/cordis'
 import { Service, type Context, type Disposable } from '@deepseek-ai/cordis'
 import { WebSocketServer } from 'ws'
-import { closePeers, openPeer, type Peer } from './connection.js'
+import { closePeers, openPeer, refuseUpgrade, type Peer } from './connection.js'
 import { createListener, type Ingress } from './listener.js'
 import { resolveOptions, type WebSocketTransportOptions } from './options.js'
+import { openProxy, ownProxy, selectProxy } from './proxy.js'
 import { assertRoutePath, namedEndpoint, registerRoute, type TransportRoute } from './route.js'
 import { mountRouteDirectory } from './startup.js'
 import type {
   WebSocketAuthorize,
   WebSocketListenerOptions,
   WebSocketOptions,
+  WebSocketProxyOptions,
   WebSocketRoute,
   WebSocketRouteOptions,
 } from './types.js'
@@ -30,6 +32,7 @@ export class Websocket extends Service {
   private readonly engine: WebSocketServer
   private namedEngine?: WebSocketServer
   private readonly routes = new Map<string, Route>()
+  private readonly proxies = new Set<WebSocketProxyOptions & { peers: Set<Peer> }>()
   private readonly peers = new Set<Peer>()
   private readonly state: { stopped: boolean, listener?: ReturnType<typeof createListener> } = { stopped: false }
   private readonly reportError: (error: unknown) => void
@@ -48,7 +51,7 @@ export class Websocket extends Service {
     ctx.effect(() => {
       const interval = this.options.heartbeatIntervalMs
       const heartbeat = interval && setInterval(() => {
-        for (const peer of this.peers) peer.heartbeat()
+        for (const peer of this.peers) peer.heartbeat?.()
       }, interval).unref()
       return async () => {
         this.state.stopped = true
@@ -98,6 +101,19 @@ export class Websocket extends Service {
     }, `websocket.route(${path})`)
   }
 
+  proxy(options: WebSocketProxyOptions): Disposable<Promise<void>> {
+    const { match, resolve } = options
+    if (typeof match !== 'function' || typeof resolve !== 'function') throw new TypeError('Expected proxy callbacks')
+    const proxy = { match, resolve, peers: new Set<Peer>() }
+    return ownProxy(this.ctx, () => {
+      this.proxies.add(proxy)
+      return () => {
+        this.proxies.delete(proxy)
+        return closePeers(proxy.peers, this.options.closeTimeoutMs)
+      }
+    })
+  }
+
   address(): AddressInfo | null {
     const address = this.state.listener?.server.address()
     return address && typeof address !== 'string' ? address : null
@@ -113,17 +129,45 @@ export class Websocket extends Service {
     return {
       handleUpgrade: (upgrade) => {
         const { request } = upgrade
-        if (closing || this.state.stopped || request.headers.upgrade?.toLowerCase() !== 'websocket') return false
+        if (closing || this.state.stopped) return false
+        const websocket = request.headers.upgrade?.toLowerCase() === 'websocket'
         const path = request.url?.match(/^(?:https?:\/\/[^/?#]+)?(\/[^?#]*)(?:\?[^#]*)?$/i)?.[1]
-        const route = path && this.routes.get(path)
-        if (!route) return false
-        const engine = route.endpoint[namedEndpoint] ? this.getNamedEngine() : this.engine
-        const peer = openPeer(engine, upgrade, route.endpoint, this.options, this.reportError)
-        route.peers.add(peer)
+        if (!path) return false
+        const local = this.routes.get(path)
+        let peer: Peer
+        let peers: Set<Peer>
+        if (local) {
+          if (!websocket) return false
+          const engine = local.endpoint[namedEndpoint] ? this.getNamedEngine() : this.engine
+          peer = openPeer(engine, upgrade, local.endpoint, this.options, this.reportError)
+          peers = local.peers
+        } else {
+          if (!this.proxies.size || request.httpVersion !== '1.1' || !request.url?.startsWith('/')) return false
+          if (!websocket && !request.headersDistinct.upgrade?.some(value => value.toLowerCase() === 'websocket')) {
+            return false
+          }
+          const input = { request, pathname: path, requestTarget: request.url }
+          let proxy
+          try {
+            proxy = selectProxy(this.proxies, input)
+          } catch {
+            refuseUpgrade(upgrade.socket, 500)
+            this.reportError(new Error('WebSocket proxy match failed'))
+            return true
+          }
+          if (!proxy) return false
+          if (!this.proxies.has(proxy) || closing || this.state.stopped) {
+            refuseUpgrade(upgrade.socket, 503)
+            return true
+          }
+          peer = openProxy(upgrade, input, proxy, this.options, this.reportError)
+          peers = proxy.peers
+        }
+        peers.add(peer)
         this.peers.add(peer)
         accepted.add(peer)
         void peer.closed.then(() => {
-          route.peers.delete(peer)
+          peers.delete(peer)
           this.peers.delete(peer)
           accepted.delete(peer)
         })
@@ -174,7 +218,7 @@ export class Websocket extends Service {
   }
 }
 
-export type WebSocketService = Pick<Websocket, 'route' | 'address'>
+export type WebSocketService = Pick<Websocket, 'route' | 'proxy' | 'address'>
 
 declare module '@deepseek-ai/cordis' {
   interface Context {

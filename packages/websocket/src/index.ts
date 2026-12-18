@@ -21,5 +21,9 @@ export type {
   WebSocketMessage,
   WebSocketNamedEndpointLimits,
   WebSocketOptions,
+  WebSocketProxyDecision,
+  WebSocketProxyMatch,
+  WebSocketProxyOptions,
+  WebSocketProxyRequest,
   WebSocketRoute,
 } from './types.js'

@@ -4,7 +4,7 @@
 
 | 示例 | 验证内容 |
 | --- | --- |
-| [HTTP 与 WebSocket 共端口](http-websocket/README.md) | 用同一个 HTTP 监听器提供路由与 WebSocket，可用固定参数或配置中心装配。 |
+| [HTTP 与 WebSocket 共端口](http-websocket/README.md) | 用同一个 HTTP 监听器提供路由与 WebSocket，可用固定参数或配置中心装配。另有[独立和共享入口透明代理](http-websocket/README.md#透明反向代理)示例。 |
 | [HTTP、Model 与 TypeORM](http-model-typeorm/README.md) | 通过 Controller 校验输入、调用目录 Model，再查询数据库。 |
 | [Redis 目录缓存](redis-cache/README.md) | 发现缓存定义，通过注入回源并验证命中。 |
 | [RSC 站点构建](rsc-site/README.md) | 构建 Controller TSX、布局和页面，再将发布目录装配到 HTTP。 |

@@ -14,8 +14,8 @@
   "dependencies": {
     "@ainess/app-start": "^4.0.0",
     "@ainess/framework": "^4.0.0",
-    "@ainess/http": "^4.0.0",
-    "@ainess/websocket": "^4.0.0",
+    "@ainess/http": "^4.0.1",
+    "@ainess/websocket": "^4.1.0",
     "@deepseek-ai/cordis": "4.1.0"
   }
 }
